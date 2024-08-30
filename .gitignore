@@ -17,4 +17,5 @@ logs/
 .env.prod
 .env.staging
 .env
+!.env.example
 **/.DS_Store

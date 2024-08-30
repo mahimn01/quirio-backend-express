@@ -1,6 +1,15 @@
-import dotenv from 'dotenv';
+import dotenvSafe from 'dotenv-safe';
+import fs from 'fs';
+import path from 'path';
 
-dotenv.config();
+// Check if .env file exists, if not use .env.example
+const envFile = fs.existsSync('.env') ? '.env' : '.env.example';
+
+dotenvSafe.config({
+	allowEmptyValues: true,
+	example: path.resolve('.env.example'),
+	path: path.resolve(envFile),
+});
 
 interface Environment {
 	NODE_ENV: string;
@@ -36,7 +45,7 @@ const environment: Environment = {
 	DB_PASSWORD: process.env.DB_PASSWORD || 'default-password',
 	DB_NAME: process.env.DB_NAME || 'default-database',
 	DB_HOST: process.env.DB_HOST || 'localhost',
-	DB_PORT: Number(process.env.DB_PORT),
+	DB_PORT: Number(process.env.DB_PORT) || 5432,
 	DB_DIALECT: 'postgres',
 	DATABASE_URL: process.env.DATABASE_URL || '',
 	JWT_SECRET:
@@ -50,7 +59,7 @@ const environment: Environment = {
 	AWS_SECRET_ACCESS_KEY: process.env.AWS_SECRET_ACCESS_KEY || '',
 	EMAIL_SERVICE: process.env.EMAIL_SERVICE || 'smtp',
 	EMAIL_HOST: process.env.EMAIL_HOST || 'smtp.mailtrap.io',
-	EMAIL_PORT: Number(process.env.EMAIL_PORT),
+	EMAIL_PORT: Number(process.env.EMAIL_PORT) || 2525,
 	EMAIL_USER: process.env.EMAIL_USER || '',
 	EMAIL_PASS: process.env.EMAIL_PASS || '',
 	ENCRYPTION_SECRET: process.env.ENCRYPTION_SECRET || 'default',
