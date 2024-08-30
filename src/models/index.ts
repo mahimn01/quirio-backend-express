@@ -37,12 +37,6 @@ const sequelize = new Sequelize({
     dialect: dbConfig.dialect as 'postgres',
     models: [User, Home, Client, Document, ClientSuggestedHomes],
     logging: console.log, // for debugging
-	dialectOptions: {
-        ssl: {
-            require: true,
-            rejectUnauthorized: false
-        }
-    },
 });
 
 sequelize.authenticate()
