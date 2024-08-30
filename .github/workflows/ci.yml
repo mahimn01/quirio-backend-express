@@ -51,6 +51,10 @@ jobs:
     - name: Install package
       run: npm install
 
+    - name: Create test database
+      run: |
+        PGPASSWORD=testing psql -h localhost -U postgres -c "CREATE DATABASE quirio_development_test;"
+
     - name: Build
       run: npm run build --if-present
 
@@ -64,11 +68,11 @@ jobs:
         echo "DB_HOST=localhost" >> $GITHUB_ENV
         echo "DB_PORT=5432" >> $GITHUB_ENV
         echo "DATABASE_URL=postgres://postgres:testing@localhost:5432/quirio_development" >> $GITHUB_ENV
-        echo "JWT_SECRET=${{ secrets.JWT_SECRET }}" >> $GITHUB_ENV
+        echo "JWT_SECRET=***REMOVED***" >> $GITHUB_ENV
         echo "JWT_EXPIRATION=1h" >> $GITHUB_ENV
         echo "APPLY_ENCRYPTION=true" >> $GITHUB_ENV
-        echo "ENCRYPTION_SECRET=${{ secrets.ENCRYPTION_SECRET }}" >> $GITHUB_ENV
-        echo "REFRESH_TOKEN_SECRET=${{ secrets.REFRESH_TOKEN_SECRET }}" >> $GITHUB_ENV
+        echo "ENCRYPTION_SECRET=***REMOVED***" >> $GITHUB_ENV
+        echo "REFRESH_TOKEN_SECRET=***REMOVED***" >> $GITHUB_ENV
 
     - name: Test
       run: npm run test

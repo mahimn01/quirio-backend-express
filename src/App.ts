@@ -7,7 +7,7 @@ import swaggerUi from 'swagger-ui-express';
 import swaggerDocument from '../swagger.json';
 import registerRoutes from './routes';
 import addErrorHandler from './middleware/error-handler';
-import { connectDB } from './config/database';
+import { connectDB, sequelize } from './config/database';
 import User from './models/user.model'; // Adjust this import path as needed
 import Client from './models/client.model'; // Adjust this import path as needed
 import Home from './models/home.model'; // Adjust this import path as needed
@@ -52,12 +52,10 @@ export default class App {
 		}
 	}
 
-	private async syncAllModels(): Promise<void> {
+	private async syncAllModels() {
 		const models = [User, Client, Home, Document, ClientSuggestedHomes];
 		try {
-			await Promise.all(
-				models.map((model) => model.sync({ alter: true })),
-			);
+			await sequelize.sync({ force: true });
 			console.log(`Synchronized ${models.length} models successfully.`);
 		} catch (error) {
 			console.error('Error synchronizing models:', error);
