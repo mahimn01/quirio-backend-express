@@ -1,0 +1,668 @@
+import { Request, Response, NextFunction } from 'express';
+import userValidators from '../validators/userValidators';
+import { User, UserCreationAttributes } from '../models/user.model';
+import { encrypt, decrypt } from '../lib/crypto';
+import emailService from '../lib/emailService';
+import jwt from 'jsonwebtoken';
+import environment from '../config/environment';
+import { v4 as uuidv4 } from 'uuid';
+import speakeasy from 'speakeasy';
+import logger from '../lib/logger'; // Assuming you have a logger set up
+
+interface AuthenticatedRequest extends Request {
+	user?: {
+		userId: string;
+	};
+}
+
+const userController = {
+	// Register a new user
+	async register(
+		req: Request,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			logger.info('Register function called');
+			logger.info('Request body:', req.body);
+
+			const { error } = userValidators.registerSchema.validate(req.body);
+			if (error) {
+				logger.warn('Validation failed:', error.details[0].message);
+				res.status(400).json({ error: error.details[0].message });
+				return;
+			}
+			logger.info('Validation passed');
+
+			const {
+				fullName,
+				email,
+				password,
+				phoneNumber,
+				licenseNumber,
+				agencyAffiliation,
+			} = req.body;
+
+			// Check if user already exists
+			const existingUser = await User.findOne({ where: { email } });
+			if (existingUser) {
+				logger.warn('User already exists:', email);
+				res.status(400).json({
+					error: 'User with this email already exists',
+				});
+				return;
+			}
+			logger.info('No existing user found, proceeding with creation');
+
+			// Encrypt password
+			let encryptedPassword;
+			try {
+				encryptedPassword = encrypt(
+					password,
+					environment.ENCRYPTION_SECRET,
+				);
+				logger.info('Password encrypted successfully');
+			} catch (encryptError) {
+				logger.error('Error encrypting password:', encryptError);
+				res.status(500).json({
+					error: 'Error during user registration',
+				});
+				return;
+			}
+
+			// Create user
+			const userCreationData: UserCreationAttributes = {
+				fullName,
+				email,
+				password: encryptedPassword,
+				phoneNumber,
+				licenseNumber,
+				agencyAffiliation,
+			};
+
+			logger.info('Attempting to create user with data:', {
+				...userCreationData,
+				password: '[REDACTED]',
+			});
+
+			let user;
+			try {
+				user = await User.create(userCreationData);
+				logger.info('User created successfully:', user.id);
+			} catch (createError) {
+				logger.error('Error creating user:', createError);
+				res.status(500).json({
+					error: 'Error during user registration',
+				});
+				return;
+			}
+
+			// Generate JWT token
+			let token;
+			try {
+				token = jwt.sign({ id: user.id }, environment.JWT_SECRET, {
+					expiresIn: environment.JWT_EXPIRATION,
+				});
+				logger.info('Token generated successfully');
+			} catch (tokenError) {
+				logger.error('Error generating token:', tokenError);
+				res.status(500).json({
+					error: 'Error during user registration',
+				});
+				return;
+			}
+
+			// Send welcome email
+			try {
+				await emailService.sendWelcomeEmail(user);
+				logger.info('Welcome email sent successfully');
+			} catch (emailError) {
+				logger.error('Error sending welcome email:', emailError);
+				// Note: We're not failing the registration if email fails
+			}
+
+			res.status(201).json({
+				message: 'User registered successfully',
+				user: {
+					id: user.id,
+					fullName: user.fullName,
+					email: user.email,
+				},
+				token,
+			});
+			logger.info('Registration complete, response sent');
+		} catch (error) {
+			logger.error('Unexpected error in register function:', error);
+			next(error);
+		}
+	},
+
+	// User login
+	async login(
+		req: Request,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			const { error } = userValidators.loginSchema.validate(req.body);
+			if (error) {
+				res.status(400).json({ error: error.details[0].message });
+				return;
+			}
+
+			const { email, password } = req.body;
+
+			// Find user
+			const user = await User.findOne({ where: { email } });
+			if (!user) {
+				res.status(401).json({ error: 'Invalid email or password' });
+				return;
+			}
+
+			// Check password
+			const decryptedPassword = decrypt(
+				user.password,
+				environment.ENCRYPTION_SECRET,
+			);
+			if (password !== decryptedPassword) {
+				res.status(401).json({ error: 'Invalid email or password' });
+				return;
+			}
+
+			// Generate access token
+			const accessToken = jwt.sign(
+				{ id: user.id },
+				environment.JWT_SECRET,
+				{
+					expiresIn: environment.JWT_EXPIRATION,
+				},
+			);
+
+			// Generate refresh token
+			const refreshToken = jwt.sign(
+				{ id: user.id },
+				environment.REFRESH_TOKEN_SECRET,
+				{
+					expiresIn: '7d', // or whatever duration you prefer
+				},
+			);
+
+			// Update last login
+			await user.update({
+				lastLoginDate: new Date(),
+				lastLoginIpAddress: req.ip,
+				lastLoginDevice: req.get('User-Agent'),
+			});
+
+			res.json({
+				message: 'Login successful',
+				user: {
+					id: user.id,
+					fullName: user.fullName,
+					email: user.email,
+				},
+				token: accessToken,
+				refreshToken,
+			});
+		} catch (error) {
+			next(error);
+		}
+	},
+
+	// Get user profile
+	async getProfile(
+		req: AuthenticatedRequest,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			const user = await User.findByPk(req.user.userId, {
+				attributes: { exclude: ['password'] },
+			});
+			if (!user) {
+				res.status(404).json({ error: 'User not found' });
+				return;
+			}
+			res.json(user);
+		} catch (error) {
+			next(error);
+		}
+	},
+
+	// Update user profile
+	async updateProfile(
+		req: AuthenticatedRequest,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			const { error } = userValidators.updateProfileSchema.validate(
+				req.body,
+			);
+			if (error) {
+				res.status(400).json({ error: error.details[0].message });
+				return;
+			}
+
+			const { fullName, phoneNumber, licenseNumber, agencyAffiliation } =
+				req.body;
+			const user = await User.findByPk(req.user.userId);
+			if (!user) {
+				res.status(404).json({ error: 'User not found' });
+				return;
+			}
+			await user.update({
+				fullName,
+				phoneNumber,
+				licenseNumber,
+				agencyAffiliation,
+			});
+			res.json({ message: 'Profile updated successfully', user });
+		} catch (error) {
+			next(error);
+		}
+	},
+
+	// Request password reset
+	async requestPasswordReset(
+		req: Request,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			const { error } =
+				userValidators.requestPasswordResetSchema.validate(req.body);
+			if (error) {
+				res.status(400).json({ error: error.details[0].message });
+				return;
+			}
+
+			const { email } = req.body;
+			const user = await User.findOne({ where: { email } });
+			if (!user) {
+				res.status(404).json({ error: 'User not found' });
+				return;
+			}
+
+			// Generate reset token
+			const resetToken = jwt.sign(
+				{ id: user.id },
+				environment.JWT_SECRET,
+				{
+					expiresIn: '1h',
+				},
+			);
+
+			// Send password reset email
+			await emailService.sendPasswordResetEmail(user, resetToken);
+
+			res.json({ message: 'Password reset email sent' });
+		} catch (error) {
+			next(error);
+		}
+	},
+
+	// Reset password
+	async resetPassword(
+		req: Request,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			const { error } = userValidators.resetPasswordSchema.validate(
+				req.body,
+			);
+			if (error) {
+				res.status(400).json({ error: error.details[0].message });
+				return;
+			}
+
+			const { token, newPassword } = req.body;
+
+			// Verify token
+			let decoded;
+			try {
+				decoded = jwt.verify(token, environment.JWT_SECRET) as {
+					id: string;
+				};
+			} catch (error) {
+				res.status(400).json({ error: 'Invalid or expired token' });
+				return;
+			}
+
+			const user = await User.findByPk(decoded.id);
+			if (!user) {
+				res.status(404).json({ error: 'User not found' });
+				return;
+			}
+
+			// Encrypt new password
+			const encryptedPassword = encrypt(
+				newPassword,
+				environment.ENCRYPTION_SECRET,
+			);
+
+			// Update password
+			await user.update({ password: encryptedPassword });
+
+			res.json({ message: 'Password reset successful' });
+		} catch (error) {
+			next(error);
+		}
+	},
+
+	// Logout
+	async logout(
+		req: AuthenticatedRequest,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			// Implement token invalidation logic here (e.g., add to a blacklist)
+			// For simplicity, we'll just send a success message
+			res.json({ message: 'Logout successful' });
+		} catch (error) {
+			next(error);
+		}
+	},
+
+	// Refresh token
+	async refreshToken(
+		req: Request,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			const { error } = userValidators.refreshTokenSchema.validate(
+				req.body,
+			);
+			if (error) {
+				res.status(400).json({ error: error.details[0].message });
+				return;
+			}
+
+			const { refreshToken } = req.body;
+
+			// Verify refresh token
+			let decoded;
+			try {
+				decoded = jwt.verify(
+					refreshToken,
+					environment.REFRESH_TOKEN_SECRET,
+				) as { id: string };
+			} catch (error) {
+				res.status(401).json({ error: 'Invalid refresh token' });
+				return;
+			}
+
+			const user = await User.findByPk(decoded.id);
+			if (!user) {
+				res.status(404).json({ error: 'User not found' });
+				return;
+			}
+
+			// Generate new access token
+			const newAccessToken = jwt.sign(
+				{ id: user.id },
+				environment.JWT_SECRET,
+				{
+					expiresIn: environment.JWT_EXPIRATION,
+				},
+			);
+
+			res.json({ accessToken: newAccessToken });
+		} catch (error) {
+			next(error);
+		}
+	},
+
+	// Change password
+	async changePassword(
+		req: AuthenticatedRequest,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			const { error } = userValidators.changePasswordSchema.validate(
+				req.body,
+			);
+			if (error) {
+				res.status(400).json({ error: error.details[0].message });
+				return;
+			}
+
+			const { currentPassword, newPassword } = req.body;
+			const user = await User.findByPk(req.user.userId);
+			if (!user) {
+				res.status(404).json({ error: 'User not found' });
+				return;
+			}
+
+			// Verify current password
+			const decryptedPassword = decrypt(
+				user.password,
+				environment.ENCRYPTION_SECRET,
+			);
+			if (currentPassword !== decryptedPassword) {
+				res.status(400).json({
+					error: 'Current password is incorrect',
+				});
+				return;
+			}
+
+			// Encrypt and update new password
+			const encryptedNewPassword = encrypt(
+				newPassword,
+				environment.ENCRYPTION_SECRET,
+			);
+			await user.update({ password: encryptedNewPassword });
+
+			res.json({ message: 'Password changed successfully' });
+		} catch (error) {
+			next(error);
+		}
+	},
+
+	// Send email verification
+	async sendEmailVerification(
+		req: AuthenticatedRequest,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			console.log('sendEmailVerification called');
+			if (!req.user) {
+				console.log('No user in request');
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			console.log('User from request:', req.user);
+
+			const user = await User.findByPk(req.user.userId);
+			if (!user) {
+				console.log('User not found');
+				res.status(404).json({ error: 'User not found' });
+				return;
+			}
+
+			const verificationToken = uuidv4();
+			console.log('Generated verification token:', verificationToken);
+
+			await user.update({ emailVerificationToken: verificationToken });
+			await user.reload();
+			console.log('User updated with verification token:', user.toJSON());
+
+			// Send verification email
+			await emailService.sendVerificationEmail(user, verificationToken);
+
+			console.log('Verification email sent successfully');
+			res.json({ message: 'Verification email sent' });
+		} catch (error) {
+			console.error('Error in sendEmailVerification:', error);
+			next(error);
+		}
+	},
+
+	// Verify email
+	async verifyEmail(
+		req: Request,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			const { token } = req.params;
+			console.log('Received verification token:', token);
+
+			const user = await User.findOne({
+				where: { emailVerificationToken: token },
+			});
+			console.log('User found:', user ? user.toJSON() : 'No user found');
+
+			if (!user) {
+				console.log('Invalid verification token');
+				res.status(400).json({ error: 'Invalid verification token' });
+				return;
+			}
+
+			await user.update({
+				emailVerified: true,
+				emailVerificationToken: null,
+			});
+			console.log('User updated:', user.toJSON());
+
+			res.json({ message: 'Email verified successfully' });
+		} catch (error) {
+			console.error('Error in verifyEmail:', error);
+			next(error);
+		}
+	},
+
+	// Enable 2FA
+	async enable2FA(
+		req: AuthenticatedRequest,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			const user = await User.findByPk(req.user.userId);
+			if (!user) {
+				res.status(404).json({ error: 'User not found' });
+				return;
+			}
+
+			// Generate 2FA secret
+			const secret = speakeasy.generateSecret({ length: 32 });
+			await user.update({ twoFASecret: secret.base32 });
+
+			// Send 2FA setup email
+			await emailService.send2FASetupEmail(user, secret.base32);
+
+			res.json({ message: '2FA setup instructions sent to your email' });
+		} catch (error) {
+			next(error);
+		}
+	},
+
+	// Verify 2FA token
+	async verify2FAToken(
+		req: AuthenticatedRequest,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			const { error } = userValidators.verify2FATokenSchema.validate(
+				req.body,
+			);
+			if (error) {
+				res.status(400).json({ error: error.details[0].message });
+				return;
+			}
+
+			const { token } = req.body;
+			const user = await User.findByPk(req.user.userId);
+			if (!user || !user.twoFASecret) {
+				res.status(400).json({
+					error: '2FA not enabled for this user',
+				});
+				return;
+			}
+
+			// Verify 2FA token
+			const isValid = speakeasy.totp.verify({
+				secret: user.twoFASecret,
+				encoding: 'base32',
+				token: token,
+			});
+
+			if (!isValid) {
+				res.status(400).json({ error: 'Invalid 2FA token' });
+				return;
+			}
+
+			res.json({ message: '2FA token verified successfully' });
+		} catch (error) {
+			next(error);
+		}
+	},
+
+	// Delete account
+	async deleteAccount(
+		req: AuthenticatedRequest,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			const user = await User.findByPk(req.user.userId);
+			if (!user) {
+				res.status(404).json({ error: 'User not found' });
+				return;
+			}
+
+			// Implement account deletion logic
+			// This might involve deleting or anonymizing user data
+			await user.destroy();
+
+			res.json({ message: 'Account deleted successfully' });
+		} catch (error) {
+			next(error);
+		}
+	},
+};
+
+export default userController;

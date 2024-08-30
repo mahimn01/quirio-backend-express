@@ -1,0 +1,62 @@
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+interface Environment {
+	NODE_ENV: string;
+	PORT: number;
+	DB_USERNAME: string;
+	DB_PASSWORD: string;
+	DB_NAME: string;
+	DB_HOST: string;
+	DB_PORT: number;
+	DB_DIALECT: string;
+	DATABASE_URL: string;
+	JWT_SECRET: string;
+	JWT_EXPIRATION: string;
+	RIVULET_AI_API_KEY: string;
+	FILE_STORAGE_PROVIDER: string;
+	AWS_S3_BUCKET: string;
+	AWS_ACCESS_KEY_ID: string;
+	AWS_SECRET_ACCESS_KEY: string;
+	EMAIL_SERVICE: string;
+	EMAIL_HOST: string;
+	EMAIL_PORT: number;
+	EMAIL_USER: string;
+	EMAIL_PASS: string;
+	ENCRYPTION_SECRET: string;
+	REFRESH_TOKEN_SECRET: string;
+	APP_URL?: string;
+}
+
+const environment: Environment = {
+	NODE_ENV: process.env.NODE_ENV || 'development',
+	PORT: Number(process.env.PORT) || 2000,
+	DB_USERNAME: process.env.DB_USERNAME || 'default-username',
+	DB_PASSWORD: process.env.DB_PASSWORD || 'default-password',
+	DB_NAME: process.env.DB_NAME || 'default-database',
+	DB_HOST: process.env.DB_HOST || 'localhost',
+	DB_PORT: Number(process.env.DB_PORT),
+	DB_DIALECT: 'postgres',
+	DATABASE_URL: process.env.DATABASE_URL || '',
+	JWT_SECRET:
+		process.env.JWT_SECRET ||
+		'default-123984398734298573894709128470123897401238741892374863254712634512034',
+	JWT_EXPIRATION: process.env.JWT_EXPIRATION || '1d',
+	RIVULET_AI_API_KEY: process.env.RIVULET_AI_API_KEY || '',
+	FILE_STORAGE_PROVIDER: process.env.FILE_STORAGE_PROVIDER || 'local',
+	AWS_S3_BUCKET: process.env.AWS_S3_BUCKET || '',
+	AWS_ACCESS_KEY_ID: process.env.AWS_ACCESS_KEY_ID || '',
+	AWS_SECRET_ACCESS_KEY: process.env.AWS_SECRET_ACCESS_KEY || '',
+	EMAIL_SERVICE: process.env.EMAIL_SERVICE || 'smtp',
+	EMAIL_HOST: process.env.EMAIL_HOST || 'smtp.mailtrap.io',
+	EMAIL_PORT: Number(process.env.EMAIL_PORT),
+	EMAIL_USER: process.env.EMAIL_USER || '',
+	EMAIL_PASS: process.env.EMAIL_PASS || '',
+	ENCRYPTION_SECRET: process.env.ENCRYPTION_SECRET || 'default',
+	REFRESH_TOKEN_SECRET:
+		process.env.REFRESH_TOKEN_SECRET || 'default_refresh_token_secret',
+	APP_URL: process.env.APP_URL || 'http://localhost:3000',
+};
+
+export default environment;
