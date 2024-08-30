@@ -1,112 +1,547 @@
 {
 	"info": {
-		"name": "node-boilerplate",
-		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	  "name": "Quirio Backend API",
+	  "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
 	},
 	"item": [
-		{
-			"name": "system",
-			"item": [
+	  {
+		"name": "system",
+		"item": [
+		  {
+			"name": "info",
+			"request": {
+			  "method": "GET",
+			  "header": [],
+			  "url": {
+				"raw": "{{BASE_URL}}/system/info",
+				"host": ["{{BASE_URL}}"],
+				"path": ["system", "info"]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "time",
+			"request": {
+			  "method": "GET",
+			  "header": [],
+			  "url": {
+				"raw": "{{BASE_URL}}/system/time",
+				"host": ["{{BASE_URL}}"],
+				"path": ["system", "time"]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "usage",
+			"request": {
+			  "method": "GET",
+			  "header": [],
+			  "url": {
+				"raw": "{{BASE_URL}}/system/usage",
+				"host": ["{{BASE_URL}}"],
+				"path": ["system", "usage"]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "process",
+			"request": {
+			  "method": "GET",
+			  "header": [],
+			  "url": {
+				"raw": "{{BASE_URL}}/system/process",
+				"host": ["{{BASE_URL}}"],
+				"path": ["system", "process"]
+			  }
+			},
+			"response": []
+		  }
+		]
+	  },
+	  {
+		"name": "users",
+		"item": [
+		  {
+			"name": "Register User",
+			"request": {
+			  "method": "POST",
+			  "header": [
 				{
-					"name": "info",
-					"request": {
-						"method": "GET",
-						"header": [],
-						"url": {
-							"raw": "{{BASE_URL}}/system/info",
-							"host": [
-								"{{BASE_URL}}"
-							],
-							"path": [
-								"system",
-								"info"
-							]
-						}
-					},
-					"response": []
-				},
-				{
-					"name": "time",
-					"request": {
-						"method": "GET",
-						"header": [],
-						"url": {
-							"raw": "{{BASE_URL}}/system/time",
-							"host": [
-								"{{BASE_URL}}"
-							],
-							"path": [
-								"system",
-								"time"
-							]
-						}
-					},
-					"response": []
-				},
-				{
-					"name": "usage",
-					"request": {
-						"method": "GET",
-						"header": [],
-						"url": {
-							"raw": "{{BASE_URL}}/system/usage",
-							"host": [
-								"{{BASE_URL}}"
-							],
-							"path": [
-								"system",
-								"usage"
-							]
-						}
-					},
-					"response": []
-				},
-				{
-					"name": "process",
-					"request": {
-						"method": "GET",
-						"header": [],
-						"url": {
-							"raw": "{{BASE_URL}}/system/process",
-							"host": [
-								"{{BASE_URL}}"
-							],
-							"path": [
-								"system",
-								"process"
-							]
-						}
-					},
-					"response": []
+				  "key": "Content-Type",
+				  "value": "application/json"
 				}
-			]
-		}
+			  ],
+			  "body": {
+				"mode": "raw",
+				"raw": "{\n  \"email\": \"user@example.com\",\n  \"password\": \"password123\",\n  \"name\": \"John Doe\"\n}"
+			  },
+			  "url": {
+				"raw": "{{BASE_URL}}/users/register",
+				"host": ["{{BASE_URL}}"],
+				"path": ["users", "register"]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "Login User",
+			"request": {
+			  "method": "POST",
+			  "header": [
+				{
+				  "key": "Content-Type",
+				  "value": "application/json"
+				}
+			  ],
+			  "body": {
+				"mode": "raw",
+				"raw": "{\n  \"email\": \"user@example.com\",\n  \"password\": \"password123\"\n}"
+			  },
+			  "url": {
+				"raw": "{{BASE_URL}}/users/login",
+				"host": ["{{BASE_URL}}"],
+				"path": ["users", "login"]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "Get User Profile",
+			"request": {
+			  "method": "GET",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				}
+			  ],
+			  "url": {
+				"raw": "{{BASE_URL}}/users/profile",
+				"host": ["{{BASE_URL}}"],
+				"path": ["users", "profile"]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "Update User Profile",
+			"request": {
+			  "method": "PUT",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				},
+				{
+				  "key": "Content-Type",
+				  "value": "application/json"
+				}
+			  ],
+			  "body": {
+				"mode": "raw",
+				"raw": "{\n  \"name\": \"Updated Name\",\n  \"email\": \"updated@example.com\"\n}"
+			  },
+			  "url": {
+				"raw": "{{BASE_URL}}/users/profile",
+				"host": ["{{BASE_URL}}"],
+				"path": ["users", "profile"]
+			  }
+			},
+			"response": []
+		  }
+		]
+	  },
+	  {
+		"name": "clients",
+		"item": [
+		  {
+			"name": "Create Client",
+			"request": {
+			  "method": "POST",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				},
+				{
+				  "key": "Content-Type",
+				  "value": "application/json"
+				}
+			  ],
+			  "body": {
+				"mode": "raw",
+				"raw": "{\n  \"name\": \"Client Name\",\n  \"email\": \"client@example.com\",\n  \"phone\": \"1234567890\"\n}"
+			  },
+			  "url": {
+				"raw": "{{BASE_URL}}/clients",
+				"host": ["{{BASE_URL}}"],
+				"path": ["clients"]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "Get All Clients",
+			"request": {
+			  "method": "GET",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				}
+			  ],
+			  "url": {
+				"raw": "{{BASE_URL}}/clients",
+				"host": ["{{BASE_URL}}"],
+				"path": ["clients"]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "Get Client by ID",
+			"request": {
+			  "method": "GET",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				}
+			  ],
+			  "url": {
+				"raw": "{{BASE_URL}}/clients/:id",
+				"host": ["{{BASE_URL}}"],
+				"path": ["clients", ":id"],
+				"variable": [
+				  {
+					"key": "id",
+					"value": "client_id_here"
+				  }
+				]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "Update Client",
+			"request": {
+			  "method": "PUT",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				},
+				{
+				  "key": "Content-Type",
+				  "value": "application/json"
+				}
+			  ],
+			  "body": {
+				"mode": "raw",
+				"raw": "{\n  \"name\": \"Updated Client Name\",\n  \"email\": \"updatedclient@example.com\",\n  \"phone\": \"0987654321\"\n}"
+			  },
+			  "url": {
+				"raw": "{{BASE_URL}}/clients/:id",
+				"host": ["{{BASE_URL}}"],
+				"path": ["clients", ":id"],
+				"variable": [
+				  {
+					"key": "id",
+					"value": "client_id_here"
+				  }
+				]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "Delete Client",
+			"request": {
+			  "method": "DELETE",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				}
+			  ],
+			  "url": {
+				"raw": "{{BASE_URL}}/clients/:id",
+				"host": ["{{BASE_URL}}"],
+				"path": ["clients", ":id"],
+				"variable": [
+				  {
+					"key": "id",
+					"value": "client_id_here"
+				  }
+				]
+			  }
+			},
+			"response": []
+		  }
+		]
+	  },
+	  {
+		"name": "homes",
+		"item": [
+		  {
+			"name": "Create Home",
+			"request": {
+			  "method": "POST",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				},
+				{
+				  "key": "Content-Type",
+				  "value": "application/json"
+				}
+			  ],
+			  "body": {
+				"mode": "raw",
+				"raw": "{\n  \"address\": \"123 Main St\",\n  \"price\": 500000,\n  \"bedrooms\": 3,\n  \"bathrooms\": 2\n}"
+			  },
+			  "url": {
+				"raw": "{{BASE_URL}}/homes",
+				"host": ["{{BASE_URL}}"],
+				"path": ["homes"]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "Get All Homes",
+			"request": {
+			  "method": "GET",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				}
+			  ],
+			  "url": {
+				"raw": "{{BASE_URL}}/homes",
+				"host": ["{{BASE_URL}}"],
+				"path": ["homes"]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "Get Home by ID",
+			"request": {
+			  "method": "GET",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				}
+			  ],
+			  "url": {
+				"raw": "{{BASE_URL}}/homes/:id",
+				"host": ["{{BASE_URL}}"],
+				"path": ["homes", ":id"],
+				"variable": [
+				  {
+					"key": "id",
+					"value": "home_id_here"
+				  }
+				]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "Update Home",
+			"request": {
+			  "method": "PUT",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				},
+				{
+				  "key": "Content-Type",
+				  "value": "application/json"
+				}
+			  ],
+			  "body": {
+				"mode": "raw",
+				"raw": "{\n  \"address\": \"456 Elm St\",\n  \"price\": 550000,\n  \"bedrooms\": 4,\n  \"bathrooms\": 3\n}"
+			  },
+			  "url": {
+				"raw": "{{BASE_URL}}/homes/:id",
+				"host": ["{{BASE_URL}}"],
+				"path": ["homes", ":id"],
+				"variable": [
+				  {
+					"key": "id",
+					"value": "home_id_here"
+				  }
+				]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "Delete Home",
+			"request": {
+			  "method": "DELETE",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				}
+			  ],
+			  "url": {
+				"raw": "{{BASE_URL}}/homes/:id",
+				"host": ["{{BASE_URL}}"],
+				"path": ["homes", ":id"],
+				"variable": [
+				  {
+					"key": "id",
+					"value": "home_id_here"
+				  }
+				]
+			  }
+			},
+			"response": []
+		  }
+		]
+	  },
+	  {
+		"name": "documents",
+		"item": [
+		  {
+			"name": "Upload Document",
+			"request": {
+			  "method": "POST",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				}
+			  ],
+			  "body": {
+				"mode": "formdata",
+				"formdata": [
+				  {
+					"key": "file",
+					"type": "file",
+					"src": "/path/to/document.pdf"
+				  },
+				  {
+					"key": "clientId",
+					"value": "client_id_here"
+				  }
+				]
+			  },
+			  "url": {
+				"raw": "{{BASE_URL}}/documents",
+				"host": ["{{BASE_URL}}"],
+				"path": ["documents"]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "Get All Documents",
+			"request": {
+			  "method": "GET",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				}
+			  ],
+			  "url": {
+				"raw": "{{BASE_URL}}/documents",
+				"host": ["{{BASE_URL}}"],
+				"path": ["documents"]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "Get Document by ID",
+			"request": {
+			  "method": "GET",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				}
+			  ],
+			  "url": {
+				"raw": "{{BASE_URL}}/documents/:id",
+				"host": ["{{BASE_URL}}"],
+				"path": ["documents", ":id"],
+				"variable": [
+				  {
+					"key": "id",
+					"value": "document_id_here"
+				  }
+				]
+			  }
+			},
+			"response": []
+		  },
+		  {
+			"name": "Delete Document",
+			"request": {
+			  "method": "DELETE",
+			  "header": [
+				{
+				  "key": "Authorization",
+				  "value": "Bearer {{TOKEN}}"
+				}
+			  ],
+			  "url": {
+				"raw": "{{BASE_URL}}/documents/:id",
+				"host": ["{{BASE_URL}}"],
+				"path": ["documents", ":id"],
+				"variable": [
+				  {
+					"key": "id",
+					"value": "document_id_here"
+				  }
+				]
+			  }
+			},
+			"response": []
+		  }
+		]
+	  }
 	],
 	"event": [
-		{
-			"listen": "prerequest",
-			"script": {
-				"type": "text/javascript",
-				"exec": [
-					""
-				]
-			}
-		},
-		{
-			"listen": "test",
-			"script": {
-				"type": "text/javascript",
-				"exec": [
-					""
-				]
-			}
+	  {
+		"listen": "prerequest",
+		"script": {
+		  "type": "text/javascript",
+		  "exec": [""]
 		}
+	  },
+	  {
+		"listen": "test",
+		"script": {
+		  "type": "text/javascript",
+		  "exec": [""]
+		}
+	  }
 	],
 	"variable": [
-		{
-			"key": "BASE_URL",
-			"value": "http://localhost:8080",
-			"type": "string"
-		}
+	  {
+		"key": "BASE_URL",
+		"value": "http://localhost:8080",
+		"type": "string"
+	  },
+	  {
+		"key": "TOKEN",
+		"value": "your_jwt_token_here",
+		"type": "string"
+	  }
 	]
-}
+  }  

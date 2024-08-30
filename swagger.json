@@ -1,93 +1,1748 @@
 {
     "swagger": "2.0",
     "info": {
-        "description": "Node Typescript Boilerplate for Microservices. Skeleton for Node.js Apps written in TypeScript (with Setup Instructions for ESLint, Prettier, and Husky)",
-        "version": "1.0.0",
-        "title": "Node Boilerplate"
+      "description": "Quirio Backend API for real estate management. Includes user authentication, client management, home listings, and document handling. (Rivulet Coming Soon)",
+      "version": "1.0.0",
+      "title": "Quirio Backend API"
     },
-    "host": "",
-    "basePath": "",
-    "tags": [{
-        "name": "node-boilerplate",
-        "description": "Node Typescript Boilerplate"
-    }],
+    "host": "localhost:8080",
+    "basePath": "/v1",
+    "tags": [
+      {
+        "name": "system",
+        "description": "System information and status"
+      },
+      {
+        "name": "users",
+        "description": "User management and authentication"
+      },
+      {
+        "name": "clients",
+        "description": "Client management operations"
+      },
+      {
+        "name": "homes",
+        "description": "Home listing operations"
+      },
+      {
+        "name": "documents",
+        "description": "Document management"
+      }
+    ],
     "schemes": ["http", "https"],
     "paths": {
-        "/v1/system/info": {
-            "get": {
-                "tags": ["node-boilerplate"],
-                "summary": "get system status",
-                "description": "",
-                "responses": {
-                    "200": {
-                        "description": "successful operation",
-                        "schema": {
-                            "$ref": "#/definitions/ApiResponse"
-                        }
-                    }
-                },
-                "security": []
+      "/system/info": {
+        "get": {
+          "tags": ["system"],
+          "summary": "Get system status",
+          "responses": {
+            "200": {
+              "description": "Successful operation",
+              "schema": {
+                "$ref": "#/definitions/SystemInfo"
+              }
             }
-        },
-        "/v1/system/time": {
-            "get": {
-                "tags": ["node-boilerplate"],
-                "summary": "get server time",
-                "description": "",
-                "responses": {
-                    "200": {
-                        "description": "successful operation",
-                        "schema": {
-                            "$ref": "#/definitions/ApiResponse"
-                        }
-                    }
-                },
-                "security": []
-            }
-        },
-        "/v1/system/usage": {
-            "get": {
-                "tags": ["node-boilerplate"],
-                "summary": "get server usage",
-                "description": "",
-                "responses": {
-                    "200": {
-                        "description": "successful operation",
-                        "schema": {
-                            "$ref": "#/definitions/ApiResponse"
-                        }
-                    }
-                },
-                "security": []
-            }
-        },
-        "/v1/system/process": {
-            "get": {
-                "tags": ["node-boilerplate"],
-                "summary": "get server process",
-                "description": "",
-                "responses": {
-                    "200": {
-                        "description": "successful operation",
-                        "schema": {
-                            "$ref": "#/definitions/ApiResponse"
-                        }
-                    }
-                },
-                "security": []
-            }
+          }
         }
-    },
-    "securityDefinitions": {},
-    "definitions": {
-        "ApiResponse": {
+      },
+      "/system/time": {
+        "get": {
+          "tags": ["system"],
+          "summary": "Get server time",
+          "responses": {
+            "200": {
+              "description": "Successful operation",
+              "schema": {
+                "$ref": "#/definitions/ServerTime"
+              }
+            }
+          }
+        }
+      },
+      "/system/usage": {
+        "get": {
+          "tags": ["system"],
+          "summary": "Get server usage",
+          "responses": {
+            "200": {
+              "description": "Successful operation",
+              "schema": {
+                "$ref": "#/definitions/ServerUsage"
+              }
+            }
+          }
+        }
+      },
+      "/system/process": {
+        "get": {
+          "tags": ["system"],
+          "summary": "Get server process",
+          "responses": {
+            "200": {
+              "description": "Successful operation",
+              "schema": {
+                "$ref": "#/definitions/ServerProcess"
+              }
+            }
+          }
+        }
+      },
+      "/users/register": {
+        "post": {
+          "tags": ["users"],
+          "summary": "Register a new user",
+          "parameters": [
+            {
+              "in": "body",
+              "name": "body",
+              "required": true,
+              "schema": {
+                "$ref": "#/definitions/UserRegistration"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Successful registration",
+              "schema": {
+                "$ref": "#/definitions/User"
+              }
+            }
+          }
+        }
+      },
+      "/users/login": {
+        "post": {
+          "tags": ["users"],
+          "summary": "Login user",
+          "parameters": [
+            {
+              "in": "body",
+              "name": "body",
+              "required": true,
+              "schema": {
+                "$ref": "#/definitions/UserLogin"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Successful login",
+              "schema": {
+                "$ref": "#/definitions/LoginResponse"
+              }
+            }
+          }
+        }
+      },
+      "/users/request-password-reset": {
+        "post": {
+          "tags": ["users"],
+          "summary": "Request password reset",
+          "parameters": [
+            {
+              "in": "body",
+              "name": "body",
+              "required": true,
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Password reset request successful"
+            }
+          }
+        }
+      },
+      "/users/reset-password": {
+        "post": {
+          "tags": ["users"],
+          "summary": "Reset password",
+          "parameters": [
+            {
+              "in": "body",
+              "name": "body",
+              "required": true,
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "token": {
+                    "type": "string"
+                  },
+                  "newPassword": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Password reset successful"
+            }
+          }
+        }
+      },
+      "/users/profile": {
+        "get": {
+          "tags": ["users"],
+          "summary": "Get user profile",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Successful operation",
+              "schema": {
+                "$ref": "#/definitions/User"
+              }
+            }
+          }
+        },
+        "put": {
+          "tags": ["users"],
+          "summary": "Update user profile",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "parameters": [
+            {
+              "in": "body",
+              "name": "body",
+              "required": true,
+              "schema": {
+                "$ref": "#/definitions/UserProfileUpdate"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Profile updated successfully",
+              "schema": {
+                "$ref": "#/definitions/User"
+              }
+            }
+          }
+        }
+      },
+      "/users/logout": {
+        "post": {
+          "tags": ["users"],
+          "summary": "Logout user",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Logout successful"
+            }
+          }
+        }
+      },
+      "/users/refresh-token": {
+        "post": {
+          "tags": ["users"],
+          "summary": "Refresh authentication token",
+          "parameters": [
+            {
+              "in": "body",
+              "name": "body",
+              "required": true,
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "refreshToken": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Token refreshed successfully",
+              "schema": {
+                "$ref": "#/definitions/LoginResponse"
+              }
+            }
+          }
+        }
+      },
+      "/users/change-password": {
+        "put": {
+          "tags": ["users"],
+          "summary": "Change user password",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "parameters": [
+            {
+              "in": "body",
+              "name": "body",
+              "required": true,
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "currentPassword": {
+                    "type": "string"
+                  },
+                  "newPassword": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Password changed successfully"
+            }
+          }
+        }
+      },
+      "/users/send-email-verification": {
+        "post": {
+          "tags": ["users"],
+          "summary": "Send email verification",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Verification email sent successfully"
+            }
+          }
+        }
+      },
+      "/users/verify-email/{token}": {
+        "get": {
+          "tags": ["users"],
+          "summary": "Verify email",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "token",
+              "required": true,
+              "type": "string"
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Email verified successfully"
+            }
+          }
+        }
+      },
+      "/users/enable-2fa": {
+        "post": {
+          "tags": ["users"],
+          "summary": "Enable two-factor authentication",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "2FA enabled successfully"
+            }
+          }
+        }
+      },
+      "/users/verify-2fa": {
+        "post": {
+          "tags": ["users"],
+          "summary": "Verify two-factor authentication token",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "parameters": [
+            {
+              "in": "body",
+              "name": "body",
+              "required": true,
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "token": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "2FA token verified successfully"
+            }
+          }
+        }
+      },
+      "/users/delete-account": {
+        "delete": {
+          "tags": ["users"],
+          "summary": "Delete user account",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Account deleted successfully"
+            }
+          }
+        }
+      },
+      "/clients": {
+        "post": {
+          "tags": ["clients"],
+          "summary": "Create a new client",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "parameters": [
+            {
+              "in": "body",
+              "name": "body",
+              "required": true,
+              "schema": {
+                "$ref": "#/definitions/ClientCreate"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Successful operation",
+              "schema": {
+                "$ref": "#/definitions/Client"
+              }
+            }
+          }
+        },
+        "get": {
+          "tags": ["clients"],
+          "summary": "Get all clients for realtor",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Successful operation",
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/definitions/Client"
+                }
+              }
+            }
+          }
+        }
+      },
+      "/clients/{clientId}": {
+        "get": {
+          "tags": ["clients"],
+          "summary": "Get client by ID",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "parameters": [
+            {
+              "in": "path",
+              "name": "clientId",
+              "required": true,
+              "type": "string"
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Successful operation",
+              "schema": {
+                "$ref": "#/definitions/Client"
+              }
+            }
+          }
+        },
+        "put": {
+          "tags": ["clients"],
+          "summary": "Update client",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "parameters": [
+            {
+              "in": "path",
+              "name": "clientId",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "in": "body",
+              "name": "body",
+              "required": true,
+              "schema": {
+                "$ref": "#/definitions/ClientUpdate"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Successful operation",
+              "schema": {
+                "$ref": "#/definitions/Client"
+              }
+            }
+          }
+        },
+        "delete": {
+          "tags": ["clients"],
+          "summary": "Delete client",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "parameters": [
+            {
+              "in": "path",
+              "name": "clientId",
+              "required": true,
+              "type": "string"
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Client deleted successfully"
+            }
+          }
+        }
+      },
+      "/clients/suggest-home": {
+        "post": {
+          "tags": ["clients"],
+          "summary": "Suggest a home to a client",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "parameters": [
+            {
+              "in": "body",
+              "name": "body",
+              "required": true,
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "clientId": {
+                    "type": "string"
+                  },
+                  "homeId": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Home suggested successfully"
+            }
+          }
+        }
+      },
+      "/clients/set-final-home": {
+        "post": {
+          "tags": ["clients"],
+          "summary": "Set final picked home for a client",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "parameters": [
+            {
+              "in": "body",
+              "name": "body",
+              "required": true,
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "clientId": {
+                    "type": "string"
+                  },
+                  "homeId": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Final home set successfully"
+            }
+          }
+        }
+      },
+      "/clients/{clientId}/recommendations": {
+        "get": {
+          "tags": ["clients"],
+          "summary": "Get client recommendations",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "parameters": [
+            {
+              "in": "path",
+              "name": "clientId",
+              "required": true,
+              "type": "string"
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Successful operation",
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/definitions/Home"
+                }
+              }
+            }
+          }
+        }
+      },
+      "/homes": {
+        "post": {
+          "tags": ["homes"],
+          "summary": "Create a new home listing",
+          "security": [
+            {
+              "bearerAuth": []
+            }
+          ],
+          "parameters": [
+            {
+              "in": "body",
+              "name": "body",
+              "required": true,
+              "schema": {
+                "$ref": "#/definitions/HomeCreate"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Successful operation",
+              "schema": {
+                "$ref": "#/definitions/Home"
+              }
+            }
+          }
+        },
+        "get": {
+            "tags": ["homes"],
+            "summary": "Get all home listings",
+            "parameters": [
+              {
+                "in": "query",
+                "name": "page",
+                "type": "integer",
+                "description": "Page number for pagination"
+              },
+              {
+                "in": "query",
+                "name": "limit",
+                "type": "integer",
+                "description": "Number of items per page"
+              },
+              {
+                "in": "query",
+                "name": "sortBy",
+                "type": "string",
+                "description": "Field to sort by"
+              },
+              {
+                "in": "query",
+                "name": "sortOrder",
+                "type": "string",
+                "enum": ["asc", "desc"],
+                "description": "Sort order (ascending or descending)"
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Successful operation",
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/Home"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "/homes/{homeId}": {
+          "get": {
+            "tags": ["homes"],
+            "summary": "Get home by ID",
+            "parameters": [
+              {
+                "in": "path",
+                "name": "homeId",
+                "required": true,
+                "type": "string"
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Successful operation",
+                "schema": {
+                  "$ref": "#/definitions/Home"
+                }
+              }
+            }
+          },
+          "put": {
+            "tags": ["homes"],
+            "summary": "Update home listing",
+            "security": [
+              {
+                "bearerAuth": []
+              }
+            ],
+            "parameters": [
+              {
+                "in": "path",
+                "name": "homeId",
+                "required": true,
+                "type": "string"
+              },
+              {
+                "in": "body",
+                "name": "body",
+                "required": true,
+                "schema": {
+                  "$ref": "#/definitions/HomeUpdate"
+                }
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Successful operation",
+                "schema": {
+                  "$ref": "#/definitions/Home"
+                }
+              }
+            }
+          },
+          "delete": {
+            "tags": ["homes"],
+            "summary": "Delete home listing",
+            "security": [
+              {
+                "bearerAuth": []
+              }
+            ],
+            "parameters": [
+              {
+                "in": "path",
+                "name": "homeId",
+                "required": true,
+                "type": "string"
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Home deleted successfully"
+              }
+            }
+          }
+        },
+        "/homes/{homeId}/images": {
+          "post": {
+            "tags": ["homes"],
+            "summary": "Upload home images",
+            "security": [
+              {
+                "bearerAuth": []
+              }
+            ],
+            "consumes": ["multipart/form-data"],
+            "parameters": [
+              {
+                "in": "path",
+                "name": "homeId",
+                "required": true,
+                "type": "string"
+              },
+              {
+                "in": "formData",
+                "name": "images",
+                "type": "file",
+                "required": true,
+                "description": "Images to upload"
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Images uploaded successfully"
+              }
+            }
+          }
+        },
+        "/homes/{homeId}/market-analysis": {
+          "get": {
+            "tags": ["homes"],
+            "summary": "Get home market analysis",
+            "security": [
+              {
+                "bearerAuth": []
+              }
+            ],
+            "parameters": [
+              {
+                "in": "path",
+                "name": "homeId",
+                "required": true,
+                "type": "string"
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Successful operation",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "marketAnalysis": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "/homes/search/{clientId}": {
+          "get": {
+            "tags": ["homes"],
+            "summary": "Search homes for client",
+            "security": [
+              {
+                "bearerAuth": []
+              }
+            ],
+            "parameters": [
+              {
+                "in": "path",
+                "name": "clientId",
+                "required": true,
+                "type": "string"
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Successful operation",
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/Home"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "/documents": {
+          "post": {
+            "tags": ["documents"],
+            "summary": "Upload a document",
+            "security": [
+              {
+                "bearerAuth": []
+              }
+            ],
+            "consumes": ["multipart/form-data"],
+            "parameters": [
+              {
+                "in": "formData",
+                "name": "document",
+                "type": "file",
+                "required": true,
+                "description": "Document to upload"
+              },
+              {
+                "in": "formData",
+                "name": "clientId",
+                "type": "string",
+                "description": "Client ID associated with the document"
+              },
+              {
+                "in": "formData",
+                "name": "homeId",
+                "type": "string",
+                "description": "Home ID associated with the document"
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Document uploaded successfully",
+                "schema": {
+                  "$ref": "#/definitions/Document"
+                }
+              }
+            }
+          },
+          "get": {
+            "tags": ["documents"],
+            "summary": "Get documents for realtor",
+            "security": [
+              {
+                "bearerAuth": []
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Successful operation",
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/Document"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "/documents/{documentId}": {
+          "get": {
+            "tags": ["documents"],
+            "summary": "Get document by ID",
+            "security": [
+              {
+                "bearerAuth": []
+              }
+            ],
+            "parameters": [
+              {
+                "in": "path",
+                "name": "documentId",
+                "required": true,
+                "type": "string"
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Successful operation",
+                "schema": {
+                  "$ref": "#/definitions/Document"
+                }
+              }
+            }
+          },
+          "put": {
+            "tags": ["documents"],
+            "summary": "Update document",
+            "security": [
+              {
+                "bearerAuth": []
+              }
+            ],
+            "parameters": [
+              {
+                "in": "path",
+                "name": "documentId",
+                "required": true,
+                "type": "string"
+              },
+              {
+                "in": "body",
+                "name": "body",
+                "required": true,
+                "schema": {
+                  "$ref": "#/definitions/DocumentUpdate"
+                }
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Document updated successfully",
+                "schema": {
+                  "$ref": "#/definitions/Document"
+                }
+              }
+            }
+          },
+          "delete": {
+            "tags": ["documents"],
+            "summary": "Delete document",
+            "security": [
+              {
+                "bearerAuth": []
+              }
+            ],
+            "parameters": [
+              {
+                "in": "path",
+                "name": "documentId",
+                "required": true,
+                "type": "string"
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Document deleted successfully"
+              }
+            }
+          }
+        },
+        "/documents/{documentId}/permissions": {
+          "put": {
+            "tags": ["documents"],
+            "summary": "Update document permissions",
+            "security": [
+              {
+                "bearerAuth": []
+              }
+            ],
+            "parameters": [
+              {
+                "in": "path",
+                "name": "documentId",
+                "required": true,
+                "type": "string"
+              },
+              {
+                "in": "body",
+                "name": "body",
+                "required": true,
+                "schema": {
+                  "$ref": "#/definitions/DocumentPermissionsUpdate"
+                }
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Permissions updated successfully"
+              }
+            }
+          }
+        },
+        "/documents/client/{clientId}": {
+          "get": {
+            "tags": ["documents"],
+            "summary": "Get documents for client",
+            "security": [
+              {
+                "bearerAuth": []
+              }
+            ],
+            "parameters": [
+              {
+                "in": "path",
+                "name": "clientId",
+                "required": true,
+                "type": "string"
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Successful operation",
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/Document"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "/documents/home/{homeId}": {
+          "get": {
+            "tags": ["documents"],
+            "summary": "Get documents for home",
+            "security": [
+              {
+                "bearerAuth": []
+              }
+            ],
+            "parameters": [
+              {
+                "in": "path",
+                "name": "homeId",
+                "required": true,
+                "type": "string"
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Successful operation",
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/Document"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "/documents/user/{userId}": {
+          "get": {
+            "tags": ["documents"],
+            "summary": "Get documents for user",
+            "security": [
+              {
+                "bearerAuth": []
+              }
+            ],
+            "parameters": [
+              {
+                "in": "path",
+                "name": "userId",
+                "required": true,
+                "type": "string"
+              }
+            ],
+            "responses": {
+              "200": {
+                "description": "Successful operation",
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/Document"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "securityDefinitions": {
+        "bearerAuth": {
+          "type": "apiKey",
+          "name": "Authorization",
+          "in": "header"
+        }
+      },
+      "definitions": {
+        "User": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "fullName": {
+              "type": "string"
+            },
+            "email": {
+              "type": "string"
+            },
+            "phoneNumber": {
+              "type": "string"
+            },
+            "licenseNumber": {
+              "type": "string"
+            },
+            "agencyAffiliation": {
+              "type": "string"
+            },
+            "profilePicture": {
+              "type": "string"
+            },
+            "dateJoined": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "lastLoginDate": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "emailVerified": {
+              "type": "boolean"
+            },
+            "twoFAEnabled": {
+              "type": "boolean"
+            }
+          }
+        },
+        "UserRegistration": {
+          "type": "object",
+          "properties": {
+            "fullName": {
+              "type": "string"
+            },
+            "email": {
+              "type": "string"
+            },
+            "password": {
+              "type": "string"
+            },
+            "phoneNumber": {
+              "type": "string"
+            },
+            "licenseNumber": {
+              "type": "string"
+            },
+            "agencyAffiliation": {
+              "type": "string"
+            }
+          }
+        },
+        "UserLogin": {
+          "type": "object",
+          "properties": {
+            "email": {
+              "type": "string"
+            },
+            "password": {
+              "type": "string"
+            }
+          }
+        },
+        "LoginResponse": {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string"
+            },
+            "refreshToken": {
+              "type": "string"
+            },
+            "user": {
+              "$ref": "#/definitions/User"
+            }
+          }
+        },
+        "UserProfileUpdate": {
+          "type": "object",
+          "properties": {
+            "fullName": {
+              "type": "string"
+            },
+            "phoneNumber": {
+              "type": "string"
+            },
+            "licenseNumber": {
+              "type": "string"
+            },
+            "agencyAffiliation": {
+              "type": "string"
+            },
+            "profilePicture": {
+              "type": "string"
+            }
+          }
+        },
+        "Client": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "fullName": {
+              "type": "string"
+            },
+            "email": {
+              "type": "string"
+            },
+            "phoneNumber": {
+              "type": "string"
+            },
+            "annualIncome": {
+              "type": "number"
+            },
+            "creditScore": {
+              "type": "integer"
+            },
+            "employmentStatus": {
+              "type": "string"
+            },
+            "desiredPropertyType": {
+              "type": "string"
+            },
+            "budgetMin": {
+              "type": "number"
+            },
+            "budgetMax": {
+              "type": "number"
+            },
+            "preferredLocations": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "desiredBedrooms": {
+              "type": "integer"
+            },
+            "desiredBathrooms": {
+              "type": "integer"
+            },
+            "otherPreferences": {
+              "type": "object"
+            },
+            "currentStage": {
+              "type": "string"
+            },
+            "realtorId": {
+              "type": "string"
+            },
+            "finalPickedHomeId": {
+              "type": "string"
+            }
+          }
+        },
+        "ClientCreate": {
             "type": "object",
             "properties": {
+              "fullName": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string"
+              },
+              "phoneNumber": {
+                "type": "string"
+              },
+              "annualIncome": {
+                "type": "number"
+              },
+              "creditScore": {
+                "type": "integer"
+              },
+              "employmentStatus": {
+                "type": "string"
+              },
+              "desiredPropertyType": {
+                "type": "string"
+              },
+              "budgetMin": {
+                "type": "number"
+              },
+              "budgetMax": {
+                "type": "number"
+              },
+              "preferredLocations": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "desiredBedrooms": {
+                "type": "integer"
+              },
+              "desiredBathrooms": {
+                "type": "integer"
+              },
+              "otherPreferences": {
+                "type": "object"
+              },
+              "currentStage": {
+                "type": "string"
+              }
             }
+          },
+          "ClientUpdate": {
+            "type": "object",
+            "properties": {
+              "fullName": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string"
+              },
+              "phoneNumber": {
+                "type": "string"
+              },
+              "annualIncome": {
+                "type": "number"
+              },
+              "creditScore": {
+                "type": "integer"
+              },
+              "employmentStatus": {
+                "type": "string"
+              },
+              "desiredPropertyType": {
+                "type": "string"
+              },
+              "budgetMin": {
+                "type": "number"
+              },
+              "budgetMax": {
+                "type": "number"
+              },
+              "preferredLocations": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "desiredBedrooms": {
+                "type": "integer"
+              },
+              "desiredBathrooms": {
+                "type": "integer"
+              },
+              "otherPreferences": {
+                "type": "object"
+              },
+              "currentStage": {
+                "type": "string"
+              }
+            }
+          },
+          "Home": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "street": {
+                "type": "string"
+              },
+              "city": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "zipCode": {
+                "type": "string"
+              },
+              "price": {
+                "type": "number"
+              },
+              "squareFootage": {
+                "type": "integer"
+              },
+              "bedrooms": {
+                "type": "integer"
+              },
+              "bathrooms": {
+                "type": "number"
+              },
+              "propertyType": {
+                "type": "string"
+              },
+              "yearBuilt": {
+                "type": "integer"
+              },
+              "lotSize": {
+                "type": "number"
+              },
+              "stories": {
+                "type": "integer"
+              },
+              "garage": {
+                "type": "object"
+              },
+              "heatingCooling": {
+                "type": "string"
+              },
+              "architecturalStyle": {
+                "type": "string"
+              },
+              "schoolDistrict": {
+                "type": "string"
+              },
+              "propertyTaxes": {
+                "type": "number"
+              },
+              "hoaFees": {
+                "type": "number"
+              },
+              "specialFeatures": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "images": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "listingDate": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "listingAgentId": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": ["active", "pending", "sold"]
+              },
+              "description": {
+                "type": "string"
+              },
+              "virtualTourLink": {
+                "type": "string"
+              },
+              "latitude": {
+                "type": "number"
+              },
+              "longitude": {
+                "type": "number"
+              }
+            }
+          },
+          "HomeCreate": {
+            "type": "object",
+            "properties": {
+              "street": {
+                "type": "string"
+              },
+              "city": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "zipCode": {
+                "type": "string"
+              },
+              "price": {
+                "type": "number"
+              },
+              "squareFootage": {
+                "type": "integer"
+              },
+              "bedrooms": {
+                "type": "integer"
+              },
+              "bathrooms": {
+                "type": "number"
+              },
+              "propertyType": {
+                "type": "string"
+              },
+              "yearBuilt": {
+                "type": "integer"
+              },
+              "lotSize": {
+                "type": "number"
+              },
+              "stories": {
+                "type": "integer"
+              },
+              "garage": {
+                "type": "object"
+              },
+              "heatingCooling": {
+                "type": "string"
+              },
+              "architecturalStyle": {
+                "type": "string"
+              },
+              "schoolDistrict": {
+                "type": "string"
+              },
+              "propertyTaxes": {
+                "type": "number"
+              },
+              "hoaFees": {
+                "type": "number"
+              },
+              "specialFeatures": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "description": {
+                "type": "string"
+              },
+              "virtualTourLink": {
+                "type": "string"
+              },
+              "latitude": {
+                "type": "number"
+              },
+              "longitude": {
+                "type": "number"
+              }
+            }
+          },
+          "HomeUpdate": {
+            "type": "object",
+            "properties": {
+              "price": {
+                "type": "number"
+              },
+              "status": {
+                "type": "string",
+                "enum": ["active", "pending", "sold"]
+              },
+              "description": {
+                "type": "string"
+              },
+              "virtualTourLink": {
+                "type": "string"
+              },
+              "specialFeatures": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "Document": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "documentType": {
+                "type": "string"
+              },
+              "fileReference": {
+                "type": "string"
+              },
+              "uploadDate": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "lastModifiedDate": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "clientId": {
+                "type": "string"
+              },
+              "homeId": {
+                "type": "string"
+              },
+              "realtorId": {
+                "type": "string"
+              },
+              "accessPermissions": {
+                "$ref": "#/definitions/AccessPermissions"
+              }
+            }
+          },
+          "DocumentUpdate": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "documentType": {
+                "type": "string"
+              }
+            }
+          },
+          "DocumentPermissionsUpdate": {
+            "type": "object",
+            "properties": {
+              "accessPermissions": {
+                "$ref": "#/definitions/AccessPermissions"
+              }
+            }
+          },
+          "AccessPermissions": {
+            "type": "object",
+            "properties": {
+              "read": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "write": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "delete": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "SystemInfo": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            }
+          },
+          "ServerTime": {
+            "type": "object",
+            "properties": {
+              "currentTime": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          "ServerUsage": {
+            "type": "object",
+            "properties": {
+              "cpuUsage": {
+                "type": "number"
+              },
+              "memoryUsage": {
+                "type": "number"
+              }
+            }
+          },
+          "ServerProcess": {
+            "type": "object",
+            "properties": {
+              "processId": {
+                "type": "integer"
+              },
+              "uptime": {
+                "type": "number"
+              }
+            }
+          }
         }
-    },
-    "externalDocs": {
-        "description": "Find out more about Node Typescript Boilerplate",
-        "url": "https://blog.santoshshinde.com/skeleton-for-node-js-apps-written-in-typescript-444fa1695b30"
-    }
-}
+      }      
