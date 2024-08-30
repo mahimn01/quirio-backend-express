@@ -74,7 +74,7 @@ describe('User Controller End-to-End Tests', () => {
 			});
 			console.log('Users table truncated successfully');
 		} catch (error) {
-			console.error('Error in beforeEach:', error);
+			console.error('Error in AfterEach:', error);
 			throw error;
 		}
 	});
