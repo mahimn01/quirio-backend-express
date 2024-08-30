@@ -28,7 +28,7 @@ describe('User Controller End-to-End Tests', () => {
 		try {
 			app = await initApp();
 			// Sync all models with the database
-			// await sequelize.sync({ force: true });
+			await sequelize.sync({ force: true });
 		} catch (error) {
 			console.error('Error in test setup:', error);
 			throw error;
@@ -81,20 +81,13 @@ describe('User Controller End-to-End Tests', () => {
 
 	describe('User Registration', () => {
 		it('should register a new user successfully', async () => {
-			await User.destroy({
-				where: {},
-				truncate: true,
-				cascade: true,
-				force: true,
-			});
-			
 			const newUser = {
 				fullName: 'John Doe',
 				email: 'john@example.com',
 				password: 'password123',
 				phoneNumber: '1234567890',
-				// licenseNumber: 'LIC123456',
-				// agencyAffiliation: 'Real Estate Co.',
+				licenseNumber: 'LIC123456',
+				agencyAffiliation: 'Real Estate Co.',
 			};
 
 			const response = await request(app)
