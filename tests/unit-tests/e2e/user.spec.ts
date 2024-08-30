@@ -71,6 +71,7 @@ describe('User Controller End-to-End Tests', () => {
 				cascade: true,
 				force: true,
 			});
+			console.log('Users table truncated successfully');
 		} catch (error) {
 			console.error('Error in beforeEach:', error);
 			throw error;
