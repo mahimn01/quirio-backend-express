@@ -20,21 +20,67 @@ jobs:
       matrix:
         node-version: [18.x]
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:13
+        env:
+          POSTGRES_DB: quirio_development
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testing
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
     steps:
     - name: Checkout Code
       uses: actions/checkout@v4
+
     - name: Set up nodejs version ${{ matrix.node-version }}
       uses: actions/setup-node@v4
       with:
         node-version: ${{ matrix.node-version }}
+
     - name: Clean Cache
       run: npm cache clean --force
+
     - name: Install package
       run: npm install
+
     - name: Build
       run: npm run build --if-present
+
     - name: Test
       run: npm run test
+      env:
+        NODE_ENV: development
+        PORT: 8080
+        DB_USERNAME: postgres
+        DB_PASSWORD: testing
+        DB_NAME: quirio_development
+        DB_HOST: localhost
+        DB_PORT: 5432
+        DATABASE_URL: postgres://postgres:testing@localhost:5432/quirio_development
+        JWT_SECRET: ***REMOVED***
+        JWT_EXPIRATION: 1d
+        RIVULET_AI_API_KEY: your_rivulet_ai_api_key_here
+        FILE_STORAGE_PROVIDER: local
+        AWS_S3_BUCKET: your_s3_bucket_name
+        AWS_ACCESS_KEY_ID: your_aws_access_key_id
+        AWS_SECRET_ACCESS_KEY: your_aws_secret_access_key
+        EMAIL_SERVICE: smtp
+        EMAIL_HOST: smtp.gmail.com
+        EMAIL_PORT: 587
+        EMAIL_USER: support@quirio.io
+        EMAIL_PASS: ${{ secrets.EMAIL_PASS }}
+        APPLY_ENCRYPTION: true
+        ENCRYPTION_SECRET: ${{ secrets.ENCRYPTION_SECRET }}
+        REFRESH_TOKEN_SECRET: ${{ secrets.REFRESH_TOKEN_SECRET }}
+
     - name: CodeClimate Scan
       uses: paambaati/codeclimate-action@v9.0.0
       env:
@@ -44,6 +90,7 @@ jobs:
           ${{github.workspace}}/coverage/*.info:lcov  
           ${{github.workspace}}/coverage/clover.xml:clover  
         debug: true
+
     - name: SonarCloud Scan
       uses: SonarSource/sonarcloud-github-action@master
       with: 
@@ -63,5 +110,5 @@ jobs:
           -Dsonar.sourceEncoding=UTF-8
           -Dsonar.verbose=false
       env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # Needed to get PR information, if any
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
