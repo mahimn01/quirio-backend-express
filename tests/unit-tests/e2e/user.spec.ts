@@ -39,26 +39,7 @@ describe('User Controller End-to-End Tests', () => {
 	afterAll(async () => {
 		console.log('Starting afterAll cleanup...');
 		try {
-			console.log('Waiting for pending operations...');
-			await new Promise((resolve) => setTimeout(resolve, 500));
-
-			console.log('Closing database connection...');
 			await sequelize.close();
-
-			console.log('Closing Express server...');
-			await new Promise<void>((resolve, reject) => {
-				app.listen().close((err) => {
-					if (err) {
-						console.error('Error closing server:', err);
-						reject(err);
-					} else {
-						console.log('Server closed successfully');
-						resolve();
-					}
-				});
-			});
-
-			console.log('Cleanup completed successfully');
 		} catch (error) {
 			console.error('Error in afterAll:', error);
 			throw error;

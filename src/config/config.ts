@@ -14,6 +14,16 @@ interface DbConfig {
 type Config = Record<string, DbConfig>;
 
 const createConfig = (env: string): DbConfig => {
+	console.log(`Creating config for environment: ${env}`);
+	console.log('Environment variables:', {
+		DB_USERNAME: environment.DB_USERNAME,
+		DB_NAME: environment.DB_NAME,
+		DB_HOST: environment.DB_HOST,
+		DB_PORT: environment.DB_PORT,
+		DB_DIALECT: environment.DB_DIALECT,
+		DATABASE_URL: environment.DATABASE_URL,
+	});
+
 	if (env === 'test') {
 		return {
 			username: environment.DB_USERNAME,
@@ -25,19 +35,23 @@ const createConfig = (env: string): DbConfig => {
 		};
 	}
 
-	return environment.DATABASE_URL
-		? {
-				url: environment.DATABASE_URL,
-				dialect: environment.DB_DIALECT as Dialect,
-			}
-		: {
-				username: environment.DB_USERNAME,
-				password: environment.DB_PASSWORD,
-				database: environment.DB_NAME,
-				host: environment.DB_HOST,
-				port: Number(environment.DB_PORT),
-				dialect: environment.DB_DIALECT as Dialect,
-			};
+	if (environment.DATABASE_URL) {
+		console.log('Using DATABASE_URL for configuration');
+		return {
+			url: environment.DATABASE_URL,
+			dialect: environment.DB_DIALECT as Dialect,
+		};
+	} else {
+		console.log('Using individual config parameters');
+		return {
+			username: environment.DB_USERNAME,
+			password: environment.DB_PASSWORD,
+			database: environment.DB_NAME,
+			host: environment.DB_HOST,
+			port: Number(environment.DB_PORT),
+			dialect: environment.DB_DIALECT as Dialect,
+		};
+	}
 };
 
 const config: Config = {
@@ -45,5 +59,7 @@ const config: Config = {
 	test: createConfig('test'),
 	production: createConfig('production'),
 };
+
+console.log('Final config:', JSON.stringify(config, null, 2));
 
 export default config;

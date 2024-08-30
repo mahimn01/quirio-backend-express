@@ -11,17 +11,11 @@ console.log('Current NODE_ENV:', env);
 const dbConfig = config[env];
 
 if (!dbConfig) {
-    console.error('Available configurations:', Object.keys(config));
-    throw new Error(`Invalid environment: ${env}`);
+	console.error('Available configurations:', Object.keys(config));
+	throw new Error(`Invalid environment: ${env}`);
 }
 
-console.log('Database configuration:', {
-    database: dbConfig.database,
-    username: dbConfig.username,
-    host: dbConfig.host,
-    port: dbConfig.port,
-    dialect: dbConfig.dialect,
-});
+console.log('Using database configuration:', dbConfig);
 
 // const sequelize = new Sequelize({
 // 	...dbConfig,
@@ -29,19 +23,22 @@ console.log('Database configuration:', {
 // });
 
 const sequelize = new Sequelize({
-    database: dbConfig.database,
-    username: dbConfig.username,
+	database: dbConfig.database,
+	username: dbConfig.username,
 	password: dbConfig.password || process.env.DB_PASSWORD,
-    host: dbConfig.host,
-    port: dbConfig.port,
-    dialect: dbConfig.dialect as 'postgres',
-    models: [User, Home, Client, Document, ClientSuggestedHomes],
-    logging: console.log, // for debugging
+	host: dbConfig.host,
+	port: dbConfig.port,
+	dialect: dbConfig.dialect as 'postgres',
+	models: [User, Home, Client, Document, ClientSuggestedHomes],
+	logging: console.log, // for debugging
 });
 
-sequelize.authenticate()
-    .then(() => console.log('Database connection has been established successfully.'))
-    .catch(err => console.error('Unable to connect to the database:', err));
+sequelize
+	.authenticate()
+	.then(() =>
+		console.log('Database connection has been established successfully.'),
+	)
+	.catch((err) => console.error('Unable to connect to the database:', err));
 
 const db = {
 	sequelize,

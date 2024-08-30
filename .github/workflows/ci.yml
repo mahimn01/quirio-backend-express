@@ -67,7 +67,6 @@ jobs:
         echo "DB_NAME=quirio_development" >> $GITHUB_ENV
         echo "DB_HOST=localhost" >> $GITHUB_ENV
         echo "DB_PORT=5432" >> $GITHUB_ENV
-        echo "DATABASE_URL=postgres://postgres:testing@localhost:5432/quirio_development" >> $GITHUB_ENV
         echo "JWT_SECRET=***REMOVED***" >> $GITHUB_ENV
         echo "JWT_EXPIRATION=1h" >> $GITHUB_ENV
         echo "APPLY_ENCRYPTION=true" >> $GITHUB_ENV
