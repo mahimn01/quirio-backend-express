@@ -74,6 +74,15 @@ jobs:
         echo "ENCRYPTION_SECRET=***REMOVED***" >> $GITHUB_ENV
         echo "REFRESH_TOKEN_SECRET=***REMOVED***" >> $GITHUB_ENV
 
+    - name: Print Environment Variables
+      run: |
+        echo "NODE_ENV: $NODE_ENV"
+        echo "DB_USERNAME: $DB_USERNAME"
+        echo "DB_PASSWORD: $DB_PASSWORD"
+        echo "DB_NAME: $DB_NAME"
+        echo "DB_HOST: $DB_HOST"
+        echo "DB_PORT: $DB_PORT"
+      
     - name: Test
       run: npm run test
 
