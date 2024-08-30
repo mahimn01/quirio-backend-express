@@ -56,7 +56,7 @@ jobs:
 
     - name: Set up environment variables
       run: |
-        echo "NODE_ENV=test" >> $GITHUB_ENV
+        echo "NODE_ENV=development" >> $GITHUB_ENV
         echo "PORT=8080" >> $GITHUB_ENV
         echo "DB_USERNAME=postgres" >> $GITHUB_ENV
         echo "DB_PASSWORD=testing" >> $GITHUB_ENV
