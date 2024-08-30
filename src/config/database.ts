@@ -1,10 +1,17 @@
 import { Sequelize } from 'sequelize';
 import environment from './environment';
 
+console.log('Current NODE_ENV:', environment.NODE_ENV);
+console.log('Database connection details:', {
+	database: environment.DB_NAME,
+	username: environment.DB_USERNAME,
+	host: environment.DB_HOST,
+	port: environment.DB_PORT,
+	dialect: environment.DB_DIALECT,
+});
+
 const sequelize = new Sequelize(
-	environment.NODE_ENV === 'test'
-		? `${environment.DB_NAME}_test`
-		: environment.DB_NAME,
+	environment.DB_NAME,
 	environment.DB_USERNAME,
 	environment.DB_PASSWORD,
 	{

@@ -6,7 +6,7 @@ import { encrypt } from '../../../src/lib/crypto';
 import jwt from 'jsonwebtoken';
 import speakeasy from 'speakeasy';
 import emailService from '../../../src/lib/emailService';
-import { sequelize } from '../../../src/config/database'; // Import your Sequelize instance
+import { connectDB, sequelize } from '../../../src/config/database'; // Import your Sequelize instance
 import { Application } from 'express';
 import logger from '../../../src/lib/logger';
 
@@ -27,6 +27,7 @@ describe('User Controller End-to-End Tests', () => {
 	beforeAll(async () => {
 		try {
 			app = await initApp();
+			await connectDB();
 			// Sync all models with the database
 			await sequelize.sync({ force: true });
 		} catch (error) {

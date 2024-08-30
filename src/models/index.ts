@@ -18,6 +18,8 @@ const sequelize = new Sequelize({
 	models: [User, Home, Client, Document, ClientSuggestedHomes],
 });
 
+sequelize.addModels([User, Client, Home, Document, ClientSuggestedHomes]);
+
 const db = {
 	sequelize,
 	Sequelize,
