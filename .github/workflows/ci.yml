@@ -18,8 +18,9 @@ jobs:
   CI:
     strategy:
       matrix:
-        node-version: [18.x]
+        node-version: [22.04]
     runs-on: ubuntu-latest
+    
 
     services:
       postgres:
