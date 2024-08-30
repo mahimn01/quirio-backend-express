@@ -73,6 +73,7 @@ jobs:
         echo "APPLY_ENCRYPTION=true" >> $GITHUB_ENV
         echo "ENCRYPTION_SECRET=***REMOVED***" >> $GITHUB_ENV
         echo "REFRESH_TOKEN_SECRET=***REMOVED***" >> $GITHUB_ENV
+        echo "FORCE_DB_SYNC=true" >> $GITHUB_ENV
 
     - name: Print Environment Variables
       run: |
@@ -82,6 +83,7 @@ jobs:
         echo "DB_NAME: $DB_NAME"
         echo "DB_HOST: $DB_HOST"
         echo "DB_PORT: $DB_PORT"
+        echo "FORCE_DB_SYNC: $FORCE_DB_SYNC"
     
     - name: Check PostgreSQL
       run: |
