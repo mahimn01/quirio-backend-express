@@ -6,7 +6,7 @@ import { encrypt } from '../../../src/lib/crypto';
 import jwt from 'jsonwebtoken';
 import speakeasy from 'speakeasy';
 import emailService from '../../../src/lib/emailService';
-import { connectDB, sequelize } from '../../../src/config/database'; // Import your Sequelize instance
+import { sequelize } from '../../../src/config/database'; // Import your Sequelize instance
 import { Application } from 'express';
 import logger from '../../../src/lib/logger';
 
@@ -27,10 +27,8 @@ describe('User Controller End-to-End Tests', () => {
 	beforeAll(async () => {
 		try {
 			app = await initApp();
-			await connectDB();
 			// Sync all models with the database
 			await sequelize.sync({ force: true });
-			await new Promise(resolve => setTimeout(resolve, 1000)); // Wait for DB to sync
 		} catch (error) {
 			console.error('Error in test setup:', error);
 			throw error;
@@ -40,7 +38,26 @@ describe('User Controller End-to-End Tests', () => {
 	afterAll(async () => {
 		console.log('Starting afterAll cleanup...');
 		try {
+			console.log('Waiting for pending operations...');
+			await new Promise((resolve) => setTimeout(resolve, 500));
+
+			console.log('Closing database connection...');
 			await sequelize.close();
+
+			console.log('Closing Express server...');
+			await new Promise<void>((resolve, reject) => {
+				app.listen().close((err) => {
+					if (err) {
+						console.error('Error closing server:', err);
+						reject(err);
+					} else {
+						console.log('Server closed successfully');
+						resolve();
+					}
+				});
+			});
+
+			console.log('Cleanup completed successfully');
 		} catch (error) {
 			console.error('Error in afterAll:', error);
 			throw error;
