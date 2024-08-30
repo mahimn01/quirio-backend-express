@@ -64,7 +64,7 @@ describe('User Controller End-to-End Tests', () => {
 		}
 	});
 
-	beforeEach(async () => {
+	afterEach(async () => {
 		try {
 			await User.destroy({
 				where: {},
@@ -81,6 +81,13 @@ describe('User Controller End-to-End Tests', () => {
 
 	describe('User Registration', () => {
 		it('should register a new user successfully', async () => {
+			await User.destroy({
+				where: {},
+				truncate: true,
+				cascade: true,
+				force: true,
+			});
+			
 			const newUser = {
 				fullName: 'John Doe',
 				email: 'john@example.com',
