@@ -22,30 +22,39 @@ jest.mock('../../src/lib/logger', () => ({
 }));
 
 describe('registerRoutes', () => {
-	it('should register routes for each controller', () => {
-		registerRoutes();
+	beforeEach(() => {
+		jest.clearAllMocks();
+	});
 
-		// Assert that controller routes are registered
+	it('should register routes for each controller', () => {
+		expect(() => registerRoutes()).not.toThrow();
 		expect(SystemStatusController).toHaveBeenCalledTimes(1);
 	});
 
-	it('should register routes for each controller error', () => {
-		const mockGetHandler = jest.fn();
+	it('should throw an error for invalid HTTP method', () => {
 		(SystemStatusController as jest.Mock).mockImplementationOnce(() => ({
 			basePath: 'system-status',
 			routes: () => [
 				{
 					method: 'option',
 					path: '/test-option',
-					handler: mockGetHandler,
+					handler: jest.fn(),
 				},
 			],
 		}));
 
-		const error = new Error('Unsupported HTTP method: option');
+		expect(() => registerRoutes()).toThrow(
+			"Invalid HTTP method: 'option' for path: /test-option. Use 'options' instead.",
+		);
+	});
 
-		registerRoutes();
+	it('should log error when unable to register routes', () => {
+		const error = new Error('Test error');
+		(SystemStatusController as jest.Mock).mockImplementationOnce(() => {
+			throw error;
+		});
 
+		expect(() => registerRoutes()).toThrow('Test error');
 		expect(logger.error).toHaveBeenCalledWith(
 			'Unable to register the routes:',
 			error,

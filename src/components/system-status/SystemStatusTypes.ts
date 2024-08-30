@@ -1,74 +1,29 @@
-export type INodeJsMemoryUsage = {
-	rss: number;
-	heapTotal: number;
-	heapUsed: number;
-	external: number;
-};
+import * as os from 'os';
 
-export type INodeJsCpuUsage = {
-	user: number;
-	system: number;
-};
+export type INodeJsMemoryUsage = NodeJS.MemoryUsage;
 
-export type INodeJsCpuInfo = {
-	model: string;
-	speed: number;
-	times: {
-		user: number;
-		nice: number;
-		sys: number;
-		idle: number;
-		irq: number;
-	};
-};
+export type INodeJsCpuUsage = NodeJS.CpuUsage;
 
-export type ISystemMemory = {
+export type INodeJsCpuInfo = os.CpuInfo;
+
+export interface ISystemMemory {
 	total: number;
 	free: number;
 	percentFree: number;
-};
+}
 
-export type INodeJsNetworkInterfaceBase = {
-	address: string;
-	netmask: string;
-	mac: string;
-	internal: boolean;
-};
+export type INodeJsNetworkInterfaceInfo = os.NetworkInterfaceInfo;
 
-export type INodeJsNetworkInterfaceInfoIPv4 = INodeJsNetworkInterfaceBase & {
-	family: 'IPv4';
-};
-
-export type INodeJsNetworkInterfaceInfoIPv6 = INodeJsNetworkInterfaceBase & {
-	family: 'IPv6';
-	scopeid: number;
-};
-
-export type INodeJsNetworkInterfaceInfo =
-	| INodeJsNetworkInterfaceInfoIPv4
-	| INodeJsNetworkInterfaceInfoIPv6;
-
-export type IServerTimeResponse = {
+export interface IServerTimeResponse {
 	date: Date;
 	utc: Date;
-};
+}
 
-export type INodeJsProcessVersions = {
-	http_parser: string;
-	node: string;
-	v8: string;
-	ares: string;
-	uv: string;
-	zlib: string;
-	modules: string;
-	openssl: string;
-};
+export type INodeJsProcessVersions = NodeJS.ProcessVersions;
 
-export type INodeJsProcessEnv = {
-	[key: string]: string | undefined;
-};
+export type INodeJsProcessEnv = NodeJS.ProcessEnv;
 
-export type IProcessInfoResponse = {
+export interface IProcessInfoResponse {
 	procCpu: INodeJsCpuUsage;
 	memUsage: INodeJsMemoryUsage;
 	env: INodeJsProcessEnv;
@@ -76,33 +31,27 @@ export type IProcessInfoResponse = {
 	uptime: number;
 	applicationVersion: string;
 	nodeDependencyVersions: INodeJsProcessVersions;
-};
+}
 
-export type IUserInfo = {
-	username: string;
-	uid: number;
-	gid: number;
-	shell: string;
-	homedir: string;
-};
+export type IUserInfo = os.UserInfo<string>;
 
-export type IOsInformation = {
+export interface IOsInformation {
 	platform: string;
 	version: string;
 	totalMemory: number;
 	uptime: number;
-};
+}
 
-export type ISystemInfoResponse = {
+export interface ISystemInfoResponse {
 	cpus: INodeJsCpuInfo[];
-	network: { [index: string]: INodeJsNetworkInterfaceInfo[] };
+	network: NodeJS.Dict<INodeJsNetworkInterfaceInfo[]>;
 	os: IOsInformation;
 	currentUser: IUserInfo;
-};
+}
 
-export type IResourceUsageResponse = {
+export interface IResourceUsageResponse {
 	processMemory: INodeJsMemoryUsage;
 	systemMemory: ISystemMemory;
 	processCpu: INodeJsCpuUsage;
 	systemCpu: INodeJsCpuInfo[];
-};
+}

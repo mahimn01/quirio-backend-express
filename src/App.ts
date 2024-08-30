@@ -7,29 +7,60 @@ import swaggerUi from 'swagger-ui-express';
 import swaggerDocument from '../swagger.json';
 import registerRoutes from './routes';
 import addErrorHandler from './middleware/error-handler';
+import { connectDB } from './config/database';
+import User from './models/user.model'; // Adjust this import path as needed
+import Client from './models/client.model'; // Adjust this import path as needed
+import Home from './models/home.model'; // Adjust this import path as needed
+import Document from './models/document.model';
+import { ClientSuggestedHomes } from './models/clientSuggestedHomes.model';
+import apiLimiter from './middleware/rateLimiter';
 
 export default class App {
-	public express: express.Application;
+	public express!: express.Application;
+	public httpServer!: http.Server;
 
-	public httpServer: http.Server;
+	constructor() {
+		this.express = express();
+		this.httpServer = http.createServer(this.express);
+	}
 
 	public async init(): Promise<void> {
 		const { NODE_ENV } = process.env;
+
+		// connect to postgres database
+		await connectDB();
+
+		// Sync the User model with the database
+		await this.syncAllModels();
+
 		this.express = express();
 		this.httpServer = http.createServer(this.express);
 
 		// add all global middleware like cors
 		this.middleware();
 
-		// // register the all routes
+		// register the all routes
 		this.routes();
 
 		// add the middleware to handle error, make sure to add if after registering routes method
 		this.express.use(addErrorHandler);
+		this.express.use(apiLimiter); // Apply rate limiting to all routes
 
 		// In a development/test environment, Swagger will be enabled.
 		if (NODE_ENV && NODE_ENV !== 'prod') {
 			this.setupSwaggerDocs();
+		}
+	}
+
+	private async syncAllModels(): Promise<void> {
+		const models = [User, Client, Home, Document, ClientSuggestedHomes];
+		try {
+			await Promise.all(
+				models.map((model) => model.sync({ alter: true })),
+			);
+			console.log(`Synchronized ${models.length} models successfully.`);
+		} catch (error) {
+			console.error('Error synchronizing models:', error);
 		}
 	}
 
@@ -69,7 +100,7 @@ export default class App {
 	private parseRequestHeader(
 		req: express.Request,
 		res: express.Response,
-		next: Function,
+		next: () => void,
 	): void {
 		// parse request header
 		// console.log(req.headers.access_token);

@@ -14,7 +14,7 @@ class ApiError extends Error implements IError {
 
 	public success = false;
 
-	public fields: { name: { message: string } };
+	public fields: { name: { message: string } } = { name: { message: '' } };
 
 	constructor(msg: string, statusCode: number, name = 'ApiError') {
 		super();

@@ -6,7 +6,7 @@ import * as crypto from '../../../src/lib/crypto';
 describe('System Status Controller', () => {
 	let request: Partial<Request>;
 	let response: Partial<Response>;
-	let next: NextFunction = jest.fn();
+	const next: NextFunction = jest.fn();
 	let controller: SystemStatusController;
 
 	beforeAll(() => {
@@ -22,12 +22,12 @@ describe('System Status Controller', () => {
 		};
 	});
 
-	test('test getError method', () => {
+	test('getError method', () => {
 		controller.getError(request as Request, response as Response, next);
 		expect(next).toHaveBeenCalled();
 	});
 
-	test('test getSystemInfo method', () => {
+	test('getSystemInfo method', () => {
 		controller.getSystemInfo(
 			request as Request,
 			response as Response,
@@ -37,7 +37,7 @@ describe('System Status Controller', () => {
 		expect(locals?.data).toHaveProperty('os');
 	});
 
-	test('test getSystemInfo method with updated env variables', () => {
+	test('getSystemInfo method with updated env variables', () => {
 		process.env.APPLY_ENCRYPTION = 'true';
 		process.env.SECRET_KEY = 'key';
 		const mockEncrypt = jest.spyOn(crypto, 'encrypt');
@@ -49,7 +49,7 @@ describe('System Status Controller', () => {
 		expect(mockEncrypt).toHaveBeenCalled();
 	});
 
-	test('test getSystemInfo method with exception', () => {
+	test('getSystemInfo method with exception', () => {
 		jest.spyOn(BaseController.prototype, 'send').mockImplementation(() => {
 			throw new Error('exception');
 		});
@@ -61,7 +61,7 @@ describe('System Status Controller', () => {
 		expect(next).toHaveBeenCalled();
 	});
 
-	test('test getServerTime method', () => {
+	test('getServerTime method', () => {
 		controller.getServerTime(
 			request as Request,
 			response as Response,
@@ -72,7 +72,7 @@ describe('System Status Controller', () => {
 		expect(locals?.data).toHaveProperty('utc');
 	});
 
-	test('test getServerTime method with exception', () => {
+	test('getServerTime method with exception', () => {
 		jest.spyOn(BaseController.prototype, 'send').mockImplementation(() => {
 			throw new Error('exception');
 		});
@@ -84,7 +84,7 @@ describe('System Status Controller', () => {
 		expect(next).toHaveBeenCalled();
 	});
 
-	test('test getResourceUsage method', () => {
+	test('getResourceUsage method', () => {
 		controller.getResourceUsage(
 			request as Request,
 			response as Response,
@@ -95,7 +95,7 @@ describe('System Status Controller', () => {
 		expect(locals?.data).toHaveProperty('systemMemory');
 	});
 
-	test('test getResourceUsage method with exception', () => {
+	test('getResourceUsage method with exception', () => {
 		jest.spyOn(BaseController.prototype, 'send').mockImplementation(() => {
 			throw new Error('exception');
 		});
@@ -107,7 +107,7 @@ describe('System Status Controller', () => {
 		expect(next).toHaveBeenCalled();
 	});
 
-	test('test getProcessInfo method', () => {
+	test('getProcessInfo method', () => {
 		controller.getProcessInfo(
 			request as Request,
 			response as Response,
@@ -118,7 +118,7 @@ describe('System Status Controller', () => {
 		expect(locals?.data).toHaveProperty('nodeDependencyVersions');
 	});
 
-	test('test getProcessInfo method with exception', () => {
+	test('getProcessInfo method with exception', () => {
 		jest.spyOn(BaseController.prototype, 'send').mockImplementation(() => {
 			throw new Error('exception');
 		});
