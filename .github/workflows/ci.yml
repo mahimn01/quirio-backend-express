@@ -94,34 +94,34 @@ jobs:
     - name: Test
       run: npm run test
 
-    - name: CodeClimate Coverage
-      uses: paambaati/codeclimate-action@v5.0.0
-      env:
-        CC_TEST_REPORTER_ID: ${{ secrets.CC_TEST_REPORTER_ID }}
-      with:
-        coverageLocations: |
-          ${{github.workspace}}/coverage/lcov.info:lcov
-          ${{github.workspace}}/coverage/clover.xml:clover
-        debug: true
+    # - name: CodeClimate Coverage
+    #   uses: paambaati/codeclimate-action@v5.0.0
+    #   env:
+    #     CC_TEST_REPORTER_ID: ${{ secrets.CC_TEST_REPORTER_ID }}
+    #   with:
+    #     coverageLocations: |
+    #       ${{github.workspace}}/coverage/lcov.info:lcov
+    #       ${{github.workspace}}/coverage/clover.xml:clover
+    #     debug: true
 
-    - name: SonarCloud Scan
-      uses: SonarSource/sonarcloud-github-action@master
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-      with:
-        args: >
-          -Dsonar.host.url=https://sonarcloud.io
-          -Dsonar.organization=santoshshinde2012
-          -Dsonar.projectKey=santoshshinde2012_node-boilerplate
-          -Dsonar.projectName=node-boilerplate
-          -Dsonar.projectVersion=1.0
-          -Dsonar.language=ts
-          -Dsonar.sources=.
-          -Dsonar.tests=./tests
-          -Dsonar.test.inclusions=**/tests/**/*.ts
-          -Dsonar.coverage.exclusions=**/tests/**/*.ts,/**/src/server.ts,node_modules/*,coverage/lcov-report/*,jest.config.ts
-          -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info 
-          -Dsonar.testExecutionReportPaths=coverage/sonar-report.xml
-          -Dsonar.sourceEncoding=UTF-8
-          -Dsonar.verbose=false
+    # - name: SonarCloud Scan
+    #   uses: SonarSource/sonarcloud-github-action@master
+    #   env:
+    #     GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    #     SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    #   with:
+    #     args: >
+    #       -Dsonar.host.url=https://sonarcloud.io
+    #       -Dsonar.organization=santoshshinde2012
+    #       -Dsonar.projectKey=santoshshinde2012_node-boilerplate
+    #       -Dsonar.projectName=node-boilerplate
+    #       -Dsonar.projectVersion=1.0
+    #       -Dsonar.language=ts
+    #       -Dsonar.sources=.
+    #       -Dsonar.tests=./tests
+    #       -Dsonar.test.inclusions=**/tests/**/*.ts
+    #       -Dsonar.coverage.exclusions=**/tests/**/*.ts,/**/src/server.ts,node_modules/*,coverage/lcov-report/*,jest.config.ts
+    #       -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info 
+    #       -Dsonar.testExecutionReportPaths=coverage/sonar-report.xml
+    #       -Dsonar.sourceEncoding=UTF-8
+    #       -Dsonar.verbose=false
