@@ -60,7 +60,7 @@ jobs:
 
     - name: Set up environment variables
       run: |
-        echo "NODE_ENV=development" >> $GITHUB_ENV
+        echo "NODE_ENV=test" >> $GITHUB_ENV
         echo "PORT=8080" >> $GITHUB_ENV
         echo "DB_USERNAME=postgres" >> $GITHUB_ENV
         echo "DB_PASSWORD=testing" >> $GITHUB_ENV
@@ -82,7 +82,14 @@ jobs:
         echo "DB_NAME: $DB_NAME"
         echo "DB_HOST: $DB_HOST"
         echo "DB_PORT: $DB_PORT"
+    
+    - name: Check PostgreSQL
+      run: |
+        echo "Checking PostgreSQL connection..."
+        PGPASSWORD=testing psql -h localhost -U postgres -d quirio_development_test -c "\l"
+        PGPASSWORD=testing psql -h localhost -U postgres -d quirio_development_test -c "\du"
       
+
     - name: Test
       run: npm run test
 

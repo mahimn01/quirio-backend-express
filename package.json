@@ -14,7 +14,7 @@
     "test:custom": "npm test --  tests/unit-tests/lib/crypto.spec.ts",
     "precommit": "npm run lint-fix && npm run format",
     "prepush": "npm run lint ",
-    "test": "jest --coverage",
+    "test": "jest --coverage --runInBand --detectOpenHandles --forceExit",
     "test:watch": "jest --watch"
   },
   "author": "Santosh Shinde",
