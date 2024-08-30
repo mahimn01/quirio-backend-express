@@ -25,43 +25,52 @@ export default class App {
 	}
 
 	public async init(): Promise<void> {
-		const { NODE_ENV } = process.env;
+        const { NODE_ENV } = process.env;
 
-		// connect to postgres database
-		await connectDB();
+        // connect to postgres database
+        await connectDB();
 
-		// Sync the User model with the database
-		await this.syncAllModels();
+        this.express = express();
+        this.httpServer = http.createServer(this.express);
 
-		this.express = express();
-		this.httpServer = http.createServer(this.express);
+        // add all global middleware like cors
+        this.middleware();
 
-		// add all global middleware like cors
-		this.middleware();
+        // register the all routes
+        this.routes();
 
-		// register the all routes
-		this.routes();
+        // add the middleware to handle error, make sure to add if after registering routes method
+        this.express.use(addErrorHandler);
+        this.express.use(apiLimiter); // Apply rate limiting to all routes
 
-		// add the middleware to handle error, make sure to add if after registering routes method
-		this.express.use(addErrorHandler);
-		this.express.use(apiLimiter); // Apply rate limiting to all routes
+        // In a development/test environment, Swagger will be enabled.
+        if (NODE_ENV && NODE_ENV !== 'prod') {
+            this.setupSwaggerDocs();
+        }
 
-		// In a development/test environment, Swagger will be enabled.
-		if (NODE_ENV && NODE_ENV !== 'prod') {
-			this.setupSwaggerDocs();
-		}
-	}
+        // Sync the models with the database
+        await this.syncAllModels();
+    }
 
 	private async syncAllModels() {
-		const models = [User, Client, Home, Document, ClientSuggestedHomes];
-		try {
-			await sequelize.sync({ force: true });
-			console.log(`Synchronized ${models.length} models successfully.`);
-		} catch (error) {
-			console.error('Error synchronizing models:', error);
-			throw error;
-		}
-	}
+        const models = [User, Client, Home, Document, ClientSuggestedHomes];
+        const forceDrop = process.env.FORCE_DB_SYNC === 'true';
+        
+        console.log(`Starting database sync. Force drop: ${forceDrop}`);
+        
+        try {
+            await sequelize.sync({ force: forceDrop });
+            console.log(`Synchronized ${models.length} models successfully.`);
+            
+            // Log the list of synchronized models
+            models.forEach(model => {
+                console.log(`- ${model.name} synchronized`);
+            });
+        } catch (error) {
+            console.error('Error synchronizing models:', error);
+            throw error;
+        }
+    }
 
 	/**
 	 * here register your all routes
