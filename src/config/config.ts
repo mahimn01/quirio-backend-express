@@ -35,13 +35,12 @@ const createConfig = (env: string): DbConfig => {
 		};
 	}
 
-	if (environment.DATABASE_URL) {
-		console.log('Using DATABASE_URL for configuration');
-		return {
-			url: environment.DATABASE_URL,
-			dialect: environment.DB_DIALECT as Dialect,
-		};
-	} else {
+	// Prefer individual parameters over DATABASE_URL
+	if (
+		environment.DB_USERNAME &&
+		environment.DB_PASSWORD &&
+		environment.DB_NAME
+	) {
 		console.log('Using individual config parameters');
 		return {
 			username: environment.DB_USERNAME,
@@ -51,6 +50,16 @@ const createConfig = (env: string): DbConfig => {
 			port: Number(environment.DB_PORT),
 			dialect: environment.DB_DIALECT as Dialect,
 		};
+	} else if (environment.DATABASE_URL) {
+		console.log('Using DATABASE_URL for configuration');
+		return {
+			url: environment.DATABASE_URL,
+			dialect: environment.DB_DIALECT as Dialect,
+		};
+	} else {
+		throw new Error(
+			'Invalid database configuration. Please provide either individual parameters or DATABASE_URL.',
+		);
 	}
 };
 
