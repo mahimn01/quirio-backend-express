@@ -53,24 +53,32 @@ export default class App {
     }
 
 	private async syncAllModels() {
-        const models = [User, Client, Home, Document, ClientSuggestedHomes];
-        const forceDrop = process.env.FORCE_DB_SYNC === 'true';
-        
-        console.log(`Starting database sync. Force drop: ${forceDrop}`);
-        
-        try {
-            await sequelize.sync({ force: forceDrop });
-            console.log(`Synchronized ${models.length} models successfully.`);
-            
-            // Log the list of synchronized models
-            models.forEach(model => {
-                console.log(`- ${model.name} synchronized`);
-            });
-        } catch (error) {
-            console.error('Error synchronizing models:', error);
-            throw error;
-        }
-    }
+		const models = [User, Client, Home, Document, ClientSuggestedHomes];
+		const forceDrop = process.env.FORCE_DB_SYNC === 'true';
+		
+		console.log(`Starting database sync. Force drop: ${forceDrop}`);
+		console.log(`Database URL: ${process.env.DATABASE_URL}`);
+		
+		try {
+			await sequelize.authenticate();
+			console.log('Database connection has been established successfully.');
+			
+			await sequelize.sync({ force: forceDrop });
+			console.log(`Synchronized ${models.length} models successfully.`);
+			
+			// Log the list of synchronized models
+			models.forEach(model => {
+				console.log(`- ${model.name} synchronized`);
+			});
+	
+			// Query the database to check if the tables exist
+			const tables = await sequelize.getQueryInterface().showAllTables();
+			console.log('Existing tables:', tables);
+		} catch (error) {
+			console.error('Error synchronizing models:', error);
+			throw error;
+		}
+	}	
 
 	/**
 	 * here register your all routes

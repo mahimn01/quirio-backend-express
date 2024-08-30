@@ -22,7 +22,6 @@ const connectDB = async (): Promise<void> => {
 		console.log(`Connected to database: ${environment.DB_NAME}`);
 		console.log(`Using username: ${environment.DB_USERNAME}`);
 		console.log(`Database host: ${environment.DB_HOST}`);
-
 		if (
 			environment.NODE_ENV === 'test' ||
 			environment.NODE_ENV === 'development'
