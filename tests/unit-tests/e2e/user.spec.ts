@@ -28,7 +28,7 @@ describe('User Controller End-to-End Tests', () => {
 		try {
 			app = await initApp();
 			// Sync all models with the database
-			await sequelize.sync({ force: true });
+			// await sequelize.sync({ force: true });
 		} catch (error) {
 			console.error('Error in test setup:', error);
 			throw error;
