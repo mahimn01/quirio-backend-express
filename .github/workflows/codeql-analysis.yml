@@ -13,10 +13,12 @@ name: "CodeQL"
 
 on:
   push:
-    branches: [ main ]
+    # keeping master for now, because its not setup properly
+    branches: [ master ]
   pull_request:
+    # keeping master for now because its not setup properly
     # The branches below must be a subset of the branches above
-    branches: [ main ]
+    branches: [ master ]
   schedule:
     - cron: '17 10 * * 2'
 
