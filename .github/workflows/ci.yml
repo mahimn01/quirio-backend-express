@@ -23,7 +23,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:13
+        image: postgres:16.4
         env:
           POSTGRES_DB: quirio_development
           POSTGRES_USER: postgres
