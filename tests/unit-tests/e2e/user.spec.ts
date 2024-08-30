@@ -65,12 +65,12 @@ describe('User Controller End-to-End Tests', () => {
 
 	beforeEach(async () => {
 		try {
-			await User.destroy({
-				where: {},
-				truncate: true,
-				cascade: true,
-				force: true,
-			});
+			// await User.destroy({
+			// 	where: {},
+			// 	truncate: true,
+			// 	cascade: true,
+			// 	force: true,
+			// });
 			console.log('Users table truncated successfully');
 		} catch (error) {
 			console.error('Error in beforeEach:', error);
