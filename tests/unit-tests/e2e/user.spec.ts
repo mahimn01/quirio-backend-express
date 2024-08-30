@@ -30,6 +30,7 @@ describe('User Controller End-to-End Tests', () => {
 			await connectDB();
 			// Sync all models with the database
 			await sequelize.sync({ force: true });
+			await new Promise(resolve => setTimeout(resolve, 1000)); // Wait for DB to sync
 		} catch (error) {
 			console.error('Error in test setup:', error);
 			throw error;

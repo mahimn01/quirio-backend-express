@@ -26,32 +26,32 @@ export default class App {
 
 	public async init(): Promise<void> {
 		const { NODE_ENV } = process.env;
-
+	
 		// connect to postgres database
 		await connectDB();
-
+	
 		this.express = express();
 		this.httpServer = http.createServer(this.express);
-
+	
 		// add all global middleware like cors
 		this.middleware();
-
+	
 		// register the all routes
 		this.routes();
-
+	
 		// add the middleware to handle error, make sure to add if after registering routes method
 		this.express.use(addErrorHandler);
 		this.express.use(apiLimiter); // Apply rate limiting to all routes
-
+	
 		// In a development/test environment, Swagger will be enabled.
 		if (NODE_ENV && NODE_ENV !== 'prod') {
 			this.setupSwaggerDocs();
 		}
-
+	
 		// Sync the models with the database
 		await this.syncAllModels();
 	}
-
+	
 	private async syncAllModels() {
 		const models = [User, Client, Home, Document, ClientSuggestedHomes];
 		const forceDrop = process.env.FORCE_DB_SYNC === 'true';

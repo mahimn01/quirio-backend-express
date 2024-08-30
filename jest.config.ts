@@ -15,6 +15,7 @@ const config: Config = {
         outputFile: './coverage/sonar-report.xml',
     }]],
     setupFiles: ['dotenv/config'],
+    setupFilesAfterEnv: ['<rootDir>/jest.setup.ts'], // Add this line
 };
 
 export default config;

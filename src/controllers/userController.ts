@@ -43,6 +43,8 @@ const userController = {
 				agencyAffiliation,
 			} = req.body;
 
+			await User.sync(); // Ensure the User table exists
+
 			// Check if user already exists
 			const existingUser = await User.findOne({ where: { email } });
 			if (existingUser) {
