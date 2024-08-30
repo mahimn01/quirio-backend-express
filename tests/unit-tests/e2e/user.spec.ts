@@ -27,6 +27,7 @@ describe('User Controller End-to-End Tests', () => {
 	beforeAll(async () => {
 		try {
 			app = await initApp();
+			// Sync all models with the database
 			await sequelize.sync({ force: true });
 		} catch (error) {
 			console.error('Error in test setup:', error);
@@ -65,18 +66,19 @@ describe('User Controller End-to-End Tests', () => {
 
 	beforeEach(async () => {
 		try {
-			// await User.destroy({
-			// 	where: {},
-			// 	truncate: true,
-			// 	cascade: true,
-			// 	force: true,
-			// });
+			await User.destroy({
+				where: {},
+				truncate: true,
+				cascade: true,
+				force: true,
+			});
 			console.log('Users table truncated successfully');
 		} catch (error) {
 			console.error('Error in beforeEach:', error);
 			throw error;
 		}
 	});
+
 	describe('User Registration', () => {
 		it('should register a new user successfully', async () => {
 			const newUser = {
