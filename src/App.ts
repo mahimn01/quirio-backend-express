@@ -61,6 +61,7 @@ export default class App {
 			console.log(`Synchronized ${models.length} models successfully.`);
 		} catch (error) {
 			console.error('Error synchronizing models:', error);
+			throw error;
 		}
 	}
 
