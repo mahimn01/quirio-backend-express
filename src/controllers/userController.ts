@@ -363,25 +363,81 @@ const userController = {
 		}
 	},
 
-	// Logout
-	async logout(
+	logout: async (
 		req: AuthenticatedRequest,
 		res: Response,
-		next: NextFunction,
-	): Promise<void> {
+		next: NextFunction
+	  ): Promise<void> => {
 		try {
-			if (!req.user) {
-				res.status(401).json({ error: 'Unauthorized' });
-				return;
-			}
-
-			// Implement token invalidation logic here (e.g., add to a blacklist)
-			// For simplicity, we'll just send a success message
-			res.json({ message: 'Logout successful' });
+		  if (!req.user) {
+			res.status(401).json({ error: 'Unauthorized' });
+			return;
+		  }
+	
+		  const { userId } = req.user;
+		  const refreshToken = req.body.refreshToken;
+	
+		  // 1. Invalidate the current access token
+		  const currentToken = req.headers.authorization?.split(' ')[1];
+		  if (currentToken) {
+			await userController.invalidateAccessToken(currentToken);
+		  }
+	
+		  // 2. Remove the refresh token from the user record
+		  if (refreshToken) {
+			await userController.removeRefreshToken(userId, refreshToken);
+		  }
+	
+		  // 3. Optionally terminate all user sessions
+		  const terminateAllSessions = req.body.terminateAllSessions || false;
+		  if (terminateAllSessions) {
+			await userController.terminateAllSessions(userId);
+		  }
+	
+		  // 4. Log the logout event
+		  await userController.logLogoutEvent(userId, 'test_ip_for_development', req.headers['user-agent'] as string);
+	
+		  res.json({ message: 'Logout successful' });
 		} catch (error) {
-			next(error);
+		  logger.error('Error in logout:', error);
+		  next(error);
 		}
-	},
+	  },
+	
+	  invalidateAccessToken: async (token: string): Promise<void> => {
+		// In a production environment, you'd want to use a distributed cache or database for token blacklisting
+		// For this example, we'll just log it, but you should implement a proper blacklisting mechanism
+		logger.info(`Token invalidated: ${token}`);
+	  },
+	
+	  removeRefreshToken: async (userId: string, refreshToken: string): Promise<void> => {
+		await User.update(
+		  { refreshToken: null },
+		  { where: { id: userId, refreshToken: refreshToken } }
+		);
+	  },
+	
+	  terminateAllSessions: async (userId: string): Promise<void> => {
+		await User.update(
+		  { refreshToken: null },
+		  { where: { id: userId } }
+		);
+	  },
+	
+	  logLogoutEvent: async (userId: string, ip: string, userAgent?: string): Promise<void> => {
+		// Log the logout event
+		logger.info(`User logged out - User ID: ${userId}, IP: ${ip}, User Agent: ${userAgent}`);
+	
+		// Update last login info in the user record
+		await User.update(
+		  {
+			lastLoginDate: new Date(),
+			lastLoginIpAddress: ip,
+			lastLoginDevice: userAgent,
+		  },
+		  { where: { id: userId } }
+		);
+	  },
 
 	// Refresh token
 	async refreshToken(
