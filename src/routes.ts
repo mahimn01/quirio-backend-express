@@ -254,7 +254,7 @@ export default function registerRoutes(): Router {
 			userController.complete2FASetup,
 		);
 
-		userRouter.post('/verify-2fa', userController.verify2FAToken);
+		userRouter.post('/verify-2fa', auth, userController.verify2FAToken);
 		userRouter.delete(
 			'/delete-account',
 			auth,

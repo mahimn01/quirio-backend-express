@@ -80,8 +80,8 @@ class EmailService {
 	async send2FASetupEmail(
 		user: User,
 		twoFASecret: string,
-		qrCodeUrl: string
-	  ): Promise<nodemailer.SentMessageInfo> {
+		qrCodeUrl: string,
+	): Promise<nodemailer.SentMessageInfo> {
 		const subject = 'Two-Factor Authentication Setup';
 		const text = `Hello ${user.fullName}, please set up two-factor authentication using the QR code or secret provided in the email.`;
 		const html = `
@@ -91,9 +91,9 @@ class EmailService {
 		  <p>Secret Key: ${twoFASecret}</p>
 		  <p>Please use an authenticator app like Google Authenticator or Authy to scan the QR code or enter the secret key manually.</p>
 		`;
-	
+
 		return this.sendEmail(user.email, subject, text, html);
-	  }
+	}
 }
 
 export default new EmailService();

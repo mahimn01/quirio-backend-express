@@ -14,12 +14,23 @@ import logger from '../../../src/lib/logger';
 jest.mock('../../../src/lib/emailService', () => ({
 	sendWelcomeEmail: jest.fn(),
 	sendPasswordResetEmail: jest.fn(),
-	send2FASetupEmail: jest.fn(),
 	sendVerificationEmail: jest.fn().mockImplementation((user, token) => {
 		console.log('Mock sendVerificationEmail called with token:', token);
 		return Promise.resolve();
 	}),
+	send2FASetupEmail: jest
+		.fn()
+		.mockImplementation((user, twoFASecret, qrCodeUrl) => {
+			console.log('Mock send2FASetupEmail called');
+			console.log('2FA Secret:', twoFASecret);
+			console.log('QR Code URL:', qrCodeUrl);
+			return Promise.resolve({
+				messageId: 'mock-message-id',
+				response: 'mock-response',
+			});
+		}),
 }));
+
 describe('User Controller End-to-End Tests', () => {
 	let app: Application;
 	let authToken: string;
@@ -486,40 +497,97 @@ describe('User Controller End-to-End Tests', () => {
 
 	describe('Two-Factor Authentication', () => {
 		let authToken: string;
+		let userId: string;
 		let twoFASecret: string;
 
 		beforeEach(async () => {
-			// Register and login a user
-			const newUser = {
-				fullName: 'John Doe',
-				email: 'john@example.com',
-				password: 'password123',
-				phoneNumber: '1234567890',
-			};
+			try {
+				console.log('Starting 2FA setup...');
+				// Register a new user
+				const registerResponse = await request(app)
+					.post('/v1/users/register')
+					.send({
+						fullName: 'John Doe',
+						email: 'john@example.com',
+						password: 'password123',
+						phoneNumber: '1234567890',
+					})
+					.expect(201);
 
-			await request(app)
-				.post('/v1/users/register')
-				.send(newUser)
-				.expect(201);
+				console.log('Register response:', registerResponse.body);
+				userId = registerResponse.body.user.id;
+				authToken = registerResponse.body.token; // Assuming registration returns a token
 
+				// Enable 2FA
+				const enable2FAResponse = await request(app)
+					.post('/v1/users/enable-2fa')
+					.set('Authorization', `Bearer ${authToken}`)
+					.expect(200);
+
+				console.log('Enable 2FA response:', enable2FAResponse.body);
+				twoFASecret = enable2FAResponse.body.secret;
+
+				// Complete 2FA setup
+				const setupToken = speakeasy.totp({
+					secret: twoFASecret,
+					encoding: 'base32',
+				});
+
+				await request(app)
+					.post('/v1/users/complete-2fa-setup')
+					.set('Authorization', `Bearer ${authToken}`)
+					.send({ token: setupToken })
+					.expect(200);
+
+				// Login
+				const loginResponse = await request(app)
+					.post('/v1/users/login')
+					.send({
+						email: 'john@example.com',
+						password: 'password123',
+					})
+					.expect(200);
+
+				console.log('Login response:', loginResponse.body);
+
+				// Verify 2FA login
+				const twoFACode = speakeasy.totp({
+					secret: twoFASecret,
+					encoding: 'base32',
+				});
+
+				const verify2FAResponse = await request(app)
+					.post('/v1/users/verify-2fa-login')
+					.send({
+						userId: userId,
+						twoFACode: twoFACode,
+						password: 'password123',
+						email: 'john@example.com',
+					})
+					.expect(200);
+
+				console.log(
+					'Verify 2FA and Login response:',
+					verify2FAResponse.body,
+				);
+				authToken = verify2FAResponse.body.token;
+			} catch (error) {
+				console.error('Error in beforeEach:', error);
+				throw error;
+			}
+		});
+
+		it('should require 2FA after it has been enabled', async () => {
 			const loginResponse = await request(app)
 				.post('/v1/users/login')
-				.send({ email: 'john@example.com', password: 'password123' })
+				.send({
+					email: 'john@example.com',
+					password: 'password123',
+				})
 				.expect(200);
 
-			authToken = loginResponse.body.token;
-
-			// Enable 2FA
-			const enable2FAResponse = await request(app)
-				.post('/v1/users/enable-2fa')
-				.set('Authorization', `Bearer ${authToken}`)
-				.expect(200);
-
-			console.log('Enable 2FA response:', enable2FAResponse.body);
-
-			// Extract 2FA secret from the mock
-			twoFASecret = (emailService.send2FASetupEmail as jest.Mock).mock
-				.calls[0][1];
+			expect(loginResponse.body.requiresTwoFA).toBe(true);
+			expect(loginResponse.body.userId).toBe(userId);
 		});
 
 		it('should verify 2FA token successfully', async () => {
@@ -528,12 +596,15 @@ describe('User Controller End-to-End Tests', () => {
 				encoding: 'base32',
 			});
 
+			console.log('Generated 2FA token:', token);
+
 			const response = await request(app)
 				.post('/v1/users/verify-2fa')
 				.set('Authorization', `Bearer ${authToken}`)
 				.send({ token })
 				.expect(200);
 
+			console.log('Verify 2FA response:', response.body);
 			expect(response.body).toHaveProperty(
 				'message',
 				'2FA token verified successfully',
@@ -547,8 +618,60 @@ describe('User Controller End-to-End Tests', () => {
 				.send({ token: 'invalid_token' })
 				.expect(400);
 
+			console.log('Invalid 2FA token response:', response.body);
 			expect(response.body).toHaveProperty('error', 'Invalid 2FA token');
 		});
+
+		it('should handle case when 2FA is not yet enabled', async () => {
+			// Register a new user without enabling 2FA
+			const newUserResponse = await request(app)
+				.post('/v1/users/register')
+				.send({
+					fullName: 'Jane Doe',
+					email: 'jane@example.com',
+					password: 'password456',
+					phoneNumber: '9876543210',
+				})
+				.expect(201);
+
+			console.log('New user response:', newUserResponse.body);
+
+			// Login with the new user (should not require 2FA)
+			const loginResponse = await request(app)
+				.post('/v1/users/login')
+				.send({ email: 'jane@example.com', password: 'password456' })
+				.expect(200);
+
+			console.log(
+				'Login response for user without 2FA:',
+				loginResponse.body,
+			);
+			expect(loginResponse.body.requiresTwoFA).toBeUndefined();
+			const newAuthToken = loginResponse.body.token;
+
+			const response = await request(app)
+				.post('/v1/users/verify-2fa')
+				.set('Authorization', `Bearer ${newAuthToken}`)
+				.send({ token: '123456' })
+				.expect(400);
+
+			console.log('2FA not enabled response:', response.body);
+			expect(response.body).toHaveProperty(
+				'error',
+				'2FA not enabled for this user',
+			);
+		});
+
+		// afterEach(async () => {
+		// 	try {
+		// 		// Clean up: delete the test users
+		// 		await User.destroy({ where: { email: 'john@example.com' } });
+		// 		await User.destroy({ where: { email: 'jane@example.com' } });
+		// 		console.log('Test users deleted successfully - for the 2FA tests');
+		// 	} catch (error) {
+		// 		console.error('Error in afterEach:', error);
+		// 	}
+		// });
 	});
 
 	describe('Refresh Token', () => {
