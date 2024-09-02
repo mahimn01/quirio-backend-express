@@ -1,6 +1,5 @@
 import nodemailer, { Transporter } from 'nodemailer';
 import environment from '../config/environment';
-import qrcode from 'qrcode';
 
 interface User {
 	fullName: string;
@@ -71,7 +70,7 @@ class EmailService {
 		verificationToken: string,
 	): Promise<nodemailer.SentMessageInfo> {
 		const subject = 'Verify Your Email Address';
-		const verificationLink = `${environment.APP_URL}/verify-email?token=${verificationToken}`;
+		const verificationLink = `${environment.APP_URL}/api/users/verify-email/${verificationToken}`;
 		const text = `Hello ${user.fullName}, please verify your email address by clicking on this link: ${verificationLink}`;
 		const html = `<h1>Verify Your Email Address</h1><p>Hello ${user.fullName}, please verify your email address by clicking <a href="${verificationLink}">here</a>.</p>`;
 
@@ -81,28 +80,20 @@ class EmailService {
 	async send2FASetupEmail(
 		user: User,
 		twoFASecret: string,
-	): Promise<nodemailer.SentMessageInfo> {
+		qrCodeUrl: string
+	  ): Promise<nodemailer.SentMessageInfo> {
 		const subject = 'Two-Factor Authentication Setup';
-		const qrCodeUrl = await this.generateQRCode(twoFASecret, user.email);
 		const text = `Hello ${user.fullName}, please set up two-factor authentication using the QR code or secret provided in the email.`;
 		const html = `
-            <h1>Two-Factor Authentication Setup</h1>
-            <p>Hello ${user.fullName}, please set up two-factor authentication using the QR code below or the secret key provided.</p>
-            <img src="${qrCodeUrl}" alt="2FA QR Code" />
-            <p>Secret Key: ${twoFASecret}</p>
-            <p>Please use an authenticator app like Google Authenticator or Authy to scan the QR code or enter the secret key manually.</p>
-        `;
-
+		  <h1>Two-Factor Authentication Setup</h1>
+		  <p>Hello ${user.fullName}, please set up two-factor authentication using the QR code below or the secret key provided.</p>
+		  <img src="${qrCodeUrl}" alt="2FA QR Code" />
+		  <p>Secret Key: ${twoFASecret}</p>
+		  <p>Please use an authenticator app like Google Authenticator or Authy to scan the QR code or enter the secret key manually.</p>
+		`;
+	
 		return this.sendEmail(user.email, subject, text, html);
-	}
-
-	private async generateQRCode(
-		secret: string,
-		email: string,
-	): Promise<string> {
-		const otpAuthUrl = `otpauth://totp/Quirio:${email}?secret=${secret}&issuer=Quirio`;
-		return qrcode.toDataURL(otpAuthUrl);
-	}
+	  }
 }
 
 export default new EmailService();

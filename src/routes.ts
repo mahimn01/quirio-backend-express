@@ -212,6 +212,12 @@ export default function registerRoutes(): Router {
 			validate(userValidators.loginSchema),
 			userController.login,
 		);
+		// Add a new route for 2FA verification during login
+		userRouter.post('/verify-2fa-login', userController.verify2FAAndLogin);
+
+		// Add a route to disable 2FA
+		userRouter.post('/disable-2fa', auth, userController.disable2FA);
+
 		userRouter.post(
 			'/request-password-reset',
 			userController.requestPasswordReset,
@@ -238,8 +244,17 @@ export default function registerRoutes(): Router {
 			userController.sendEmailVerification,
 		);
 		userRouter.get('/verify-email/:token', userController.verifyEmail);
+		// Modify the existing enable-2fa route
 		userRouter.post('/enable-2fa', auth, userController.enable2FA);
-		userRouter.post('/verify-2fa', auth, userController.verify2FAToken);
+
+		// Add a new route to complete 2FA setup
+		userRouter.post(
+			'/complete-2fa-setup',
+			auth,
+			userController.complete2FASetup,
+		);
+
+		userRouter.post('/verify-2fa', userController.verify2FAToken);
 		userRouter.delete(
 			'/delete-account',
 			auth,

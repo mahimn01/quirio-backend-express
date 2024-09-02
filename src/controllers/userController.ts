@@ -7,6 +7,7 @@ import jwt from 'jsonwebtoken';
 import environment from '../config/environment';
 import { v4 as uuidv4 } from 'uuid';
 import speakeasy from 'speakeasy';
+import qrcode from 'qrcode'; // Add this line to import the 'qrcode' module
 import logger from '../lib/logger'; // Assuming you have a logger set up
 
 interface AuthenticatedRequest extends Request {
@@ -161,51 +162,182 @@ const userController = {
 				return;
 			}
 
-			// Check password
-			const decryptedPassword = decrypt(
-				user.password,
-				environment.ENCRYPTION_SECRET,
-			);
-			if (password !== decryptedPassword) {
-				res.status(401).json({ error: 'Invalid email or password' });
+			if (user.twoFAEnabled) {
+				// Return a flag indicating 2FA is required
+				console.log('2FA required - user:', user.id, user.email);
+				// Return a flag indicating 2FA is required
+				res.json({
+					requiresTwoFA: true,
+					userId: user.id,
+				});
+				console.log(
+					'2FA required - response sent,',
+					user.id,
+					user.email,
+				);
+			} else {
+				// Check password
+				const decryptedPassword = decrypt(
+					user.password,
+					environment.ENCRYPTION_SECRET,
+				);
+				if (password !== decryptedPassword) {
+					res.status(401).json({
+						error: 'Invalid email or password',
+					});
+					return;
+				}
+
+				// Generate access token
+				const accessToken = jwt.sign(
+					{ id: user.id },
+					environment.JWT_SECRET,
+					{
+						expiresIn: environment.JWT_EXPIRATION,
+					},
+				);
+
+				// Generate refresh token
+				const refreshToken = jwt.sign(
+					{ id: user.id },
+					environment.REFRESH_TOKEN_SECRET,
+					{
+						expiresIn: '7d', // or whatever duration you prefer
+					},
+				);
+
+				// Update last login
+				await user.update({
+					lastLoginDate: new Date(),
+					lastLoginIpAddress: req.ip,
+					lastLoginDevice: req.get('User-Agent'),
+				});
+
+				res.json({
+					message: 'Login successful',
+					user: {
+						id: user.id,
+						fullName: user.fullName,
+						email: user.email,
+					},
+					token: accessToken,
+					refreshToken,
+				});
+			}
+		} catch (error) {
+			next(error);
+		}
+	},
+
+	// Complete 2FA login
+	async verify2FAAndLogin(
+		req: Request,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			const { userId, twoFACode, password, email } = req.body;
+			console.log('Received data:', { userId, twoFACode, email }); // Log received data
+
+			const user = await User.findByPk(userId);
+			if (!user || !user.twoFASecret) {
+				res.status(400).json({
+					error: 'Invalid user or 2FA not set up',
+				});
 				return;
 			}
 
-			// Generate access token
-			const accessToken = jwt.sign(
-				{ id: user.id },
-				environment.JWT_SECRET,
-				{
-					expiresIn: environment.JWT_EXPIRATION,
-				},
-			);
+			console.log('User found:', user.id); // Log user id
 
-			// Generate refresh token
-			const refreshToken = jwt.sign(
-				{ id: user.id },
-				environment.REFRESH_TOKEN_SECRET,
-				{
-					expiresIn: '7d', // or whatever duration you prefer
-				},
-			);
-
-			// Update last login
-			await user.update({
-				lastLoginDate: new Date(),
-				lastLoginIpAddress: req.ip,
-				lastLoginDevice: req.get('User-Agent'),
+			const isValid = speakeasy.totp.verify({
+				secret: user.twoFASecret,
+				encoding: 'base32',
+				token: twoFACode,
+				window: 1,
 			});
 
-			res.json({
-				message: 'Login successful',
-				user: {
-					id: user.id,
-					fullName: user.fullName,
-					email: user.email,
-				},
-				token: accessToken,
-				refreshToken,
-			});
+			console.log('2FA verification result:', isValid); // Log 2FA verification result
+
+			if (isValid) {
+				// Check password
+				const decryptedPassword = decrypt(
+					user.password,
+					environment.ENCRYPTION_SECRET,
+				);
+				if (password !== decryptedPassword) {
+					res.status(401).json({
+						error: 'Invalid email or password',
+					});
+					return;
+				}
+
+				// Generate access token
+				const accessToken = jwt.sign(
+					{ id: user.id },
+					environment.JWT_SECRET,
+					{
+						expiresIn: environment.JWT_EXPIRATION,
+					},
+				);
+
+				// Generate refresh token
+				const refreshToken = jwt.sign(
+					{ id: user.id },
+					environment.REFRESH_TOKEN_SECRET,
+					{
+						expiresIn: '7d', // or whatever duration you prefer
+					},
+				);
+
+				console.log('About to send successful response');
+
+				// Update last login
+				await user.update({
+					lastLoginDate: new Date(),
+					lastLoginIpAddress: req.ip,
+					lastLoginDevice: req.get('User-Agent'),
+				});
+
+				res.json({
+					message: 'Login with 2FA Auth successful',
+					user: {
+						id: user.id,
+						fullName: user.fullName,
+						email: user.email,
+					},
+					token: accessToken,
+					refreshToken,
+				});
+			} else {
+				res.status(400).json({ error: 'Invalid 2FA token' });
+			}
+		} catch (error) {
+			console.error('Error in verify2FAAndLogin:', error);
+			next(error);
+		}
+	},
+
+	async disable2FA(
+		req: AuthenticatedRequest,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			const user = await User.findByPk(req.user.userId);
+			if (!user) {
+				res.status(404).json({ error: 'User not found' });
+				return;
+			}
+
+			console.log('Disabling 2FA for user:', user.id, user.email);
+
+			await user.update({ twoFAEnabled: false, twoFASecret: null });
+			res.json({ message: '2FA disabled successfully' });
 		} catch (error) {
 			next(error);
 		}
@@ -366,78 +498,88 @@ const userController = {
 	logout: async (
 		req: AuthenticatedRequest,
 		res: Response,
-		next: NextFunction
-	  ): Promise<void> => {
+		next: NextFunction,
+	): Promise<void> => {
 		try {
-		  if (!req.user) {
-			res.status(401).json({ error: 'Unauthorized' });
-			return;
-		  }
-	
-		  const { userId } = req.user;
-		  const refreshToken = req.body.refreshToken;
-	
-		  // 1. Invalidate the current access token
-		  const currentToken = req.headers.authorization?.split(' ')[1];
-		  if (currentToken) {
-			await userController.invalidateAccessToken(currentToken);
-		  }
-	
-		  // 2. Remove the refresh token from the user record
-		  if (refreshToken) {
-			await userController.removeRefreshToken(userId, refreshToken);
-		  }
-	
-		  // 3. Optionally terminate all user sessions
-		  const terminateAllSessions = req.body.terminateAllSessions || false;
-		  if (terminateAllSessions) {
-			await userController.terminateAllSessions(userId);
-		  }
-	
-		  // 4. Log the logout event
-		  await userController.logLogoutEvent(userId, 'test_ip_for_development', req.headers['user-agent'] as string);
-	
-		  res.json({ message: 'Logout successful' });
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			const { userId } = req.user;
+			const refreshToken = req.body.refreshToken;
+
+			// 1. Invalidate the current access token
+			const currentToken = req.headers.authorization?.split(' ')[1];
+			if (currentToken) {
+				await userController.invalidateAccessToken(currentToken);
+			}
+
+			// 2. Remove the refresh token from the user record
+			if (refreshToken) {
+				await userController.removeRefreshToken(userId, refreshToken);
+			}
+
+			// 3. Optionally terminate all user sessions
+			const terminateAllSessions = req.body.terminateAllSessions || false;
+			if (terminateAllSessions) {
+				await userController.terminateAllSessions(userId);
+			}
+
+			// 4. Log the logout event
+			await userController.logLogoutEvent(
+				userId,
+				'test_ip_for_development',
+				req.headers['user-agent'] as string,
+			);
+
+			res.json({ message: 'Logout successful' });
 		} catch (error) {
-		  logger.error('Error in logout:', error);
-		  next(error);
+			logger.error('Error in logout:', error);
+			next(error);
 		}
-	  },
-	
-	  invalidateAccessToken: async (token: string): Promise<void> => {
+	},
+
+	invalidateAccessToken: async (token: string): Promise<void> => {
 		// In a production environment, you'd want to use a distributed cache or database for token blacklisting
 		// For this example, we'll just log it, but you should implement a proper blacklisting mechanism
 		logger.info(`Token invalidated: ${token}`);
-	  },
-	
-	  removeRefreshToken: async (userId: string, refreshToken: string): Promise<void> => {
+	},
+
+	removeRefreshToken: async (
+		userId: string,
+		refreshToken: string,
+	): Promise<void> => {
 		await User.update(
-		  { refreshToken: null },
-		  { where: { id: userId, refreshToken: refreshToken } }
+			{ refreshToken: null },
+			{ where: { id: userId, refreshToken: refreshToken } },
 		);
-	  },
-	
-	  terminateAllSessions: async (userId: string): Promise<void> => {
-		await User.update(
-		  { refreshToken: null },
-		  { where: { id: userId } }
-		);
-	  },
-	
-	  logLogoutEvent: async (userId: string, ip: string, userAgent?: string): Promise<void> => {
+	},
+
+	terminateAllSessions: async (userId: string): Promise<void> => {
+		await User.update({ refreshToken: null }, { where: { id: userId } });
+	},
+
+	logLogoutEvent: async (
+		userId: string,
+		ip: string,
+		userAgent?: string,
+	): Promise<void> => {
 		// Log the logout event
-		logger.info(`User logged out - User ID: ${userId}, IP: ${ip}, User Agent: ${userAgent}`);
-	
+		logger.info(
+			`User logged out - User ID: ${userId}, IP: ${ip}, User Agent: ${userAgent}`,
+		);
+
 		// Update last login info in the user record
 		await User.update(
-		  {
-			lastLoginDate: new Date(),
-			lastLoginIpAddress: ip,
-			lastLoginDevice: userAgent,
-		  },
-		  { where: { id: userId } }
+			{
+				lastLoginDate: new Date(),
+				lastLoginIpAddress: ip,
+				lastLoginDevice: userAgent,
+			},
+			{ where: { id: userId } },
 		);
-	  },
+	},
 
 	// Refresh token
 	async refreshToken(
@@ -595,7 +737,7 @@ const userController = {
 			const user = await User.findOne({
 				where: { emailVerificationToken: token },
 			});
-			console.log('User found:', user ? user.toJSON() : 'No user found');
+			console.log('User found:', user ? user.id : 'No user found');
 
 			if (!user) {
 				console.log('Invalid verification token');
@@ -607,7 +749,7 @@ const userController = {
 				emailVerified: true,
 				emailVerificationToken: null,
 			});
-			console.log('User updated:', user.toJSON());
+			console.log('User updated, email verified for user:', user.id);
 
 			res.json({ message: 'Email verified successfully' });
 		} catch (error) {
@@ -615,13 +757,12 @@ const userController = {
 			next(error);
 		}
 	},
-
 	// Enable 2FA
-	async enable2FA(
+	enable2FA: async (
 		req: AuthenticatedRequest,
 		res: Response,
 		next: NextFunction,
-	): Promise<void> {
+	): Promise<void> => {
 		try {
 			if (!req.user) {
 				res.status(401).json({ error: 'Unauthorized' });
@@ -633,18 +774,75 @@ const userController = {
 				res.status(404).json({ error: 'User not found' });
 				return;
 			}
+			const secret = speakeasy.generateSecret({
+				name: `Quirio:${user.email}`,
+			});
+			try {
+				console.log(
+					'User found:',
+					user.toJSON(),
+					'Generating 2FA secret',
+				);
+				// Generate 2FA secret
 
-			// Generate 2FA secret
-			const secret = speakeasy.generateSecret({ length: 32 });
-			await user.update({ twoFASecret: secret.base32 });
+				// Update the user's twoFASecret
+				user.twoFASecret = secret.base32;
+				await user.save();
+
+				console.log('2FA secret saved:', user.twoFASecret);
+			} catch (error) {
+				console.error('Error saving 2FA secret:', error);
+				throw new Error('Failed to save 2FA secret');
+			}
+
+			console.log('2FA secret generated:', secret);
+
+			let qrCodeUrl = '';
+			try {
+				if (!secret.otpauth_url) {
+					console.error(
+						'otpauth_url is missing from the generated secret',
+					);
+					throw new Error('Invalid 2FA secret format');
+				}
+
+				qrCodeUrl = await userController.generateQRCode(
+					secret.otpauth_url,
+				);
+				console.log('QR code generated successfully');
+			} catch (error) {
+				console.error('Error generating QR code:', error);
+				// Depending on your error handling strategy, you might want to throw this error
+				// or continue with an empty qrCodeUrl
+			}
 
 			// Send 2FA setup email
-			await emailService.send2FASetupEmail(user, secret.base32);
+			console.log('Sending 2FA setup email');
+			try {
+				await emailService.send2FASetupEmail(
+					{ fullName: user.fullName, email: user.email },
+					secret.base32,
+					qrCodeUrl,
+				);
+				console.log('2FA setup email sent successfully');
+			} catch (emailError) {
+				console.error('Failed to send 2FA setup email:', emailError);
+				// You might want to log this error or handle it differently
+				// For now, we'll continue with the process even if the email fails
+			}
 
-			res.json({ message: '2FA setup instructions sent to your email' });
+			res.json({
+				message: '2FA setup initiated',
+				secret: secret.base32,
+				qrCode: qrCodeUrl,
+			});
 		} catch (error) {
 			next(error);
 		}
+	},
+
+	async generateQRCode(otpAuthUrl: string): Promise<string> {
+		return qrcode.toDataURL(otpAuthUrl);
 	},
 
 	// Verify 2FA token
@@ -656,14 +854,6 @@ const userController = {
 		try {
 			if (!req.user) {
 				res.status(401).json({ error: 'Unauthorized' });
-				return;
-			}
-
-			const { error } = userValidators.verify2FATokenSchema.validate(
-				req.body,
-			);
-			if (error) {
-				res.status(400).json({ error: error.details[0].message });
 				return;
 			}
 
@@ -681,6 +871,7 @@ const userController = {
 				secret: user.twoFASecret,
 				encoding: 'base32',
 				token: token,
+				window: 1, // Allows for 1 step before and after the current time
 			});
 
 			if (!isValid) {
@@ -688,7 +879,48 @@ const userController = {
 				return;
 			}
 
+			// If this is the first successful verification, enable 2FA for the user
+			if (!user.twoFAEnabled) {
+				await user.update({ twoFAEnabled: true });
+			}
+
 			res.json({ message: '2FA token verified successfully' });
+		} catch (error) {
+			next(error);
+		}
+	},
+
+	async complete2FASetup(
+		req: AuthenticatedRequest,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			const { token } = req.body;
+			const user = await User.findByPk(req.user.userId);
+			if (!user || !user.twoFASecret) {
+				res.status(400).json({ error: '2FA setup not initiated' });
+				return;
+			}
+
+			const isValid = speakeasy.totp.verify({
+				secret: user.twoFASecret,
+				encoding: 'base32',
+				token: token,
+				window: 1,
+			});
+
+			if (isValid) {
+				await user.update({ twoFAEnabled: true });
+				res.json({ message: '2FA setup completed successfully' });
+			} else {
+				res.status(400).json({ error: 'Invalid 2FA token' });
+			}
 		} catch (error) {
 			next(error);
 		}
