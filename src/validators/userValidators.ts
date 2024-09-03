@@ -2,7 +2,9 @@ import Joi from 'joi';
 
 interface UserValidators {
 	registerSchema: Joi.ObjectSchema;
-	loginSchema: Joi.ObjectSchema;
+	initiateLoginSchema: Joi.ObjectSchema;
+	passwordLoginSchema: Joi.ObjectSchema;
+	twoFALoginSchema: Joi.ObjectSchema;
 	updateProfileSchema: Joi.ObjectSchema;
 	changePasswordSchema: Joi.ObjectSchema;
 	refreshTokenSchema: Joi.ObjectSchema;
@@ -22,9 +24,18 @@ const userValidators: UserValidators = {
 		agencyAffiliation: Joi.string().allow(''),
 	}),
 
-	loginSchema: Joi.object({
+	initiateLoginSchema: Joi.object({
 		email: Joi.string().email().required(),
+	}),
+
+	passwordLoginSchema: Joi.object({
+		userId: Joi.string().uuid().required(),
 		password: Joi.string().required(),
+	}),
+
+	twoFALoginSchema: Joi.object({
+		userId: Joi.string().uuid().required(),
+		twoFACode: Joi.string().required(),
 	}),
 
 	updateProfileSchema: Joi.object({

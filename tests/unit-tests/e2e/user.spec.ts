@@ -152,7 +152,7 @@ describe('User Controller End-to-End Tests', () => {
 	});
 
 	describe('User Login', () => {
-		it('should login successfully with correct credentials', async () => {
+		it('should initiate login successfully', async () => {
 			const newUser = {
 				fullName: 'John Doe',
 				email: 'john@example.com',
@@ -165,56 +165,96 @@ describe('User Controller End-to-End Tests', () => {
 				.send(newUser)
 				.expect(201);
 
-			const loginCredentials = {
-				email: 'john@example.com',
-				password: 'password123',
-			};
-
-			const response = await request(app)
-				.post('/v1/users/login')
-				.send(loginCredentials)
+			const initiateLoginResponse = await request(app)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'john@example.com' })
 				.expect(200);
 
-			authToken = response.body.token; // Set the authToken here
-			console.log('authToken for loggedIn User:', authToken);
+			expect(initiateLoginResponse.body).toHaveProperty(
+				'requiresTwoFA',
+				false,
+			);
+			expect(initiateLoginResponse.body).toHaveProperty(
+				'requiresPassword',
+				true,
+			);
+			expect(initiateLoginResponse.body).toHaveProperty('userId');
+		});
 
-			expect(response.body).toHaveProperty('message', 'Login successful');
-			expect(response.body).toHaveProperty('user');
-			expect(response.body).toHaveProperty('token');
+		it('should complete login successfully with password', async () => {
+			const newUser = {
+				fullName: 'John Doe',
+				email: 'john@example.com',
+				password: 'password123',
+				phoneNumber: '1234567890',
+			};
+
+			await request(app)
+				.post('/v1/users/register')
+				.send(newUser)
+				.expect(201);
+
+			const initiateLoginResponse = await request(app)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'john@example.com' })
+				.expect(200);
+
+			const userId = initiateLoginResponse.body.userId;
+
+			const loginResponse = await request(app)
+				.post('/v1/users/password-login')
+				.send({ userId, password: 'password123' })
+				.expect(200);
+
+			expect(loginResponse.body).toHaveProperty(
+				'message',
+				'Login successful',
+			);
+			expect(loginResponse.body).toHaveProperty('user');
+			expect(loginResponse.body).toHaveProperty('token');
+			expect(loginResponse.body).toHaveProperty('refreshToken');
+
+			authToken = loginResponse.body.token;
 		});
 
 		it('should not login with incorrect password', async () => {
-			const wrongCredentials = {
+			const newUser = {
+				fullName: 'John Doe',
 				email: 'john@example.com',
-				password: 'wrongpassword',
+				password: 'password123',
+				phoneNumber: '1234567890',
 			};
 
-			const response = await request(app)
-				.post('/v1/users/login')
-				.send(wrongCredentials)
+			await request(app)
+				.post('/v1/users/register')
+				.send(newUser)
+				.expect(201);
+
+			const initiateLoginResponse = await request(app)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'john@example.com' })
+				.expect(200);
+
+			const userId = initiateLoginResponse.body.userId;
+
+			const loginResponse = await request(app)
+				.post('/v1/users/password-login')
+				.send({ userId, password: 'wrongpassword' })
 				.expect(401);
 
-			expect(response.body).toHaveProperty(
+			expect(loginResponse.body).toHaveProperty(
 				'error',
-				'Invalid email or password',
+				'Invalid password',
 			);
 		});
 
-		it('should not login with non-existent email', async () => {
-			const nonExistentUser = {
-				email: 'nonexistent@example.com',
-				password: 'somepassword',
-			};
-
+		it('should not initiate login with non-existent email', async () => {
 			const response = await request(app)
-				.post('/v1/users/login')
-				.send(nonExistentUser)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'nonexistent@example.com' })
 				.expect(401);
 
-			expect(response.body).toHaveProperty(
-				'error',
-				'Invalid email or password',
-			);
+			expect(response.body).toHaveProperty('error', 'Invalid email');
 		});
 	});
 
@@ -233,10 +273,19 @@ describe('User Controller End-to-End Tests', () => {
 				.send(newUser)
 				.expect(201);
 
-			const loginResponse = await request(app)
-				.post('/v1/users/login')
-				.send({ email: 'john@example.com', password: 'password123' })
+			const initiateLoginResponse = await request(app)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'john@example.com' })
 				.expect(200);
+
+			const userId = initiateLoginResponse.body.userId;
+
+			const loginResponse = await request(app)
+				.post('/v1/users/password-login')
+				.send({ userId, password: 'password123' })
+				.expect(200);
+
+			authToken = loginResponse.body.token;
 
 			authToken = loginResponse.body.token;
 		});
@@ -391,9 +440,16 @@ describe('User Controller End-to-End Tests', () => {
 			console.log('Register response:', registerResponse.body);
 
 			// Login to get a fresh auth token
+			const initiateLoginResponse = await request(app)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'john@example.com' })
+				.expect(200);
+
+			const userId = initiateLoginResponse.body.userId;
+
 			const loginResponse = await request(app)
-				.post('/v1/users/login')
-				.send({ email: 'john@example.com', password: 'password123' });
+				.post('/v1/users/password-login')
+				.send({ userId, password: 'password123' });
 
 			console.log('Login response:', loginResponse.body);
 
@@ -496,182 +552,127 @@ describe('User Controller End-to-End Tests', () => {
 	});
 
 	describe('Two-Factor Authentication', () => {
-		let authToken: string;
 		let userId: string;
 		let twoFASecret: string;
 
 		beforeEach(async () => {
-			try {
-				console.log('Starting 2FA setup...');
-				// Register a new user
-				const registerResponse = await request(app)
-					.post('/v1/users/register')
-					.send({
-						fullName: 'John Doe',
-						email: 'john@example.com',
-						password: 'password123',
-						phoneNumber: '1234567890',
-					})
-					.expect(201);
-
-				console.log('Register response:', registerResponse.body);
-				userId = registerResponse.body.user.id;
-				authToken = registerResponse.body.token; // Assuming registration returns a token
-
-				// Enable 2FA
-				const enable2FAResponse = await request(app)
-					.post('/v1/users/enable-2fa')
-					.set('Authorization', `Bearer ${authToken}`)
-					.expect(200);
-
-				console.log('Enable 2FA response:', enable2FAResponse.body);
-				twoFASecret = enable2FAResponse.body.secret;
-
-				// Complete 2FA setup
-				const setupToken = speakeasy.totp({
-					secret: twoFASecret,
-					encoding: 'base32',
-				});
-
-				await request(app)
-					.post('/v1/users/complete-2fa-setup')
-					.set('Authorization', `Bearer ${authToken}`)
-					.send({ token: setupToken })
-					.expect(200);
-
-				// Login
-				const loginResponse = await request(app)
-					.post('/v1/users/login')
-					.send({
-						email: 'john@example.com',
-						password: 'password123',
-					})
-					.expect(200);
-
-				console.log('Login response:', loginResponse.body);
-
-				// Verify 2FA login
-				const twoFACode = speakeasy.totp({
-					secret: twoFASecret,
-					encoding: 'base32',
-				});
-
-				const verify2FAResponse = await request(app)
-					.post('/v1/users/verify-2fa-login')
-					.send({
-						userId: userId,
-						twoFACode: twoFACode,
-						password: 'password123',
-						email: 'john@example.com',
-					})
-					.expect(200);
-
-				console.log(
-					'Verify 2FA and Login response:',
-					verify2FAResponse.body,
-				);
-				authToken = verify2FAResponse.body.token;
-			} catch (error) {
-				console.error('Error in beforeEach:', error);
-				throw error;
-			}
-		});
-
-		it('should require 2FA after it has been enabled', async () => {
-			const loginResponse = await request(app)
-				.post('/v1/users/login')
+			// Register a new user
+			const registerResponse = await request(app)
+				.post('/v1/users/register')
 				.send({
+					fullName: 'John Doe',
 					email: 'john@example.com',
 					password: 'password123',
+					phoneNumber: '1234567890',
 				})
+				.expect(201);
+
+			userId = registerResponse.body.user.id;
+			authToken = registerResponse.body.token;
+
+			// Enable 2FA
+			const enable2FAResponse = await request(app)
+				.post('/v1/users/enable-2fa')
+				.set('Authorization', `Bearer ${authToken}`)
 				.expect(200);
 
-			expect(loginResponse.body.requiresTwoFA).toBe(true);
-			expect(loginResponse.body.userId).toBe(userId);
-		});
+			twoFASecret = enable2FAResponse.body.secret;
 
-		it('should verify 2FA token successfully', async () => {
-			const token = speakeasy.totp({
+			// Complete 2FA setup
+			const setupToken = speakeasy.totp({
 				secret: twoFASecret,
 				encoding: 'base32',
 			});
 
-			console.log('Generated 2FA token:', token);
-
-			const response = await request(app)
-				.post('/v1/users/verify-2fa')
+			await request(app)
+				.post('/v1/users/complete-2fa-setup')
 				.set('Authorization', `Bearer ${authToken}`)
-				.send({ token })
+				.send({ token: setupToken })
+				.expect(200);
+		});
+
+		it('should require 2FA after it has been enabled', async () => {
+			const initiateLoginResponse = await request(app)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'john@example.com' })
 				.expect(200);
 
-			console.log('Verify 2FA response:', response.body);
-			expect(response.body).toHaveProperty(
-				'message',
-				'2FA token verified successfully',
+			expect(initiateLoginResponse.body).toHaveProperty(
+				'requiresTwoFA',
+				true,
 			);
+			expect(initiateLoginResponse.body).toHaveProperty('userId', userId);
 		});
 
-		it('should not verify invalid 2FA token', async () => {
-			const response = await request(app)
-				.post('/v1/users/verify-2fa')
-				.set('Authorization', `Bearer ${authToken}`)
-				.send({ token: 'invalid_token' })
-				.expect(400);
+		it('should complete login successfully with 2FA', async () => {
+			const initiateLoginResponse = await request(app)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'john@example.com' })
+				.expect(200);
 
-			console.log('Invalid 2FA token response:', response.body);
-			expect(response.body).toHaveProperty('error', 'Invalid 2FA token');
-		});
+			const twoFACode = speakeasy.totp({
+				secret: twoFASecret,
+				encoding: 'base32',
+			});
 
-		it('should handle case when 2FA is not yet enabled', async () => {
-			// Register a new user without enabling 2FA
-			const newUserResponse = await request(app)
-				.post('/v1/users/register')
-				.send({
-					fullName: 'Jane Doe',
-					email: 'jane@example.com',
-					password: 'password456',
-					phoneNumber: '9876543210',
-				})
-				.expect(201);
-
-			console.log('New user response:', newUserResponse.body);
-
-			// Login with the new user (should not require 2FA)
 			const loginResponse = await request(app)
-				.post('/v1/users/login')
-				.send({ email: 'jane@example.com', password: 'password456' })
+				.post('/v1/users/2fa-login')
+				.send({
+					userId: initiateLoginResponse.body.userId,
+					twoFACode,
+				})
 				.expect(200);
 
-			console.log(
-				'Login response for user without 2FA:',
-				loginResponse.body,
+			expect(loginResponse.body).toHaveProperty(
+				'message',
+				'Login successful',
 			);
-			expect(loginResponse.body.requiresTwoFA).toBeUndefined();
-			const newAuthToken = loginResponse.body.token;
+			expect(loginResponse.body).toHaveProperty('user');
+			expect(loginResponse.body).toHaveProperty('token');
+			expect(loginResponse.body).toHaveProperty('refreshToken');
+		});
 
-			const response = await request(app)
-				.post('/v1/users/verify-2fa')
-				.set('Authorization', `Bearer ${newAuthToken}`)
-				.send({ token: '123456' })
-				.expect(400);
+		it('should not complete login with invalid 2FA code', async () => {
+			const initiateLoginResponse = await request(app)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'john@example.com' })
+				.expect(200);
 
-			console.log('2FA not enabled response:', response.body);
-			expect(response.body).toHaveProperty(
+			const loginResponse = await request(app)
+				.post('/v1/users/2fa-login')
+				.send({
+					userId: initiateLoginResponse.body.userId,
+					twoFACode: '000000',
+				})
+				.expect(401);
+
+			expect(loginResponse.body).toHaveProperty(
 				'error',
-				'2FA not enabled for this user',
+				'Invalid 2FA code',
 			);
 		});
 
-		// afterEach(async () => {
-		// 	try {
-		// 		// Clean up: delete the test users
-		// 		await User.destroy({ where: { email: 'john@example.com' } });
-		// 		await User.destroy({ where: { email: 'jane@example.com' } });
-		// 		console.log('Test users deleted successfully - for the 2FA tests');
-		// 	} catch (error) {
-		// 		console.error('Error in afterEach:', error);
-		// 	}
-		// });
+		it('should not allow password login when 2FA is enabled', async () => {
+			const initiateLoginResponse = await request(app)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'john@example.com' })
+				.expect(200);
+
+			console.log(initiateLoginResponse.body.requiresTwoFA);
+
+			const loginResponse = await request(app)
+				.post('/v1/users/password-login')
+				.send({
+					userId: initiateLoginResponse.body.userId,
+					password: 'password123',
+				})
+				.expect(400);
+
+			expect(loginResponse.body).toHaveProperty(
+				'error',
+				'2FA is enabled for this account. Please use 2FA login.',
+			);
+		});
 	});
 
 	describe('Refresh Token', () => {
@@ -691,9 +692,16 @@ describe('User Controller End-to-End Tests', () => {
 				.send(newUser)
 				.expect(201);
 
+			const initiateLoginResponse = await request(app)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'john@example.com' })
+				.expect(200);
+
+			const userId = initiateLoginResponse.body.userId;
+
 			const loginResponse = await request(app)
-				.post('/v1/users/login')
-				.send({ email: 'john@example.com', password: 'password123' })
+				.post('/v1/users/password-login')
+				.send({ userId, password: 'password123' })
 				.expect(200);
 
 			authToken = loginResponse.body.token;
@@ -737,9 +745,16 @@ describe('User Controller End-to-End Tests', () => {
 				.send(newUser)
 				.expect(201);
 
+			const initiateLoginResponse = await request(app)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'john@example.com' })
+				.expect(200);
+
+			const userId = initiateLoginResponse.body.userId;
+
 			const loginResponse = await request(app)
-				.post('/v1/users/login')
-				.send({ email: 'john@example.com', password: 'password123' })
+				.post('/v1/users/password-login')
+				.send({ userId, password: 'password123' })
 				.expect(200);
 
 			authToken = loginResponse.body.token;
@@ -763,12 +778,25 @@ describe('User Controller End-to-End Tests', () => {
 			);
 
 			// Try logging in with the new password
-			const loginResponse = await request(app)
-				.post('/v1/users/login')
-				.send({ email: 'john@example.com', password: 'newpassword123' })
+			const initiateLoginResponse = await request(app)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'john@example.com' })
 				.expect(200);
 
+			const userId = initiateLoginResponse.body.userId;
+
+			const loginResponse = await request(app)
+				.post('/v1/users/password-login')
+				.send({ userId, password: 'newpassword123' })
+				.expect(200);
+
+			expect(loginResponse.body).toHaveProperty(
+				'message',
+				'Login successful',
+			);
+			expect(loginResponse.body).toHaveProperty('user');
 			expect(loginResponse.body).toHaveProperty('token');
+			expect(loginResponse.body).toHaveProperty('refreshToken');
 		});
 
 		it('should not change password with incorrect current password', async () => {
@@ -805,9 +833,16 @@ describe('User Controller End-to-End Tests', () => {
 				.send(newUser)
 				.expect(201);
 
+			const initiateLoginResponse = await request(app)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'john@example.com' })
+				.expect(200);
+
+			const userId = initiateLoginResponse.body.userId;
+
 			const loginResponse = await request(app)
-				.post('/v1/users/login')
-				.send({ email: 'john@example.com', password: 'password123' })
+				.post('/v1/users/password-login')
+				.send({ userId, password: 'password123' })
 				.expect(200);
 
 			authToken = loginResponse.body.token;
@@ -824,15 +859,14 @@ describe('User Controller End-to-End Tests', () => {
 				'Account deleted successfully',
 			);
 
-			// Try to login with the deleted account
-			const loginResponse = await request(app)
-				.post('/v1/users/login')
-				.send({ email: 'john@example.com', password: 'password123' })
+			const initiateLoginResponse = await request(app)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'john@example.com' })
 				.expect(401);
 
-			expect(loginResponse.body).toHaveProperty(
+			expect(initiateLoginResponse.body).toHaveProperty(
 				'error',
-				'Invalid email or password',
+				'Invalid email',
 			);
 		});
 

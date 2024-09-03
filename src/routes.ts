@@ -208,12 +208,20 @@ export default function registerRoutes(): Router {
 			userController.register,
 		);
 		userRouter.post(
-			'/login',
-			validate(userValidators.loginSchema),
-			userController.login,
+			'/initiate-login',
+			validate(userValidators.initiateLoginSchema),
+			userController.initiateLogin,
 		);
-		// Add a new route for 2FA verification during login
-		userRouter.post('/verify-2fa-login', userController.verify2FAAndLogin);
+		userRouter.post(
+			'/password-login',
+			validate(userValidators.passwordLoginSchema),
+			userController.passwordLogin,
+		);
+		userRouter.post(
+			'/2fa-login',
+			validate(userValidators.twoFALoginSchema),
+			userController.twoFALogin,
+		);
 
 		// Add a route to disable 2FA
 		userRouter.post('/disable-2fa', auth, userController.disable2FA);
