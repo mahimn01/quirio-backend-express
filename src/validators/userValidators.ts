@@ -12,6 +12,7 @@ interface UserValidators {
 	verify2FATokenSchema: Joi.ObjectSchema;
 	requestPasswordResetSchema: Joi.ObjectSchema;
 	resetPasswordSchema: Joi.ObjectSchema;
+	verifyRecoveryCodeSchema: Joi.ObjectSchema;
 }
 
 const userValidators: UserValidators = {
@@ -54,8 +55,14 @@ const userValidators: UserValidators = {
 		refreshToken: Joi.string().required(),
 	}),
 
+	verifyRecoveryCodeSchema: Joi.object({
+		email: Joi.string().email().required(),
+		recoveryCode: Joi.string().required(),
+	}),
+
+	// Update enable2FASchema to include recovery codes
 	enable2FASchema: Joi.object({
-		// This might be empty if no additional data is needed to enable 2FA
+  	// Empty object, as we're not sending any data from the frontend
 	}),
 
 	verify2FATokenSchema: Joi.object({

@@ -262,6 +262,8 @@ export default function registerRoutes(): Router {
 			userController.complete2FASetup,
 		);
 
+		userRouter.post('/recover-2fa', userController.recover2FA);
+
 		userRouter.post('/verify-2fa', auth, userController.verify2FAToken);
 		userRouter.delete(
 			'/delete-account',

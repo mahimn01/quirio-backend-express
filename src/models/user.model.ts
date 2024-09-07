@@ -21,11 +21,12 @@ export interface UserAttributes {
 	twoFASecret?: string | null;
 	twoFAEnabled: boolean;
 	refreshToken?: string | null;
+	recoveryCodes?: string[] | null;
 }
 
 export type UserCreationAttributes = Optional<
 	UserAttributes,
-	'id' | 'dateJoined' | 'emailVerified' | 'twoFAEnabled'
+	'id' | 'dateJoined' | 'emailVerified' | 'twoFAEnabled' | 'recoveryCodes'
 >;
 
 @Table({
@@ -140,6 +141,12 @@ export class User extends Model<UserAttributes, UserCreationAttributes> {
 		allowNull: true,
 	})
 	refreshToken?: string;
+
+	@Column({
+		type: DataType.ARRAY(DataType.STRING),
+		allowNull: true,
+	})
+	recoveryCodes?: string[];
 
 	@HasMany(() => Client, 'realtorId')
 	clients!: Client[];

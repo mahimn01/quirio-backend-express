@@ -9,6 +9,8 @@ import { v4 as uuidv4 } from 'uuid';
 import speakeasy from 'speakeasy';
 import qrcode from 'qrcode'; // Add this line to import the 'qrcode' module
 import logger from '../lib/logger'; // Assuming you have a logger set up
+import { generateRecoveryCodes, hashRecoveryCodes, verifyRecoveryCode } from '../lib/recoveryCode';
+import bcrypt from 'bcrypt';
 
 interface AuthenticatedRequest extends Request {
 	user?: {
@@ -903,12 +905,90 @@ const userController = {
 				window: 1,
 			});
 
+			const recoveryCodes = generateRecoveryCodes();
+			const hashedRecoveryCodes = await hashRecoveryCodes(recoveryCodes);
+
 			if (isValid) {
-				await user.update({ twoFAEnabled: true });
-				res.json({ message: '2FA setup completed successfully' });
+				await user.update({
+					twoFAEnabled: true,
+					recoveryCodes: hashedRecoveryCodes,
+				});
+				res.json({
+					message: '2FA setup completed successfully',
+					recoveryCodes,
+				});
 			} else {
 				res.status(400).json({ error: 'Invalid 2FA token' });
 			}
+		} catch (error) {
+			next(error);
+		}
+	},
+
+	async recover2FA(
+		req: Request,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			const { error } = userValidators.verifyRecoveryCodeSchema.validate(
+				req.body,
+			);
+			if (error) {
+				res.status(400).json({ error: error.details[0].message });
+				return;
+			}
+
+			const { email, recoveryCode } = req.body;
+
+			const user = await User.findOne({ where: { email } });
+			if (!user) {
+				res.status(404).json({ error: 'User not found' });
+				return;
+			}
+
+			if (!user.recoveryCodes) {
+				res.status(400).json({
+					error: 'No recovery codes found for this user',
+				});
+				return;
+			}
+
+			const isValidRecoveryCode = await verifyRecoveryCode(
+				user.recoveryCodes,
+				recoveryCode,
+			);
+			if (!isValidRecoveryCode) {
+				res.status(401).json({ error: 'Invalid recovery code' });
+				return;
+			}
+
+			// Remove the used recovery code
+			const updatedRecoveryCodes = user.recoveryCodes.filter(
+				async (code) => !(await bcrypt.compare(recoveryCode, code)),
+			);
+
+			// Disable 2FA
+			await user.update({
+				twoFAEnabled: false,
+				twoFASecret: null,
+				recoveryCodes: updatedRecoveryCodes,
+			});
+
+			// Generate new tokens
+			const { accessToken, refreshToken } = generateTokens(user.id);
+
+			res.json({
+				message:
+					'2FA disabled successfully. Please set up 2FA again for security.',
+				user: {
+					id: user.id,
+					fullName: user.fullName,
+					email: user.email,
+				},
+				token: accessToken,
+				refreshToken,
+			});
 		} catch (error) {
 			next(error);
 		}

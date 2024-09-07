@@ -17,6 +17,8 @@ const sequelize = new Sequelize({
 	models: [User, Home, Client, Document, ClientSuggestedHomes],
 });
 
+// console.log("force sync.")
+// sequelize.sync({ force: true });
 // const sequelize = new Sequelize({
 // 	database: dbConfig.database,
 // 	username: dbConfig.username,
