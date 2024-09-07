@@ -58,7 +58,7 @@ class EmailService {
 		resetToken: string,
 	): Promise<nodemailer.SentMessageInfo> {
 		const subject = 'Password Reset Request';
-		const resetLink = `${environment.APP_URL}/reset-password?token=${resetToken}`;
+		const resetLink = `${environment.APP_URL}/reset-password/${resetToken}`;
 		const text = `Hello ${user.fullName}, you requested a password reset. Please use this link to reset your password: ${resetLink}`;
 		const html = `<h1>Password Reset Request</h1><p>Hello ${user.fullName}, you requested a password reset. Please click <a href="${resetLink}">here</a> to reset your password.</p>`;
 
