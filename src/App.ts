@@ -12,6 +12,7 @@ import User from './models/user.model'; // Adjust this import path as needed
 import Client from './models/client.model'; // Adjust this import path as needed
 import Home from './models/home.model'; // Adjust this import path as needed
 import Document from './models/document.model';
+import Settings from './models/settings.model';
 import { ClientSuggestedHomes } from './models/clientSuggestedHomes.model';
 import apiLimiter from './middleware/rateLimiter';
 
@@ -53,7 +54,7 @@ export default class App {
 	}
 
 	private async syncAllModels() {
-		const models = [User, Client, Home, Document, ClientSuggestedHomes];
+		const models = [User, Client, Home, Document, ClientSuggestedHomes, Settings];
 		const forceDrop = process.env.FORCE_DB_SYNC === 'true';
 
 		console.log(`Starting database sync. Force drop: ${forceDrop}`);
