@@ -4,6 +4,7 @@ import { User } from './user.model';
 import { Home } from './home.model';
 import { Client } from './client.model';
 import { Document } from './document.model';
+import { Settings } from './settings.model';
 import { ClientSuggestedHomes } from './clientSuggestedHomes.model';
 
 const env = process.env.NODE_ENV || 'development';
@@ -14,11 +15,11 @@ console.log('Using database configuration:', dbConfig);
 
 const sequelize = new Sequelize({
 	...dbConfig,
-	models: [User, Home, Client, Document, ClientSuggestedHomes],
+	models: [User, Home, Client, Document, ClientSuggestedHomes, Settings],
 });
 
 // console.log("force sync.")
-// sequelize.sync({ force: true });
+// sequelize.sync({ force: true }); // Force Syncing because we are still using the Typesequence Code for Models.
 // const sequelize = new Sequelize({
 // 	database: dbConfig.database,
 // 	username: dbConfig.username,
@@ -47,6 +48,7 @@ const db = {
 	Home,
 	Client,
 	Document,
+	Settings,
 	ClientSuggestedHomes,
 };
 

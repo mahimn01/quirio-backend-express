@@ -12,7 +12,7 @@ import logger from '../lib/logger'; // Assuming you have a logger set up
 import { generateRecoveryCodes, hashRecoveryCodes, verifyRecoveryCode } from '../lib/recoveryCode';
 import bcrypt from 'bcrypt';
 
-interface AuthenticatedRequest extends Request {
+export interface AuthenticatedRequest extends Request {
 	user?: {
 		userId: string;
 	};

@@ -8,6 +8,7 @@ import clientController from './controllers/clientController';
 import documentController from './controllers/documentController';
 import homeController from './controllers/homeController';
 import userController from './controllers/userController';
+import settingsController from './controllers/settingsController';
 
 // Import middleware
 import auth from './middleware/auth';
@@ -271,6 +272,17 @@ export default function registerRoutes(): Router {
 			userController.deleteAccount,
 		);
 		router.use('/v1/users', userRouter);
+
+
+		// Register Routes for Settings
+		// Register settings routes
+		const settingsRouter = Router();
+		settingsRouter.use(auth);
+		settingsRouter.get('/', settingsController.getSettings);
+		settingsRouter.put('/', settingsController.updateSettings);
+		settingsRouter.post('/', settingsController.createSettings);
+		settingsRouter.delete('/', settingsController.deleteSettings);
+		router.use('/v1/settings', settingsRouter);
 
 		return router;
 	} catch (error) {

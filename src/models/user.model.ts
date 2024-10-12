@@ -1,7 +1,8 @@
-import { Table, Column, Model, DataType, HasMany } from 'sequelize-typescript';
+import { Table, Column, Model, DataType, HasMany, HasOne } from 'sequelize-typescript';
 import { Home } from './home.model';
 import { Client } from './client.model';
 import { Optional } from 'sequelize';
+import {Settings} from './settings.model';
 
 export interface UserAttributes {
 	id: string;
@@ -153,6 +154,9 @@ export class User extends Model<UserAttributes, UserCreationAttributes> {
 
 	@HasMany(() => Home, 'listingAgentId')
 	listedHomes!: Home[];
+
+	@HasOne(() => Settings)
+	settings!: Settings;
 }
 
 export default User;

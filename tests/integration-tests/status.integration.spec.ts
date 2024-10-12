@@ -10,7 +10,7 @@ describe('status integration tests', () => {
 		process.env.APPLY_ENCRYPTION && process.env.SECRET_KEY
 			? 'text/html; charset=utf-8'
 			: 'application/json; charset=utf-8';
-	let basePath: string = '/v1/system';
+	const basePath = '/v1/system';
 
 	beforeAll(async () => {
 		app = await IntegrationHelpers.getApp();
