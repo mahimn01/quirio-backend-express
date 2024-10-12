@@ -19,7 +19,7 @@ const sequelize = new Sequelize({
 });
 
 // console.log("force sync.")
-// sequelize.sync({ force: true }); // Force Syncing because we are still using the Typesequence Code for Models.
+// sequelize.sync({ force: true }); // Force Syncing because we are still using the Typesequelize Code for Models.
 // const sequelize = new Sequelize({
 // 	database: dbConfig.database,
 // 	username: dbConfig.username,

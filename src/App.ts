@@ -52,28 +52,25 @@ export default class App {
 		// Sync the models with the database
 		await this.syncAllModels();
 	}
-
 	private async syncAllModels() {
 		const models = [User, Client, Home, Document, ClientSuggestedHomes, Settings];
 		const forceDrop = process.env.FORCE_DB_SYNC === 'true';
-
+	
 		console.log(`Starting database sync. Force drop: ${forceDrop}`);
 		console.log(`Database URL: ${process.env.DATABASE_URL}`);
-
+	
 		try {
 			await sequelize.authenticate();
-			console.log(
-				'Database connection has been established successfully.',
-			);
-
+			console.log('Database connection has been established successfully.');
+	
 			await sequelize.sync({ force: forceDrop });
 			console.log(`Synchronized ${models.length} models successfully.`);
-
+	
 			// Log the list of synchronized models
 			models.forEach((model) => {
 				console.log(`- ${model.name} synchronized`);
 			});
-
+	
 			// Query the database to check if the tables exist
 			const tables = await sequelize.getQueryInterface().showAllTables();
 			console.log('Existing tables:', tables);

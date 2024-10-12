@@ -57,9 +57,6 @@ describe('Settings Controller End-to-End Tests', () => {
 
 	beforeEach(async () => {
 		try {
-            await User.destroy({ where: {}, truncate: true, cascade: true });
-            await Settings.destroy({ where: {}, truncate: true, cascade: true });
-          
 			// Create a user
 			const newUser = {
 				fullName: 'Test User',
