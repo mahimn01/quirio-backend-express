@@ -4,10 +4,12 @@ import Settings from '../../../src/models/settings.model';
 import User from '../../../src/models/user.model';
 import { sequelize } from '../../../src/config/database';
 import { Application } from 'express';
-import jwt from 'jsonwebtoken';
-import { v4 as uuidv4 } from 'uuid';
-import environment from '../../../src/config/environment';
+// import jwt from 'jsonwebtoken';
+// import { v4 as uuidv4 } from 'uuid';
+// import environment from '../../../src/config/environment';
 import logger from '../../../src/lib/logger';
+
+jest.setTimeout(30000); // Increase timeout to 30 seconds
 
 describe('Settings Controller End-to-End Tests', () => {
 	let app: Application;
@@ -54,47 +56,67 @@ describe('Settings Controller End-to-End Tests', () => {
 	});
 
 	beforeEach(async () => {
-		userId = uuidv4();
-		await User.create({
-			id: userId,
-			fullName: 'Test User',
-			email: 'testuser@example.com',
-			password: 'password123',
-			phoneNumber: '1234567890',
-		});
+		try {
+			// Create a user
+			const newUser = {
+				fullName: 'Test User',
+				email: 'testuser@example.com',
+				password: 'password123',
+				phoneNumber: '1234567890',
+			};
 
-		authToken = jwt.sign({ id: userId }, environment.JWT_SECRET, {
-			expiresIn: '1h',
-		});
+			const registerResponse = await request(app)
+				.post('/v1/users/register')
+				.send(newUser)
+				.expect(201);
 
-		await Settings.create({
-			userId,
-			appearanceSettings: { theme: 'light' },
-			notificationSettings: {
-				generalNotifications: 'all',
-				emailNotifications: {
+			userId = registerResponse.body.user.id;
+			authToken = registerResponse.body.token;
+
+			console.log('User created:', userId);
+			console.log('Auth token:', authToken);
+
+			// Create settings for the user
+			const defaultSettings = {
+				userId,
+				appearanceSettings: { theme: 'light' },
+				notificationSettings: {
+					generalNotifications: 'all',
+					emailNotifications: {
+						communicationEmails: true,
+						marketingEmails: false,
+						socialEmails: false,
+						securityEmails: true,
+					},
+					mobileNotifications: {
+						notifyForAll: true,
+						notifyForDirect: false,
+						notifyForNone: false,
+					},
+				},
+				emailPreferences: {
 					communicationEmails: true,
 					marketingEmails: false,
 					socialEmails: false,
 					securityEmails: true,
 				},
-				mobileNotifications: {
-					notifyForAll: true,
-					notifyForDirect: false,
-					notifyForNone: false,
+				mobileSettings: {
+					theme: 'light',
+					notificationPreferences: 'all',
 				},
-			},
-			emailPreferences: {
-				communicationEmails: true,
-				marketingEmails: false,
-				socialEmails: false,
-				securityEmails: true,
-			},
-			mobileSettings: {
-				theme: 'light',
-				notificationPreferences: 'all',
-			},
-		});
+			};
+
+			const settingsResponse = await request(app)
+				.post('/v1/settings')
+				.set('Authorization', `Bearer ${authToken}`)
+				.send(defaultSettings)
+				.expect(201);
+
+			console.log('Settings created:', settingsResponse.body);
+		} catch (error) {
+			console.error('Error in beforeEach:', error);
+			throw error;
+		}
 	});
 
 	afterEach(async () => {
@@ -105,6 +127,7 @@ describe('Settings Controller End-to-End Tests', () => {
 				cascade: true,
 			});
 			await User.destroy({ where: {}, truncate: true, cascade: true });
+			console.log('Database cleaned up after test');
 		} catch (error) {
 			console.error('Error in AfterEach:', error);
 			throw error;
