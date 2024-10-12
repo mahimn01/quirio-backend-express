@@ -19,7 +19,7 @@ describe('Settings Controller End-to-End Tests', () => {
 	beforeAll(async () => {
 		try {
 			app = await initApp();
-			await sequelize.sync({ force: true });
+            await sequelize.sync({ force: true });
 		} catch (error) {
 			console.error('Error in test setup:', error);
 			throw error;
@@ -57,6 +57,9 @@ describe('Settings Controller End-to-End Tests', () => {
 
 	beforeEach(async () => {
 		try {
+            await User.destroy({ where: {}, truncate: true, cascade: true });
+            await Settings.destroy({ where: {}, truncate: true, cascade: true });
+          
 			// Create a user
 			const newUser = {
 				fullName: 'Test User',
