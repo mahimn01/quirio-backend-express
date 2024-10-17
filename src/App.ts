@@ -7,14 +7,17 @@ import swaggerUi from 'swagger-ui-express';
 import swaggerDocument from '../swagger.json';
 import registerRoutes from './routes';
 import addErrorHandler from './middleware/error-handler';
-import { connectDB, sequelize } from './config/database';
-import User from './models/user.model'; // Adjust this import path as needed
-import Client from './models/client.model'; // Adjust this import path as needed
-import Home from './models/home.model'; // Adjust this import path as needed
-import Document from './models/document.model';
-import Settings from './models/settings.model';
-import { ClientSuggestedHomes } from './models/clientSuggestedHomes.model';
+import { connectDB } from './config/database';
+// import User from './models/user.model'; // Adjust this import path as needed
+// import Client from './models/client.model'; // Adjust this import path as needed
+// import Home from './models/home.model'; // Adjust this import path as needed
+// import Document from './models/document.model';
+// import Settings from './models/settings.model';
+// import { ClientSuggestedHomes } from './models/clientSuggestedHomes.model';
 import apiLimiter from './middleware/rateLimiter';
+import db, { DbType } from './models';
+import { Model } from 'sequelize-typescript';
+import { QueryTypes } from 'sequelize';
 
 export default class App {
 	public express!: express.Application;
@@ -52,31 +55,49 @@ export default class App {
 		// Sync the models with the database
 		await this.syncAllModels();
 	}
-	private async syncAllModels() {
-		const models = [User, Client, Home, Document, ClientSuggestedHomes, Settings];
-		const forceDrop = process.env.FORCE_DB_SYNC === 'true';
-	
-		console.log(`Starting database sync. Force drop: ${forceDrop}`);
-		console.log(`Database URL: ${process.env.DATABASE_URL}`);
-	
+	async syncAllModels() {
 		try {
-			await sequelize.authenticate();
-			console.log('Database connection has been established successfully.');
-	
-			await sequelize.sync({ force: forceDrop });
-			console.log(`Synchronized ${models.length} models successfully.`);
-	
-			// Log the list of synchronized models
-			models.forEach((model) => {
-				console.log(`- ${model.name} synchronized`);
+			console.log('Starting database sync. Force drop:', true);
+
+			type ModelKey = Exclude<keyof DbType, 'sequelize' | 'Sequelize'>;
+			type ModelValue = DbType[ModelKey];
+
+			const modelEntries = Object.entries(db).filter(
+				(entry): entry is [ModelKey, ModelValue] => {
+					const [key, value] = entry;
+					return (
+						key !== 'sequelize' &&
+						key !== 'Sequelize' &&
+						typeof value === 'function' &&
+						value.prototype instanceof Model
+					);
+				},
+			);
+
+			const modelNames = modelEntries.map(([name]) => name);
+			console.log('Models to synchronize:', modelNames);
+
+			await db.sequelize.sync({ force: true });
+
+			console.log('Synchronized models:');
+			modelNames.forEach((modelName) => {
+				console.log(`- ${modelName} synchronized`);
 			});
-	
-			// Query the database to check if the tables exist
-			const tables = await sequelize.getQueryInterface().showAllTables();
-			console.log('Existing tables:', tables);
+
+			const results = await db.sequelize.query<{ table_name: string }>(
+				"SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE';",
+				{
+					type: QueryTypes.SELECT,
+					raw: true,
+				},
+			);
+
+			console.log(
+				'Tables in database after sync:',
+				results.map((r: { table_name: string }) => r.table_name),
+			);
 		} catch (error) {
 			console.error('Error synchronizing models:', error);
-			throw error;
 		}
 	}
 

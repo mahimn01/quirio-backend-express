@@ -73,6 +73,17 @@ jobs:
         echo "ENCRYPTION_SECRET=***REMOVED***" >> $GITHUB_ENV
         echo "REFRESH_TOKEN_SECRET=***REMOVED***" >> $GITHUB_ENV
         echo "FORCE_DB_SYNC=true" >> $GITHUB_ENV
+    
+    - name: Print Environment Variables
+      run: |
+        echo "NODE_ENV: $NODE_ENV"
+        echo "DB_USERNAME: $DB_USERNAME"
+        echo "DB_PASSWORD: $DB_PASSWORD"
+        echo "DB_NAME: $DB_NAME"
+        echo "DB_HOST: $DB_HOST"
+        echo "DB_PORT: $DB_PORT"
+        echo "FORCE_DB_SYNC: $FORCE_DB_SYNC"
+    
 
     - name: Print Environment Variables
       run: |

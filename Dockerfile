@@ -1,19 +1,27 @@
-FROM node:20.16.0-slim
+# FROM node:22
 
-# Create a new user named "nodeuser"
-RUN useradd --user-group --create-home --system --skel /dev/null --shell /bin/false nodeuser
+# WORKDIR /app
 
-# Switch to the new user
-USER nodeuser
+# COPY package*.json ./
+# RUN npm install
 
-ENV NODE_ENV production
-WORKDIR /home/nodeuser/app
-COPY package.json ./
-COPY tsconfig.json ./
-COPY swagger.json ./
-COPY .env ./
-COPY src/ ./src
-RUN npm install --ignore-scripts
-RUN npm run build
-EXPOSE 8080 
-CMD npm start
+# COPY . .
+
+# COPY wait-for-it.sh /wait-for-it.sh
+# RUN chmod +x /wait-for-it.sh
+
+# CMD ["/wait-for-it.sh", "postgres:5432", "--", "npm", "run", "test"]
+
+FROM node:22
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm install
+
+COPY . .
+# ENV NODE_OPTIONS="--max-old-space-size=4096 --trace-warnings"
+# ENV DEBUG="*"
+# ENV LOG_LEVEL="debug"
+
+CMD ["npm", "run", "test"]

@@ -15,7 +15,8 @@
     "precommit": "npm run lint-fix && npm run format",
     "prepush": "npm run lint ",
     "test": "jest --coverage --runInBand --detectOpenHandles --forceExit --no-watchman",
-    "test:watch": "jest --watch"
+    "test:watch": "jest --watch",
+    "test:docker": "docker compose up --build"
   },
   "author": "Santosh Shinde",
   "license": "Apache-2.0",
