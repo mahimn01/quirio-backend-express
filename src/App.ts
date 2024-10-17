@@ -18,6 +18,7 @@ import apiLimiter from './middleware/rateLimiter';
 import db, { DbType } from './models';
 import { Model } from 'sequelize-typescript';
 import { QueryTypes } from 'sequelize';
+import environment from './config/environment';
 
 export default class App {
 	public express!: express.Application;
@@ -56,50 +57,61 @@ export default class App {
 		await this.syncAllModels();
 	}
 	async syncAllModels() {
-		try {
-			console.log('Starting database sync. Force drop:', true);
+        try {
+            const isProduction = environment.NODE_ENV === 'production';
+            const shouldResetDB = environment.FORCE_DB_SYNC === 'true' && !isProduction;
 
-			type ModelKey = Exclude<keyof DbType, 'sequelize' | 'Sequelize'>;
-			type ModelValue = DbType[ModelKey];
+            console.log(`Starting database sync. Reset mode: ${shouldResetDB}`);
 
-			const modelEntries = Object.entries(db).filter(
-				(entry): entry is [ModelKey, ModelValue] => {
-					const [key, value] = entry;
-					return (
-						key !== 'sequelize' &&
-						key !== 'Sequelize' &&
-						typeof value === 'function' &&
-						value.prototype instanceof Model
-					);
-				},
-			);
+            type ModelKey = Exclude<keyof DbType, 'sequelize' | 'Sequelize'>;
+            type ModelValue = DbType[ModelKey];
 
-			const modelNames = modelEntries.map(([name]) => name);
-			console.log('Models to synchronize:', modelNames);
+            const modelEntries = Object.entries(db).filter(
+                (entry): entry is [ModelKey, ModelValue] => {
+                    const [key, value] = entry;
+                    return (
+                        key !== 'sequelize' &&
+                        key !== 'Sequelize' &&
+                        typeof value === 'function' &&
+                        value.prototype instanceof Model
+                    );
+                }
+            );
 
-			await db.sequelize.sync({ force: true });
+            const modelNames = modelEntries.map(([name]) => name);
+            console.log('Models to synchronize:', modelNames);
 
-			console.log('Synchronized models:');
-			modelNames.forEach((modelName) => {
-				console.log(`- ${modelName} synchronized`);
-			});
+            if (shouldResetDB) {
+                // Only use force: true when explicitly resetting the database
+                await db.sequelize.sync({ force: true });
+                console.log('Database reset and synchronized.');
+            } else {
+                // For normal operation, use alter: true to safely apply changes
+                await db.sequelize.sync({ alter: true });
+                console.log('Database synchronized with alter mode.');
+            }
 
-			const results = await db.sequelize.query<{ table_name: string }>(
-				"SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE';",
-				{
-					type: QueryTypes.SELECT,
-					raw: true,
-				},
-			);
+            console.log('Synchronized models:');
+            modelNames.forEach((modelName) => {
+                console.log(`- ${modelName} synchronized`);
+            });
 
-			console.log(
-				'Tables in database after sync:',
-				results.map((r: { table_name: string }) => r.table_name),
-			);
-		} catch (error) {
-			console.error('Error synchronizing models:', error);
-		}
-	}
+            const results = await db.sequelize.query<{ table_name: string }>(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE';",
+                {
+                    type: QueryTypes.SELECT,
+                    raw: true,
+                }
+            );
+
+            console.log(
+                'Tables in database after sync:',
+                results.map((r: { table_name: string }) => r.table_name)
+            );
+        } catch (error) {
+            console.error('Error synchronizing models:', error);
+        }
+    }
 
 	/**
 	 * here register your all routes
