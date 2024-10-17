@@ -181,22 +181,26 @@ export default function registerRoutes(): Router {
 		homeRouter.use(auth);
 		homeRouter.post(
 			'/',
+			auth,
 			validate(homeValidators.createHomeSchema),
 			homeController.createHome,
 		);
 		homeRouter.put(
 			'/:homeId',
+			auth,
 			validate(homeValidators.updateHomeSchema),
 			homeController.updateHome,
 		);
-		homeRouter.delete('/:homeId', homeController.deleteHome);
-		homeRouter.post('/:homeId/images', homeController.uploadHomeImages);
+		homeRouter.delete('/:homeId', auth, homeController.deleteHome);
+		homeRouter.post('/:homeId/images', auth, homeController.uploadHomeImages);
 		homeRouter.get(
 			'/:homeId/market-analysis',
+			auth,
 			homeController.getHomeMarketAnalysis,
 		);
 		homeRouter.get(
 			'/search/:clientId',
+			auth,
 			homeController.searchHomesForClient,
 		);
 		router.use('/v1/homes', homeRouter);

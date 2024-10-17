@@ -4,9 +4,6 @@ import Settings from '../../../src/models/settings.model';
 import User from '../../../src/models/user.model';
 import { sequelize } from '../../../src/config/database';
 import { Application } from 'express';
-// import jwt from 'jsonwebtoken';
-// import { v4 as uuidv4 } from 'uuid';
-// import environment from '../../../src/config/environment';
 import logger from '../../../src/lib/logger';
 
 jest.setTimeout(30000); // Increase timeout to 30 seconds
@@ -19,64 +16,70 @@ describe('Settings Controller End-to-End Tests', () => {
 	beforeAll(async () => {
 		try {
 			app = await initApp();
-            await sequelize.sync({ force: true });
+			await sequelize.sync({ force: true });
 		} catch (error) {
-			console.error('Error in test setup:', error);
+			logger.error('Error in test setup:', error);
 			throw error;
 		}
 	});
 
 	afterAll(async () => {
-		console.log('Starting afterAll cleanup...');
+		logger.info('Starting afterAll cleanup…');
 		try {
-			console.log('Waiting for pending operations...');
 			await new Promise((resolve) => setTimeout(resolve, 500));
-
-			console.log('Closing database connection...');
 			await sequelize.close();
-
-			console.log('Closing Express server...');
 			await new Promise<void>((resolve, reject) => {
 				app.listen().close((err) => {
 					if (err) {
-						console.error('Error closing server:', err);
+						logger.error('Error closing server:', err);
 						reject(err);
 					} else {
-						console.log('Server closed successfully');
+						logger.info('Server closed successfully');
 						resolve();
 					}
 				});
 			});
-
-			console.log('Cleanup completed successfully');
+			logger.info('Cleanup completed successfully');
 		} catch (error) {
-			console.error('Error in afterAll:', error);
+			logger.error('Error in afterAll:', error);
 			throw error;
 		}
 	});
 
 	beforeEach(async () => {
 		try {
-			// Create a user
+			await Settings.destroy({
+				where: {},
+				truncate: true,
+				cascade: true,
+			});
+			await User.destroy({ where: {}, truncate: true, cascade: true });
+
 			const newUser = {
-				fullName: 'Test User',
-				email: 'testuser@example.com',
+				fullName: 'John Doe',
+				email: 'john@example.com',
 				password: 'password123',
 				phoneNumber: '1234567890',
 			};
 
-			const registerResponse = await request(app)
-				.post('/v1/users/register')
-				.send(newUser)
-				.expect(201);
+			await request(app).post('/v1/users/register').send(newUser);
 
-			userId = registerResponse.body.user.id;
-			authToken = registerResponse.body.token;
+			const initiateLoginResponse = await request(app)
+				.post('/v1/users/initiate-login')
+				.send({ email: 'john@example.com' })
+				.expect(200);
 
-			console.log('User created:', userId);
-			console.log('Auth token:', authToken);
+			userId = initiateLoginResponse.body.userId;
 
-			// Create settings for the user
+			const loginResponse = await request(app)
+				.post('/v1/users/password-login')
+				.send({ userId, password: 'password123' });
+
+			authToken = loginResponse.body.token;
+
+			logger.info('User created:', userId);
+			logger.info('Auth token:', authToken);
+
 			const defaultSettings = {
 				userId,
 				appearanceSettings: { theme: 'light' },
@@ -109,27 +112,10 @@ describe('Settings Controller End-to-End Tests', () => {
 			const settingsResponse = await request(app)
 				.post('/v1/settings')
 				.set('Authorization', `Bearer ${authToken}`)
-				.send(defaultSettings)
-				.expect(201);
-
-			console.log('Settings created:', settingsResponse.body);
+				.send(defaultSettings);
+			logger.info('Settings created:', settingsResponse.body);
 		} catch (error) {
-			console.error('Error in beforeEach:', error);
-			throw error;
-		}
-	});
-
-	afterEach(async () => {
-		try {
-			await Settings.destroy({
-				where: {},
-				truncate: true,
-				cascade: true,
-			});
-			await User.destroy({ where: {}, truncate: true, cascade: true });
-			console.log('Database cleaned up after test');
-		} catch (error) {
-			console.error('Error in AfterEach:', error);
+			logger.error('Error in beforeEach:', error);
 			throw error;
 		}
 	});
@@ -138,12 +124,9 @@ describe('Settings Controller End-to-End Tests', () => {
 		it('should retrieve settings successfully', async () => {
 			const response = await request(app)
 				.get('/v1/settings')
-				.set('Authorization', `Bearer ${authToken}`)
-				.expect(200);
+				.set('Authorization', `Bearer ${authToken}`);
 
-			logger.info('Response status:', response.status);
-			logger.info('Response body:', response.body);
-
+			expect(response.status).toBe(200);
 			expect(response.body).toHaveProperty('userId', userId);
 			expect(response.body).toHaveProperty('appearanceSettings');
 			expect(response.body).toHaveProperty('notificationSettings');
@@ -152,20 +135,20 @@ describe('Settings Controller End-to-End Tests', () => {
 		});
 
 		it('should return 401 if unauthorized', async () => {
-			const response = await request(app).get('/v1/settings').expect(401);
+			const response = await request(app).get('/v1/settings');
 
+			expect(response.status).toBe(401);
 			expect(response.body).toHaveProperty('error', 'Unauthorized');
 		});
 
 		it('should return 404 if settings not found', async () => {
-			// Delete the settings created in beforeEach
 			await Settings.destroy({ where: { userId } });
 
 			const response = await request(app)
 				.get('/v1/settings')
-				.set('Authorization', `Bearer ${authToken}`)
-				.expect(404);
+				.set('Authorization', `Bearer ${authToken}`);
 
+			expect(response.status).toBe(404);
 			expect(response.body).toHaveProperty('error', 'Settings not found');
 		});
 	});
@@ -193,9 +176,9 @@ describe('Settings Controller End-to-End Tests', () => {
 			const response = await request(app)
 				.put('/v1/settings')
 				.set('Authorization', `Bearer ${authToken}`)
-				.send(updatedSettings)
-				.expect(200);
+				.send(updatedSettings);
 
+			expect(response.status).toBe(200);
 			expect(response.body).toHaveProperty(
 				'message',
 				'Settings updated successfully',
@@ -212,9 +195,9 @@ describe('Settings Controller End-to-End Tests', () => {
 		it('should return 401 if unauthorized', async () => {
 			const response = await request(app)
 				.put('/v1/settings')
-				.send({ appearanceSettings: { theme: 'dark' } })
-				.expect(401);
+				.send({ appearanceSettings: { theme: 'dark' } });
 
+			expect(response.status).toBe(401);
 			expect(response.body).toHaveProperty('error', 'Unauthorized');
 		});
 
@@ -226,9 +209,9 @@ describe('Settings Controller End-to-End Tests', () => {
 			const response = await request(app)
 				.put('/v1/settings')
 				.set('Authorization', `Bearer ${authToken}`)
-				.send(invalidSettings)
-				.expect(400);
+				.send(invalidSettings);
 
+			expect(response.status).toBe(400);
 			expect(response.body).toHaveProperty('error');
 			expect(response.body.error).toContain(
 				'must be one of [light, dark]',
@@ -236,22 +219,20 @@ describe('Settings Controller End-to-End Tests', () => {
 		});
 
 		it('should return 404 if settings not found', async () => {
-			// Delete the settings created in beforeEach
 			await Settings.destroy({ where: { userId } });
 
 			const response = await request(app)
 				.put('/v1/settings')
 				.set('Authorization', `Bearer ${authToken}`)
-				.send({ appearanceSettings: { theme: 'dark' } })
-				.expect(404);
+				.send({ appearanceSettings: { theme: 'dark' } });
 
+			expect(response.status).toBe(404);
 			expect(response.body).toHaveProperty('error', 'Settings not found');
 		});
 	});
 
 	describe('Create Settings', () => {
 		it('should create settings for a new user successfully', async () => {
-			// Delete the settings created in beforeEach
 			await Settings.destroy({ where: { userId } });
 
 			const newSettings = {
@@ -286,9 +267,9 @@ describe('Settings Controller End-to-End Tests', () => {
 			const response = await request(app)
 				.post('/v1/settings')
 				.set('Authorization', `Bearer ${authToken}`)
-				.send(newSettings)
-				.expect(201);
+				.send(newSettings);
 
+			expect(response.status).toBe(201);
 			expect(response.body).toHaveProperty('userId', userId);
 			expect(response.body).toHaveProperty(
 				'appearanceSettings.theme',
@@ -297,11 +278,9 @@ describe('Settings Controller End-to-End Tests', () => {
 		});
 
 		it('should return 401 if unauthorized', async () => {
-			const response = await request(app)
-				.post('/v1/settings')
-				.send({})
-				.expect(401);
+			const response = await request(app).post('/v1/settings').send({});
 
+			expect(response.status).toBe(401);
 			expect(response.body).toHaveProperty('error', 'Unauthorized');
 		});
 
@@ -314,19 +293,17 @@ describe('Settings Controller End-to-End Tests', () => {
 			const response = await request(app)
 				.post('/v1/settings')
 				.set('Authorization', `Bearer ${authToken}`)
-				.send(invalidSettings)
-				.expect(400);
+				.send(invalidSettings);
 
+			expect(response.status).toBe(400);
 			expect(response.body).toHaveProperty('error');
 		});
 
 		it('should return 409 if settings already exist', async () => {
-			// Ensure settings exist for the user
 			const existingSettings = await Settings.findOne({
 				where: { userId },
 			});
 			expect(existingSettings).not.toBeNull();
-			console.log('Existing settings:', existingSettings?.toJSON());
 
 			const newSettings = {
 				userId,
@@ -357,17 +334,12 @@ describe('Settings Controller End-to-End Tests', () => {
 				},
 			};
 
-			console.log('Sending request with settings:', newSettings);
-
 			const response = await request(app)
 				.post('/v1/settings')
 				.set('Authorization', `Bearer ${authToken}`)
-				.send(newSettings)
-				.expect(409);
+				.send(newSettings);
 
-			console.log('Response status:', response.status);
-			console.log('Response body:', response.body);
-
+			expect(response.status).toBe(409);
 			expect(response.body).toHaveProperty(
 				'error',
 				'Settings already exist for this user',
@@ -379,9 +351,9 @@ describe('Settings Controller End-to-End Tests', () => {
 		it('should delete settings successfully', async () => {
 			const response = await request(app)
 				.delete('/v1/settings')
-				.set('Authorization', `Bearer ${authToken}`)
-				.expect(200);
+				.set('Authorization', `Bearer ${authToken}`);
 
+			expect(response.status).toBe(200);
 			expect(response.body).toHaveProperty(
 				'message',
 				'Settings deleted successfully',
@@ -392,22 +364,20 @@ describe('Settings Controller End-to-End Tests', () => {
 		});
 
 		it('should return 401 if unauthorized', async () => {
-			const response = await request(app)
-				.delete('/v1/settings')
-				.expect(401);
+			const response = await request(app).delete('/v1/settings');
 
+			expect(response.status).toBe(401);
 			expect(response.body).toHaveProperty('error', 'Unauthorized');
 		});
 
 		it('should return 404 if settings not found', async () => {
-			// Delete the settings created in beforeEach
 			await Settings.destroy({ where: { userId } });
 
 			const response = await request(app)
 				.delete('/v1/settings')
-				.set('Authorization', `Bearer ${authToken}`)
-				.expect(404);
+				.set('Authorization', `Bearer ${authToken}`);
 
+			expect(response.status).toBe(404);
 			expect(response.body).toHaveProperty('error', 'Settings not found');
 		});
 	});

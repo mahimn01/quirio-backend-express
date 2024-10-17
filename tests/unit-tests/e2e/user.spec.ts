@@ -94,13 +94,14 @@ describe('User Controller End-to-End Tests', () => {
 		it('should register a new user successfully', async () => {
 			const newUser = {
 				fullName: 'John Doe',
-				email: 'john@example.com',
+				email: 'john1@example.com',
 				password: 'password123',
 				phoneNumber: '1234567890',
 				licenseNumber: 'LIC123456',
 				agencyAffiliation: 'Real Estate Co.',
 			};
 
+			console.log('Sending request to register user: BEFORE ERROR: ', newUser);
 			const response = await request(app)
 				.post('/v1/users/register')
 				.send(newUser)
