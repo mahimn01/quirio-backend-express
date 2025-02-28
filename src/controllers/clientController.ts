@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import db from '../models';
 import rivuletAI from '../lib/rivuletAI';
+import clientValidators from '../validators/clientValidators';
 
 interface AuthenticatedRequest extends Request {
 	user?: {
@@ -10,32 +11,63 @@ interface AuthenticatedRequest extends Request {
 
 const clientController = {
 	// Create a new client
-	async createClient(
-		req: AuthenticatedRequest,
-		res: Response,
-	): Promise<void> {
-		try {
-			if (!req.user) {
-				res.status(401).json({ error: 'Unauthorized' });
-				return;
-			}
+	async createClient(req: AuthenticatedRequest, res: Response): Promise<void> {
+        try {
+            if (!req.user || !req.user.userId) {
+                res.status(401).json({ error: 'Unauthorized' });
+                return;
+            }
 
-			const newClient = await db.Client.create({
-				...req.body,
-				realtorId: req.user.userId,
-			});
+            const { error: validationError } = clientValidators.createClientSchema.validate(req.body, { abortEarly: false });
+            if (validationError) {
+                res.status(400).json({
+                    error: 'Validation failed',
+                    details: validationError.details.map((detail) => detail.message),
+                });
+                return;
+            }
 
-			res.status(201).json({
-				message: 'Client created successfully',
-				client: newClient,
-			});
-		} catch (error) {
+            const existingClient = await db.Client.findOne({ where: { email: req.body.email } });
+            if (existingClient) {
+                res.status(409).json({
+                    error: 'A client with this email already exists',
+                    field: 'email',
+                });
+                return;
+            }
+
+            const newClient = await db.Client.create({
+                ...req.body,
+                realtorId: req.user.userId,
+            });
+
+            // Return the client object directly
+            res.status(201).json(newClient);
+		} catch (error: unknown) {
 			console.error('Error creating client:', error);
-			res.status(500).json({
-				error: 'An error occurred while creating the client',
-			});
+			const err = error as { name?: string; errors?: { path: string; value: unknown }[] };
+			if (err.name === 'SequelizeUniqueConstraintError' && err.errors) {
+				res.status(409).json({
+					error: 'Unique constraint violation',
+					details: err.errors.map((e: { path: string; value: unknown }) => `${e.path}: ${String(e.value)} is already taken`),
+				});
+			} else if (err.name === 'SequelizeValidationError' && err.errors) {
+				res.status(400).json({
+					error: 'Database validation error',
+					details: err.errors.map((e: { path: string; value: unknown }) => `${e.path}: ${String(e.value)} is already taken`),
+				});
+			} else if (err.name === 'SequelizeForeignKeyConstraintError') {
+				res.status(400).json({
+					error: 'Invalid realtor ID',
+					details: 'The specified realtor does not exist',
+				});
+			} else {
+				res.status(500).json({
+					error: 'An unexpected error occurred while creating the client',
+				});
+			}
 		}
-	},
+    },
 
 	// Get all clients for a realtor
 	async getClientsForRealtor(
@@ -112,6 +144,17 @@ const clientController = {
 
 			const client = await db.Client.findOne({
 				where: { id: req.params.clientId, realtorId: req.user.userId },
+				include: [
+					{
+						model: db.Home,
+						as: 'suggestedHomes',
+						through: { attributes: [] },
+					},
+					{
+						model: db.Home,
+						as: 'finalPickedHome',
+					},
+				],
 			});
 
 			if (!client) {
@@ -119,12 +162,42 @@ const clientController = {
 				return;
 			}
 
+			// Validate notes structure if it's being updated
+			if (req.body.notes) {
+				if (!Array.isArray(req.body.notes)) {
+					res.status(400).json({ error: 'Notes must be an array' });
+					return;
+				}
+
+				for (const note of req.body.notes) {
+					if (!note.date || !note.content || !note.author) {
+						res.status(400).json({
+							error: 'Each note must have date, content, and author fields',
+						});
+						return;
+					}
+				}
+			}
+
 			await client.update(req.body);
 
-			res.json({
-				message: 'Client updated successfully',
-				client,
+			// Fetch the updated client with all associations
+			const updatedClient = await db.Client.findOne({
+				where: { id: req.params.clientId },
+				include: [
+					{
+						model: db.Home,
+						as: 'suggestedHomes',
+						through: { attributes: [] },
+					},
+					{
+						model: db.Home,
+						as: 'finalPickedHome',
+					},
+				],
 			});
+
+			res.json(updatedClient);
 		} catch (error) {
 			console.error('Error updating client:', error);
 			res.status(500).json({
@@ -236,6 +309,44 @@ const clientController = {
 			console.error('Error setting final picked home:', error);
 			res.status(500).json({
 				error: 'An error occurred while setting the final picked home',
+			});
+		}
+	},
+
+	async removeSuggestedHome(
+		req: AuthenticatedRequest,
+		res: Response,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			const { clientId, homeId } = req.params;
+
+			const client = await db.Client.findOne({
+				where: { id: clientId, realtorId: req.user.userId },
+			});
+
+			if (!client) {
+				res.status(404).json({ error: 'Client not found' });
+				return;
+			}
+
+			const home = await db.Home.findByPk(homeId);
+			if (!home) {
+				res.status(404).json({ error: 'Home not found' });
+				return;
+			}
+
+			await client.$remove('suggestedHomes', home);
+
+			res.json({ message: 'Suggested home removed successfully' });
+		} catch (error) {
+			console.error('Error removing suggested home:', error);
+			res.status(500).json({
+				error: 'An error occurred while removing the suggested home',
 			});
 		}
 	},

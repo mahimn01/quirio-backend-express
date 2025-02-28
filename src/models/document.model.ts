@@ -17,11 +17,15 @@ export interface AccessPermissions {
 	delete: string[];
 }
 
+// Update to document.model.ts - Add size and mimetype fields
+
 export interface DocumentAttributes {
 	id: string;
 	name: string;
 	documentType: string;
 	fileReference: string;
+	size: number; // Add file size
+	mimetype?: string; // Add mimetype
 	uploadDate: Date;
 	lastModifiedDate: Date;
 	clientId?: string;
@@ -63,6 +67,19 @@ export class Document extends Model<
 		allowNull: false,
 	})
 	fileReference!: string;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: false,
+		defaultValue: 0,
+	})
+	size!: number;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+	})
+	mimetype?: string;
 
 	@Column({
 		type: DataType.DATE,

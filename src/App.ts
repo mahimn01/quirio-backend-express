@@ -19,10 +19,12 @@ import db, { DbType } from './models';
 import { Model } from 'sequelize-typescript';
 import { QueryTypes } from 'sequelize';
 import environment from './config/environment';
+import { Server as SocketIOServer, Socket } from 'socket.io';
 
 export default class App {
 	public express!: express.Application;
 	public httpServer!: http.Server;
+	private io?: SocketIOServer;
 
 	constructor() {
 		this.express = express();
@@ -41,6 +43,8 @@ export default class App {
 		// add all global middleware like cors
 		this.middleware();
 
+		this.setupWebSocket(); // Add WebSocket setup
+
 		// register the all routes
 		this.routes();
 
@@ -56,6 +60,38 @@ export default class App {
 		// Sync the models with the database
 		await this.syncAllModels();
 	}
+
+	private setupWebSocket(): void {
+		this.io = new SocketIOServer(this.httpServer, {
+			cors: {
+				origin: ['http://localhost:3000'],
+				methods: ['GET', 'POST'],
+				credentials: true
+			},
+			path: '/socket.io'
+		});
+	
+		// Basic connection handling
+		this.io.on('connection', (socket: Socket) => {
+			console.log('Client connected:', socket.id);
+	
+			socket.on('joinChat', (chatId: string) => {
+				socket.join(chatId);
+				console.log(`Socket ${socket.id} joined chat ${chatId}`);
+			});
+	
+			socket.on('disconnect', () => {
+				console.log('Client disconnected:', socket.id);
+			});
+		});
+	
+		// Add to express middleware
+		this.express.use((req: express.Request, res: express.Response, next: express.NextFunction) => {
+			req.io = this.io;
+			next();
+		});
+	}
+
 	async syncAllModels() {
         try {
             const isProduction = environment.NODE_ENV === 'production';

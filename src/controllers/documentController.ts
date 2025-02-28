@@ -1,11 +1,20 @@
 import { Request, Response } from 'express';
 import db from '../models';
 import fileStorage from '../lib/fileStorage';
+import fs from 'fs';
+import path from 'path';
 import {
 	Document,
 	DocumentAttributes,
 	AccessPermissions,
 } from '../models/document.model';
+import { Op, QueryTypes } from 'sequelize';
+
+// Extended document interface for processed results
+interface ProcessedDocument extends DocumentAttributes {
+	fileUrl?: string;
+	fileExists?: boolean;
+}
 
 interface AuthenticatedRequest extends Request {
 	user?: {
@@ -13,8 +22,6 @@ interface AuthenticatedRequest extends Request {
 	};
 	file?: Express.Multer.File;
 }
-
-// interface DocumentCreationAttributes extends Omit<DocumentAttributes, 'id'> {}
 
 const documentController = {
 	// Upload a new document
@@ -59,6 +66,7 @@ const documentController = {
 			}
 
 			const fileInfo = await fileStorage.saveFile(req.file);
+			console.log('Saved file info:', fileInfo); // Debug file info
 
 			console.log('Creating document with:', {
 				name,
@@ -66,11 +74,15 @@ const documentController = {
 				clientId,
 				homeId,
 				realtorId: req.user.userId,
+				size: fileInfo.size, // Include size from fileInfo
 			});
+
 			const documentData: Omit<DocumentAttributes, 'id'> = {
 				name,
 				documentType,
 				fileReference: fileInfo.filename,
+				size: fileInfo.size, // Store the file size
+				mimetype: fileInfo.mimetype, // Store the mimetype
 				clientId: clientId || undefined,
 				homeId: homeId || undefined,
 				realtorId: req.user.userId,
@@ -118,6 +130,10 @@ const documentController = {
 				return;
 			}
 
+			console.log(
+				`Fetching documents for realtor ID: ${req.user.userId}`,
+			);
+
 			const documents = await Document.findAll({
 				where: { realtorId: req.user.userId },
 				include: [
@@ -134,7 +150,42 @@ const documentController = {
 				],
 			});
 
-			res.json(documents);
+			console.log(`Found ${documents.length} documents for realtor`);
+
+			// Process documents to add URLs and verify files exist
+			const processedDocuments: ProcessedDocument[] = await Promise.all(
+				documents.map(async (document) => {
+					const docJson = document.toJSON() as ProcessedDocument;
+
+					// Add file URL
+					docJson.fileUrl = await fileStorage.getFileUrl(
+						document.fileReference,
+					);
+
+					// Verify file exists
+					try {
+						// Get upload directory from fileStorage safely
+						const uploadDir =
+							await fileStorage.getUploadDirectory();
+						const filePath = path.join(
+							uploadDir,
+							document.fileReference,
+						);
+
+						await fs.promises.access(filePath, fs.constants.F_OK);
+						docJson.fileExists = true;
+					} catch (error) {
+						console.warn(
+							`File not found for document ${document.id}: ${document.fileReference}`,
+						);
+						docJson.fileExists = false;
+					}
+
+					return docJson;
+				}),
+			);
+
+			res.json(processedDocuments);
 		} catch (error) {
 			console.error('Error fetching documents:', error);
 			res.status(500).json({
@@ -185,14 +236,33 @@ const documentController = {
 				return;
 			}
 
+			// Verify the file actually exists
+			let fileExists = true;
+			try {
+				// Get upload directory from fileStorage safely
+				const uploadDir = await fileStorage.getUploadDirectory();
+				const filePath = path.join(uploadDir, document.fileReference);
+				await fs.promises.access(filePath, fs.constants.F_OK);
+			} catch (fileError) {
+				console.warn(
+					`File not found for document ${document.id}: ${document.fileReference}`,
+				);
+				fileExists = false;
+				// File doesn't exist - you could handle this by deleting the document record
+				// For now, we'll just return the document metadata with a warning
+			}
+
 			const fileUrl = await fileStorage.getFileUrl(
 				document.fileReference,
 			);
 
-			res.json({
+			const responseData: ProcessedDocument = {
 				...document.toJSON(),
 				fileUrl,
-			});
+				fileExists,
+			};
+
+			res.json(responseData);
 		} catch (error) {
 			console.error('Error fetching document:', error);
 			res.status(500).json({
@@ -287,14 +357,125 @@ const documentController = {
 				return;
 			}
 
-			await fileStorage.deleteFile(document.fileReference);
+			// Try to delete the file but don't fail if file is missing
+			try {
+				await fileStorage.deleteFile(document.fileReference);
+				console.log(
+					`File ${document.fileReference} deleted successfully`,
+				);
+			} catch (fileError) {
+				// If file doesn't exist, just log and continue
+				console.warn(
+					`Could not delete file ${document.fileReference}:`,
+					fileError instanceof Error ? fileError.message : fileError,
+				);
+			}
+
+			// Delete the document record
 			await document.destroy();
+			console.log(`Document record ${document.id} deleted successfully`);
 
 			res.json({ message: 'Document deleted successfully' });
 		} catch (error) {
 			console.error('Error deleting document:', error);
 			res.status(500).json({
 				error: 'An error occurred while deleting the document',
+			});
+		}
+	},
+
+	// Direct file download
+	async downloadDocumentFile(
+		req: AuthenticatedRequest,
+		res: Response,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			console.log(
+				`Processing download request for document: ${req.params.documentId}`,
+			);
+
+			// Find the document
+			const document = await Document.findOne({
+				where: { id: req.params.documentId },
+			});
+
+			if (!document) {
+				console.error(`Document not found: ${req.params.documentId}`);
+				res.status(404).json({ error: 'Document not found' });
+				return;
+			}
+
+			// Check if the user has read permission
+			if (!document.accessPermissions.read.includes(req.user.userId)) {
+				console.error(
+					`User ${req.user.userId} does not have permission to access document ${document.id}`,
+				);
+				res.status(403).json({
+					error: 'You do not have permission to access this file',
+				});
+				return;
+			}
+
+			// Get the file path
+			const uploadDir = await fileStorage.getUploadDirectory();
+			const filePath = path.join(uploadDir, document.fileReference);
+			console.log(`Attempting to serve file: ${filePath}`);
+
+			// Check if file exists on disk
+			try {
+				await fs.promises.access(filePath, fs.constants.F_OK);
+			} catch (error) {
+				console.error(`File not found on disk: ${filePath}`);
+				res.status(404).json({ error: 'File not found on server' });
+				return;
+			}
+
+			// Set content type
+			const contentType = document.mimetype || 'application/octet-stream';
+			res.setHeader('Content-Type', contentType);
+
+			// Set filename for download
+			res.setHeader(
+				'Content-Disposition',
+				`attachment; filename="${encodeURIComponent(document.name)}"`,
+			);
+
+			// Set Cache-Control to prevent caching issues
+			res.setHeader(
+				'Cache-Control',
+				'no-cache, no-store, must-revalidate',
+			);
+			res.setHeader('Pragma', 'no-cache');
+			res.setHeader('Expires', '0');
+
+			// Stream the file directly
+			const fileStream = fs.createReadStream(filePath);
+
+			// Handle errors during streaming
+			fileStream.on('error', (err) => {
+				console.error(
+					`Error streaming file ${document.fileReference}:`,
+					err,
+				);
+				// Only send error if headers haven't been sent yet
+				if (!res.headersSent) {
+					res.status(500).json({
+						error: 'Error reading file from storage',
+					});
+				}
+			});
+
+			// Pipe the file directly to the response
+			fileStream.pipe(res);
+		} catch (error) {
+			console.error('Error processing file download:', error);
+			res.status(500).json({
+				error: 'An error occurred while processing download request',
 			});
 		}
 	},
@@ -373,17 +554,19 @@ const documentController = {
 				includeModels: ['Client', 'Home'],
 			});
 			console.log('Documents found:', documents.length);
-			console.log('Documents:', JSON.stringify(documents, null, 2));
 
-			// Log all documents in the database
-			const allDocuments = await Document.findAll();
-			console.log('Total documents in database:', allDocuments.length);
-			console.log(
-				'All documents:',
-				JSON.stringify(allDocuments, null, 2),
+			// Process documents to add URLs
+			const processedDocuments: ProcessedDocument[] = await Promise.all(
+				documents.map(async (doc) => {
+					const processedDoc = doc.toJSON() as ProcessedDocument;
+					processedDoc.fileUrl = await fileStorage.getFileUrl(
+						doc.fileReference,
+					);
+					return processedDoc;
+				}),
 			);
 
-			res.json(documents);
+			res.json(processedDocuments);
 		} catch (error) {
 			console.error('Error fetching documents for client:', error);
 			res.status(500).json({
@@ -417,7 +600,19 @@ const documentController = {
 			});
 
 			console.log('Documents found:', documents.length);
-			res.json(documents);
+
+			// Process documents to add URLs
+			const processedDocuments: ProcessedDocument[] = await Promise.all(
+				documents.map(async (doc) => {
+					const processedDoc = doc.toJSON() as ProcessedDocument;
+					processedDoc.fileUrl = await fileStorage.getFileUrl(
+						doc.fileReference,
+					);
+					return processedDoc;
+				}),
+			);
+
+			res.json(processedDocuments);
 		} catch (error) {
 			console.error('Error fetching documents for home:', error);
 			res.status(500).json({
@@ -450,7 +645,19 @@ const documentController = {
 			});
 
 			console.log('Documents found:', documents.length);
-			res.json(documents);
+
+			// Process documents to add URLs
+			const processedDocuments: ProcessedDocument[] = await Promise.all(
+				documents.map(async (doc) => {
+					const processedDoc = doc.toJSON() as ProcessedDocument;
+					processedDoc.fileUrl = await fileStorage.getFileUrl(
+						doc.fileReference,
+					);
+					return processedDoc;
+				}),
+			);
+
+			res.json(processedDocuments);
 		} catch (error) {
 			console.error('Error fetching documents for user:', error);
 			res.status(500).json({
@@ -458,6 +665,102 @@ const documentController = {
 			});
 		}
 	},
+
+	// In your documentController.ts
+
+async viewDocumentFile(
+  req: AuthenticatedRequest,
+  res: Response,
+): Promise<void> {
+  try {
+    if (!req.user) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    console.log(`Processing view request for document: ${req.params.documentId}`);
+    
+    // Use raw query to bypass UUID validation
+    const document = await Document.findOne({
+      where: {
+        id: {
+          [Op.eq]: req.params.documentId.toString()
+        }
+      },
+      // Use literal to cast the comparison
+      type: QueryTypes.SELECT
+    });
+    
+    if (!document) {
+      console.error(`Document not found: ${req.params.documentId}`);
+      res.status(404).json({ error: 'Document not found' });
+      return;
+    }
+    
+    // Check if the user has read permission
+    if (!document.accessPermissions.read.includes(req.user.userId)) {
+      console.error(`User ${req.user.userId} does not have permission to access document ${document.id}`);
+      res.status(403).json({
+        error: 'You do not have permission to access this file',
+      });
+      return;
+    }
+
+    // Get the file path
+    const uploadDir = await fileStorage.getUploadDirectory();
+    const filePath = path.join(uploadDir, document.fileReference);
+    console.log(`Attempting to serve file: ${filePath}`);
+    
+    // Check if file exists on disk
+    try {
+      await fs.promises.access(filePath, fs.constants.F_OK);
+    } catch (error) {
+      console.error(`File not found on disk: ${filePath}`);
+      res.status(404).json({ error: 'File not found on server' });
+      return;
+    }
+    
+    // Set content type
+    const contentType = document.mimetype || 'application/octet-stream';
+    res.setHeader('Content-Type', contentType);
+    
+    // Set content disposition based on file type
+    if (contentType === 'application/pdf' || contentType.startsWith('image/')) {
+      res.setHeader('Content-Disposition', 'inline');
+    } else {
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${encodeURIComponent(document.name)}"`
+      );
+    }
+    
+    // Set caching headers
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    
+    // Get file stats for content length
+    const stats = await fs.promises.stat(filePath);
+    res.setHeader('Content-Length', stats.size);
+    
+    // Stream the file
+    const fileStream = fs.createReadStream(filePath);
+    
+    fileStream.on('error', (err) => {
+      console.error(`Error streaming file ${document.fileReference}:`, err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Error reading file from storage' });
+      }
+    });
+    
+    fileStream.pipe(res);
+    
+  } catch (error) {
+    console.error('Error processing file view:', error);
+    res.status(500).json({
+      error: 'An error occurred while processing view request',
+    });
+  }
+}
 };
 
 export default documentController;

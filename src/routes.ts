@@ -13,7 +13,7 @@ import settingsController from './controllers/settingsController';
 // Import middleware
 import auth from './middleware/auth';
 import validate from './middleware/validator';
-import rateLimit from './middleware/rateLimiter';
+// import rateLimit from './middleware/rateLimiter';
 import upload from './middleware/uploadMiddleware';
 
 // Import validators
@@ -21,6 +21,7 @@ import clientValidators from './validators/clientValidators';
 import documentValidators from './validators/documentValidators';
 import homeValidators from './validators/homeValidators';
 import userValidators from './validators/userValidators';
+import chatController from './controllers/chatController'; // Add this import
 
 function registerControllerRoutes(routes: RouteDefinition[]): Router {
 	const controllerRouter = Router();
@@ -89,8 +90,8 @@ export default function registerRoutes(): Router {
 	try {
 		const router = Router();
 
-		// Apply rate limiting to all routes
-		router.use(rateLimit);
+		// Apply rate limiting to all routes, Not adding in Testing, may be added in future
+		// router.use(rateLimit); 
 
 		// Register SystemStatusController routes
 		const systemStatusController = new SystemStatusController();
@@ -156,6 +157,12 @@ export default function registerRoutes(): Router {
 			validate(documentValidators.updatePermissionsSchema),
 			documentController.updateDocumentPermissions,
 		);
+		documentRouter.get(
+			'/:documentId/download',
+			documentController.downloadDocumentFile
+		);
+		documentRouter.get('/:documentId/view',
+			documentController.viewDocumentFile);
 		documentRouter.get(
 			'/client/:clientId',
 			documentController.getDocumentsForClient,
@@ -277,6 +284,24 @@ export default function registerRoutes(): Router {
 		);
 		router.use('/v1/users', userRouter);
 
+
+		// Register chat routes
+        const chatRouter = Router();
+        chatRouter.use(auth);
+        chatRouter.post('/', chatController.createChat);
+        chatRouter.get('/', chatController.getChats);
+        chatRouter.get('/search', chatController.searchChats);
+        chatRouter.get('/:chatId', chatController.getChat);
+        chatRouter.put('/:chatId', chatController.updateChat);
+        chatRouter.put('/:chatId/settings', chatController.updateChatSettings);
+        chatRouter.put('/:chatId/tools', chatController.updateChatTools);
+        chatRouter.delete('/:chatId', chatController.deleteChat);
+        chatRouter.post('/:chatId/messages', chatController.addMessage);
+        chatRouter.get('/:chatId/messages', chatController.getMessages);
+		chatRouter.put('/:chatId/client', chatController.updateChatClient);
+		router.post('/:chatId/sync-thread', chatController.syncChatThread);
+		router.post('/:chatId/refresh-client-context', chatController.refreshClientContext);
+		router.use('/v1/chats', chatRouter);
 
 		// Register Routes for Settings
 		// Register settings routes

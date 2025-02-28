@@ -13,10 +13,10 @@
     "strict": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
-
   },
   "include": [
     "src/**/*.ts",
+    "src/types/**/*.d.ts",
     "index.js",
   ],
   "exclude": [

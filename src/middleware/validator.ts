@@ -6,9 +6,12 @@ type ValidationType = 'body' | 'query';
 const validate = (schema: Joi.ObjectSchema, type: ValidationType = 'body') => {
 	return (req: Request, res: Response, next: NextFunction): void => {
 		const toValidate = type === 'body' ? req.body : req.query;
-		const { error } = schema.validate(toValidate);
+		const { error } = schema.validate(toValidate, { abortEarly: false });
 		if (error) {
-			res.status(400).json({ error: error.details[0].message });
+			const errorMessages = error.details
+				.map((detail) => detail.message)
+				.join(', ');
+			res.status(400).json({ error: errorMessages });
 			return;
 		}
 		next();

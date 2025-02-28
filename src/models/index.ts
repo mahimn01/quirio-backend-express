@@ -6,6 +6,8 @@ import { Client } from './client.model';
 import { Document } from './document.model';
 import { Settings } from './settings.model';
 import { ClientSuggestedHomes } from './clientSuggestedHomes.model';
+import { Chat } from './chat.model';
+import { Message } from './message.model';
 
 const env = process.env.NODE_ENV || 'development';
 console.log('Current NODE_ENV:', env);
@@ -15,7 +17,7 @@ console.log('Using database configuration:', dbConfig);
 
 const sequelize = new Sequelize({
   ...dbConfig,
-  models: [User, Home, Client, Document, ClientSuggestedHomes, Settings],
+  models: [User, Home, Client, Document, ClientSuggestedHomes, Settings, Chat, Message],
 });
 
 const db = {
@@ -26,6 +28,8 @@ const db = {
   Client,
   Document,
   Settings,
+  Chat,
+  Message,
   ClientSuggestedHomes,
 };
 
