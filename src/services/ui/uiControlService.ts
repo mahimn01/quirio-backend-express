@@ -1,5 +1,5 @@
 // services/uiControlService.ts
-import { MessageAttachment, isListingAttachment, isFileAttachment } from './aiService';
+import { MessageAttachment, isListingAttachment, isFileAttachment } from '../ai/types';
 
 /**
  * Enhances generic UI controls with specific information from attachments

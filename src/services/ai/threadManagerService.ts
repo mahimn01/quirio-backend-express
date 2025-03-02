@@ -1,9 +1,9 @@
 // services/threadManagerService.ts
 import OpenAI from 'openai';
-import { Chat } from '../models/chat.model';
-import { Message as ChatMessage } from '../models/message.model';
+import { Chat } from '../../models/chat.model';
+import { Message as ChatMessage } from '../../models/message.model';
 import { Op } from 'sequelize';
-import clientContextService from './clientContextService';
+import clientContextService from '../client';
 
 // Initialize OpenAI client
 const openai = new OpenAI({

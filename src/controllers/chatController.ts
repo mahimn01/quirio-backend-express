@@ -4,10 +4,10 @@ import { Chat } from '../models/chat.model';
 import { Message } from '../models/message.model';
 import { Server as SocketIOServer } from 'socket.io';
 import { Op } from 'sequelize';
-import { generateAIResponseForChat, MessageAttachment } from '../services/aiService';
+import { generateAIResponseForChat, MessageAttachment } from '../services/ai';
 import { processAIMessage } from '../utils/aiMessageProcessor';
-import pdfService from '../services/pdfService';
-import threadManager from '../services/threadManagerService';
+// import pdfService from '../services/document';
+import threadManager from '../services/ai/threadManagerService';
 
 interface AuthenticatedRequest extends Request {
 	user: {
@@ -38,7 +38,7 @@ const chatController = {
 			const chat = await Chat.create({
 				title,
 				userId,
-				lastMessage: initialMessage || '',
+				lastMessage: initialMessage ? initialMessage.substring(0, 255) : '',
 				messageCount: initialMessage ? 2 : 0,
 				settings: settings || {
 					tools: { enabled: true, selectedTools: [] },
@@ -310,9 +310,9 @@ const chatController = {
 
 			// Pre-process file attachments to extract PDF content if needed
 			const typedAttachments = (attachments || []) as MessageAttachment[];
-			const fileAttachments = typedAttachments.filter(
-				(a: any) => a.type === 'file' && a.mimeType === 'application/pdf'
-			);
+			// const fileAttachments = typedAttachments.filter(
+			// 	(a: any) => a.type === 'file' && a.mimeType === 'application/pdf'
+			// );
 
 			try {
 				// Generate AI response using the thread-based approach

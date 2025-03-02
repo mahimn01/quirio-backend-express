@@ -1,66 +1,7 @@
 // services/clientContextService.ts
-import db from '../models';
-import { Chat } from '../models/chat.model';
-
-interface ClientNote {
-	date: Date;
-	content: string;
-	author: string;
-	category?: string;
-}
-
-interface ClientDetails {
-	// Basic information
-	id: string;
-	fullName: string;
-	email?: string;
-	phoneNumber?: string;
-
-	// Financial information
-	annualIncome?: number;
-	creditScore?: number;
-	employmentStatus?: string;
-
-	// Property preferences
-	desiredPropertyType?: string;
-	budgetMin?: number;
-	budgetMax?: number;
-	preferredLocations?: string[];
-	desiredBedrooms?: number;
-	desiredBathrooms?: number;
-	otherPreferences?: Record<string, any>;
-	buyerPreferences?: Record<string, any>;
-
-	// Status information
-	currentStage?: string;
-	clientType?: string;
-
-	// Associated information
-	realtorId?: string;
-	realtor?: {
-		id: string;
-		fullName: string;
-		email?: string;
-		[key: string]: any;
-	};
-	finalPickedHomeId?: string;
-	finalPickedHome?: any;
-
-	// Notes
-	notes?: ClientNote[];
-
-	// Properties
-	interestedHomes?: any[];
-	suggestedHomes?: any[];
-	ownedHomes?: any[];
-
-	// Timestamps
-	createdAt: Date;
-	updatedAt?: Date;
-
-	// Other fields
-	[key: string]: any;
-}
+import db from '../../models';
+import { Chat } from '../../models/chat.model';
+import { ClientDetails, ClientNote } from './types';
 
 class ClientContextService {
 	/**
@@ -109,7 +50,7 @@ class ClientContextService {
 			try {
 				// Get suggested homes through explicit association
 				if (client.suggestedHomes) {
-					clientData.suggestedHomes = client.suggestedHomes.map(home => ({
+					clientData.suggestedHomes = client.suggestedHomes.map((home:any) => ({
 						id: home.id,
 						street: home.street,
 						city: home.city,
@@ -156,7 +97,7 @@ class ClientContextService {
 						});
 
 						if (interestedHomes?.length > 0) {
-							clientData.interestedHomes = interestedHomes.map(home => home.toJSON());
+							clientData.interestedHomes = interestedHomes.map((home:any) => home.toJSON());
 						}
 					} catch (error) {
 						console.warn('Error fetching interested homes:', error);
@@ -177,7 +118,7 @@ class ClientContextService {
 						});
 
 						if (ownedHomes?.length > 0) {
-							clientData.ownedHomes = ownedHomes.map(home => home.toJSON());
+							clientData.ownedHomes = ownedHomes.map((home:any) => home.toJSON());
 						}
 					} catch (error) {
 						console.warn('Error fetching owned homes:', error);

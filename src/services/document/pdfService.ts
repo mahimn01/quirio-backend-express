@@ -2,8 +2,8 @@
 import fs from 'fs';
 import PDFParser from 'pdf-parse';
 import path from 'path';
-import fileStorage from '../lib/fileStorage';
-import db from '../models';
+import fileStorage from '../../lib/fileStorage';
+import db from '../../models';
 import { Op } from 'sequelize';
 
 interface PDFMetadata {
