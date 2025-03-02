@@ -409,6 +409,9 @@ async function handlePropertyDataToolCall(
 				logger.info(
 					`Property details: Type: ${propertyData.general?.propertyTypeDetail || 'N/A'}, Year built: ${propertyData.building?.yearBuilt || 'N/A'}`,
 				);
+				logger.info(
+					`Here is the property data: ${JSON.stringify(propertyData)}`,
+				)
 
 				// Log financial information if available
 				if (propertyData.sale?.lastSale) {

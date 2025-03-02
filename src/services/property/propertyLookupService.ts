@@ -60,6 +60,11 @@ class PropertyLookupService {
 				return null;
 			}
 
+			logger.info(
+				`Property data found for address: ${street}, ${city}, ${state} ${zip}`,
+				response.results
+			);
+
 			return response.results.properties[0];
 		} catch (error) {
 			logger.error(`Error looking up property data: ${error}`);
