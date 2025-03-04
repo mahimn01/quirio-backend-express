@@ -7,6 +7,7 @@ import { Op } from 'sequelize';
 import { generateAIResponseForChat, MessageAttachment } from '../services/ai';
 import { processAIMessage } from '../utils/aiMessageProcessor';
 import threadManager from '../services/ai/threadManagerService';
+import logger from '../lib/logger';
 
 interface AuthenticatedRequest extends Request {
 	user: {
@@ -285,6 +286,24 @@ const chatController = {
 		try {
 			const { chatId } = req.params;
 			const { text, attachments = [] } = req.body;
+			logger.info(`[Chat: ${chatId}] Processing user message: ${text.substring(0, 50)}${text.length > 50 ? '...' : ''}`);
+			logger.info(`[Chat: ${chatId}] Attachments count:`, attachments.length);
+			// Print detailed information about each attachment
+			if (attachments && attachments.length > 0) {
+				console.log(`[Chat: ${chatId}] Detailed attachment information:`);
+				attachments.forEach((attachment: MessageAttachment, index: number) => {
+					console.log(`Attachment ${index + 1}:`, JSON.stringify(attachment, null, 2));
+					// Log specific properties that might be relevant
+					const keys = Object.keys(attachment);
+					console.log(`Properties: ${keys.join(', ')}`);
+					if (attachment.filename) console.log(`Filename: ${attachment.filename}`);
+					if (attachment.fileType) console.log(`File type: ${attachment.fileType}`);
+					if (attachment.fileSize) console.log(`File size: ${attachment.fileSize}`);
+					if (attachment.url) console.log(`URL: ${attachment.url}`);
+					if (attachment.data) console.log(`Has data: ${!!attachment.data}`);
+					if (attachment.metadata) console.log(`Metadata: ${JSON.stringify(attachment.metadata)}`);
+				});
+			}
 			const userId = authenticatedReq.user.userId;
 
 			// Input validation

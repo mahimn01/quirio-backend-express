@@ -82,13 +82,13 @@ class ExcelService {
   }
 
   /**
-   * Extract content from an Excel file given its path
-   * @param filePath Path to the Excel file
-   * @param mimeType MIME type of the file
-   * @param fileInfo Optional file metadata
-   * @returns Structured data from the Excel file
-   */
-  async extractExcelContent(
+ * Extract content from an Excel file given its path
+ * @param filePath Path to the Excel file
+ * @param mimeType MIME type of the file
+ * @param fileInfo Optional file metadata
+ * @returns Structured data from the Excel file
+ */
+async extractExcelContent(
     filePath: string, 
     mimeType: string,
     fileInfo?: { fileName?: string; fileSize?: number; documentId?: string }
@@ -102,12 +102,28 @@ class ExcelService {
       const fileName = fileInfo?.fileName || path.basename(filePath);
       
       logger.debug(`Processing Excel file: ${filePath} (${fileSize} bytes)`);
-
-      // Process based on MIME type
-      if (mimeType === 'text/csv') {
+  
+      // Check if file exists
+      try {
+        await fs.promises.access(filePath, fs.constants.F_OK);
+      } catch (accessError) {
+        throw new Error(`Excel file does not exist or cannot be accessed: ${filePath}`);
+      }
+  
+      // Process based on file extension and MIME type
+      const extension = path.extname(filePath).toLowerCase();
+      
+      // Determine the correct processing method
+      if (extension === '.csv' || mimeType === 'text/csv') {
         return await this.processCSVFile(filePath, fileName, fileSize);
       } else {
-        return await this.processExcelFile(filePath, fileName, fileSize);
+        try {
+          return await this.processExcelFile(filePath, fileName, fileSize);
+        } catch (excelError) {
+          // If Excel processing fails, try CSV as fallback for compatibility
+          logger.warn(`Excel processing failed, trying CSV fallback: ${excelError}`);
+          return await this.processCSVFile(filePath, fileName, fileSize);
+        }
       }
     } catch (error) {
       logger.error(`Error extracting Excel content from ${filePath}:`, error);
@@ -270,19 +286,36 @@ class ExcelService {
   }
 
   /**
-   * Check if a MIME type is an Excel format
-   * @param mimeType MIME type to check
-   * @returns Boolean indicating if it's an Excel file
-   */
-  isExcelMimeType(mimeType?: string): boolean {
+ * Check if a MIME type is an Excel format
+ * @param mimeType MIME type to check
+ * @returns Boolean indicating if it's an Excel file
+ */
+isExcelMimeType(mimeType?: string): boolean {
     if (!mimeType) return false;
     
-    return [
+    const normalizedMimeType = mimeType.toLowerCase();
+    
+    // Check against standard MIME types
+    const standardTypes = [
       'application/vnd.ms-excel',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'application/vnd.oasis.opendocument.spreadsheet',
       'text/csv'
-    ].includes(mimeType);
+    ];
+    
+    if (standardTypes.includes(normalizedMimeType)) {
+      return true;
+    }
+    
+    // Check for generic types that might represent Excel files
+    const genericTypes = ['excel', 'xlsx', 'xls', 'csv', 'spreadsheet'];
+    for (const type of genericTypes) {
+      if (normalizedMimeType.includes(type)) {
+        return true;
+      }
+    }
+    
+    return false;
   }
 }
 

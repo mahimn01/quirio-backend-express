@@ -49,10 +49,10 @@ export interface FileAttachment extends MessageAttachment {
     type: 'file';
     id: string;
     name: string;
-    fileReference?: string;
+    fileReference?: string; // Still optional, as it’s derived from Document
     mimeType: string;
     size?: number;
-    documentId?: string;
+    documentId: string; // Now required for file attachments
 }
 
 /** Link attachment */
@@ -130,34 +130,10 @@ export function isListingAttachment(attachment: MessageAttachment): attachment i
  * More flexible to handle various file attachment formats
  */
 export function isFileAttachment(attachment: MessageAttachment): attachment is FileAttachment {
-    if (!attachment) return false;
-    
-    if (attachment.type === 'file') {
-        // Basic check for required file properties
-        return typeof attachment.id === 'string';
-    }
-    
-    // Handle legacy or inconsistent attachments that have file-like properties
-    // but may not strictly conform to the FileAttachment interface
-    const fileAttachmentKeys = ['mimeType', 'fileReference', 'name', 'documentId', 'size'];
-    const hasFileProperties = fileAttachmentKeys.some(key => 
-        Object.prototype.hasOwnProperty.call(attachment, key) && 
-        (attachment as any)[key] !== undefined &&
-        (attachment as any)[key] !== null
-    );
-    
-    // Check for specific file properties that indicate it's actually a file
-    const fileExtensionPattern = /\.(pdf|docx?|xlsx?|csv|jpg|jpeg|png|gif)$/i;
-    const nameHasFileExtension = typeof (attachment as any).name === 'string' && 
-                               fileExtensionPattern.test((attachment as any).name);
-    
-    const mimeTypeIndicatesFile = typeof (attachment as any).mimeType === 'string' && (
-        (attachment as any).mimeType.startsWith('application/') ||
-        (attachment as any).mimeType.startsWith('image/') ||
-        (attachment as any).mimeType.startsWith('text/')
-    );
-    
-    return hasFileProperties || nameHasFileExtension || mimeTypeIndicatesFile;
+    if (!attachment || attachment.type !== 'file') return false;
+    return typeof attachment.id === 'string' && 
+           typeof attachment.documentId === 'string' && // Enforce documentId
+           (attachment.mimeType || attachment.name) !== undefined;
 }
 
 /**

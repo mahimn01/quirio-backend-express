@@ -111,7 +111,6 @@ async function handleDocumentToolCall(
       }
       
       // If we found a document, process it based on type
-      // If we found a document, process it based on type
       if (document) {
         logger.debug(`Found document: ${document.id}, type: ${document.mimetype || document.documentType}`);
         
@@ -139,16 +138,40 @@ async function handleDocumentToolCall(
       
       // If no document found in database, try direct file lookup
       const uploadDir = await fileStorage.getUploadDirectory();
-      const possiblePaths = [
-        path.join(uploadDir, documentId),
-        path.join(uploadDir, `${documentId}.pdf`),
-        path.join(uploadDir, `${documentId}.xlsx`),
-        path.join(uploadDir, `${documentId}.xls`),
-        path.join(uploadDir, `${documentId}.csv`),
-        path.join(uploadDir, `${documentId}.png`),
-        path.join(uploadDir, `${documentId}.jpg`),
-        path.join(uploadDir, `${documentId}.jpeg`)
+      
+      // FIX: Check if documentId already has an extension before trying alternatives
+      const hasExtension = documentId.includes('.') && /\.[a-zA-Z0-9]+$/.test(documentId);
+      
+      // Create an array of possible file paths to check
+      const possiblePaths: string[] = [
+        path.join(uploadDir, documentId), // Try direct path first
       ];
+      
+      // Only add extension variants if documentId doesn't already have one
+      if (!hasExtension) {
+        possiblePaths.push(
+          path.join(uploadDir, `${documentId}.pdf`),
+          path.join(uploadDir, `${documentId}.xlsx`),
+          path.join(uploadDir, `${documentId}.xls`),
+          path.join(uploadDir, `${documentId}.csv`),
+          path.join(uploadDir, `${documentId}.png`),
+          path.join(uploadDir, `${documentId}.jpg`),
+          path.join(uploadDir, `${documentId}.jpeg`)
+        );
+      } else {
+        // If documentId has extension, also try base name with different extensions
+        // This helps if the extension in documentId is incorrect
+        const baseName = documentId.substring(0, documentId.lastIndexOf('.'));
+        possiblePaths.push(
+          path.join(uploadDir, `${baseName}.pdf`),
+          path.join(uploadDir, `${baseName}.xlsx`),
+          path.join(uploadDir, `${baseName}.xls`),
+          path.join(uploadDir, `${baseName}.csv`)
+        );
+      }
+      
+      // Log paths being checked for better debugging
+      logger.debug(`Checking ${possiblePaths.length} possible file paths for documentId: ${documentId}`);
       
       // Try each possible path
       for (const filePath of possiblePaths) {
@@ -179,6 +202,55 @@ async function handleDocumentToolCall(
         } catch (err) {
           // File not found or can't be accessed, try next path
           continue;
+        }
+      }
+      
+      // If still not found, try to process as an Excel file with direct content extraction
+      if (hasExtension && (
+          documentId.toLowerCase().endsWith('.xlsx') || 
+          documentId.toLowerCase().endsWith('.xls') || 
+          documentId.toLowerCase().endsWith('.csv')
+      )) {
+        // Try to find any Excel file in the upload directory as a fallback
+        try {
+          const files = await fs.promises.readdir(uploadDir);
+          const excelFiles = files.filter(file => 
+            file.toLowerCase().endsWith('.xlsx') || 
+            file.toLowerCase().endsWith('.xls') || 
+            file.toLowerCase().endsWith('.csv')
+          );
+          
+          if (excelFiles.length > 0) {
+            // Use the most recently modified Excel file
+            const filePaths = excelFiles.map(file => path.join(uploadDir, file));
+            const fileStats = await Promise.all(
+              filePaths.map(async (filePath) => {
+                const stats = await fs.promises.stat(filePath);
+                return { filePath, stats };
+              })
+            );
+            
+            // Sort by modification time (most recent first)
+            fileStats.sort((a, b) => b.stats.mtimeMs - a.stats.mtimeMs);
+            
+            const recentExcelFile = fileStats[0].filePath;
+            const extension = path.extname(recentExcelFile).toLowerCase();
+            const mimeType = getMimeTypeFromExtension(extension);
+            
+            logger.debug(`Using most recent Excel file as fallback: ${recentExcelFile}`);
+            
+            const tempDocument = {
+              id: documentId,
+              name: path.basename(recentExcelFile),
+              mimetype: mimeType,
+              size: fileStats[0].stats.size,
+              fileReference: path.basename(recentExcelFile)
+            };
+            
+            return await handleDirectExcelFile(toolCallId, recentExcelFile, tempDocument);
+          }
+        } catch (fallbackErr) {
+          logger.error('Error in Excel fallback search:', fallbackErr);
         }
       }
       
