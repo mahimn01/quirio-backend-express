@@ -1,5 +1,6 @@
 /**
  * @file AI Service Type Definitions
+ * Updated for Anthropic Claude API with enhanced file handling
  */
 
 import type { MessageAttachment as ModelMessageAttachment } from '../../models/message.model';
@@ -43,12 +44,15 @@ export interface ListingAttachment extends MessageAttachment {
     house: House;
 }
 
-/** File attachment */
+/** File attachment with enhanced properties */
 export interface FileAttachment extends MessageAttachment {
     type: 'file';
     id: string;
-    name?: string;
-    mimeType?: string;
+    name: string;
+    fileReference?: string;
+    mimeType: string;
+    size?: number;
+    documentId?: string;
 }
 
 /** Link attachment */
@@ -88,6 +92,8 @@ export interface IntentClassification {
     primaryIntent: RealEstateIntent;
     transactionStage?: TransactionStage;
     confidenceScore?: number;
+    secondaryIntent?: RealEstateIntent;
+    entityTypes?: string[];
 }
 
 /** Tool result type */
@@ -120,21 +126,115 @@ export function isListingAttachment(attachment: MessageAttachment): attachment i
 }
 
 /**
- * Type guard for file attachments
+ * Enhanced type guard for file attachments
+ * More flexible to handle various file attachment formats
  */
 export function isFileAttachment(attachment: MessageAttachment): attachment is FileAttachment {
-    return attachment.type === 'file';
+    if (!attachment) return false;
+    
+    if (attachment.type === 'file') {
+        // Basic check for required file properties
+        return typeof attachment.id === 'string';
+    }
+    
+    // Handle legacy or inconsistent attachments that have file-like properties
+    // but may not strictly conform to the FileAttachment interface
+    const fileAttachmentKeys = ['mimeType', 'fileReference', 'name', 'documentId', 'size'];
+    const hasFileProperties = fileAttachmentKeys.some(key => 
+        Object.prototype.hasOwnProperty.call(attachment, key) && 
+        (attachment as any)[key] !== undefined &&
+        (attachment as any)[key] !== null
+    );
+    
+    // Check for specific file properties that indicate it's actually a file
+    const fileExtensionPattern = /\.(pdf|docx?|xlsx?|csv|jpg|jpeg|png|gif)$/i;
+    const nameHasFileExtension = typeof (attachment as any).name === 'string' && 
+                               fileExtensionPattern.test((attachment as any).name);
+    
+    const mimeTypeIndicatesFile = typeof (attachment as any).mimeType === 'string' && (
+        (attachment as any).mimeType.startsWith('application/') ||
+        (attachment as any).mimeType.startsWith('image/') ||
+        (attachment as any).mimeType.startsWith('text/')
+    );
+    
+    return hasFileProperties || nameHasFileExtension || mimeTypeIndicatesFile;
 }
 
 /**
  * Type guard for link attachments
  */
 export function isLinkAttachment(attachment: MessageAttachment): attachment is LinkAttachment {
-    return attachment.type === 'link' && Object.prototype.hasOwnProperty.call(attachment, 'url');
+    if (!attachment) return false;
+    return attachment.type === 'link' && 
+           Object.prototype.hasOwnProperty.call(attachment, 'url') &&
+           typeof (attachment as any).url === 'string';
 }
 
 /**
- * OpenAI Chat completion message parameter
+ * Check if attachment is a PDF file
+ */
+export function isPDFAttachment(attachment: MessageAttachment): boolean {
+    if (!isFileAttachment(attachment)) return false;
+    
+    // Check mime type first if available
+    if (attachment.mimeType === 'application/pdf') return true;
+    
+    // Otherwise check file name extension
+    return typeof attachment.name === 'string' && 
+           attachment.name.toLowerCase().endsWith('.pdf');
+}
+
+/**
+ * Check if attachment is an image file
+ */
+export function isImageAttachment(attachment: MessageAttachment): boolean {
+    if (!isFileAttachment(attachment)) return false;
+    
+    // Check mime type first if available
+    if (attachment.mimeType && attachment.mimeType.startsWith('image/')) return true;
+    
+    // Otherwise check file name extension
+    if (typeof attachment.name === 'string') {
+        const name = attachment.name.toLowerCase();
+        return name.endsWith('.jpg') || 
+               name.endsWith('.jpeg') || 
+               name.endsWith('.png') || 
+               name.endsWith('.gif') || 
+               name.endsWith('.svg');
+    }
+    
+    return false;
+}
+
+/**
+ * Check if attachment is an Excel file (XLS, XLSX, CSV)
+ */
+export function isExcelAttachment(attachment: MessageAttachment): boolean {
+    if (!isFileAttachment(attachment)) return false;
+    
+    // Check mime type first if available
+    if (attachment.mimeType) {
+        return [
+            'application/vnd.ms-excel',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'application/vnd.oasis.opendocument.spreadsheet',
+            'text/csv'
+        ].includes(attachment.mimeType);
+    }
+    
+    // Otherwise check file name extension
+    if (typeof attachment.name === 'string') {
+        const name = attachment.name.toLowerCase();
+        return name.endsWith('.xls') || 
+               name.endsWith('.xlsx') || 
+               name.endsWith('.csv');
+    }
+    
+    return false;
+}
+
+/**
+ * Compatible message format for Claude and our internal system
  */
 export interface ChatCompletionMessageParam {
     role: 'user' | 'assistant' | 'system' | 'tool';
@@ -142,4 +242,12 @@ export interface ChatCompletionMessageParam {
     name?: string;
     tool_call_id?: string;
     tool_calls?: any[];
+}
+
+/**
+ * Claude message format required by the API
+ */
+export interface ClaudeMessage {
+    role: 'user' | 'assistant';
+    content: string;
 }

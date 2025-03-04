@@ -1,10 +1,10 @@
-// services/pdfService.ts
 import fs from 'fs';
 import PDFParser from 'pdf-parse';
 import path from 'path';
+import { Op } from 'sequelize';
 import fileStorage from '../../lib/fileStorage';
 import db from '../../models';
-import { Op } from 'sequelize';
+import logger from '../../lib/logger';
 
 interface PDFMetadata {
 	title?: string;
@@ -44,12 +44,11 @@ class PDFService {
 				throw new Error('Document model not found');
 			}
 
-			// Use the same approach as viewDocumentFile in the document controller
-			// to ensure proper UUID handling
+			// Use Op.eq to safely handle different ID formats
 			const document = await Document.findOne({
 				where: {
 					id: {
-						[Op.eq]: documentId.toString()
+						[Op.eq]: documentId
 					}
 				}
 			});
@@ -73,6 +72,9 @@ class PDFService {
 			} catch (error) {
 				throw new Error(`File for document ${documentId} not found on server`);
 			}
+
+			// Log file processing
+			logger.debug(`Processing PDF file: ${filePath}`);
 
 			// Read the PDF file
 			const dataBuffer = fs.readFileSync(filePath);
@@ -102,7 +104,7 @@ class PDFService {
 				}
 			};
 		} catch (error) {
-			console.error('Error extracting PDF content:', error);
+			logger.error('Error extracting PDF content:', error);
 			throw error;
 		}
 	}
@@ -130,7 +132,7 @@ class PDFService {
 				fileInfo: pdfContent.fileInfo
 			};
 		} catch (error) {
-			console.error('Error getting PDF summary:', error);
+			logger.error('Error getting PDF summary:', error);
 			throw error;
 		}
 	}
@@ -145,7 +147,7 @@ class PDFService {
 			const pdfContent = await this.extractPDFContent(documentId);
 			return pdfContent.metadata.pageCount;
 		} catch (error) {
-			console.error('Error getting PDF page count:', error);
+			logger.error('Error getting PDF page count:', error);
 			throw error;
 		}
 	}

@@ -7,6 +7,7 @@ import * as assistantService from './assistantService';
 import * as intentClassificationService from './intentClassificationService';
 import * as expertPromptService from './expertPromptService';
 import threadManagerService from './threadManagerService';
+import { isListingAttachment, isFileAttachment, isLinkAttachment } from './types';
 
 // Export types
 export * from './types';
@@ -26,9 +27,11 @@ export {
 };
 
 // Export type guards
-export const isListingAttachment = assistantService.isListingAttachment;
-export const isFileAttachment = assistantService.isFileAttachment;
-export const isLinkAttachment = assistantService.isLinkAttachment;
+export {
+  isListingAttachment,
+  isFileAttachment,
+  isLinkAttachment
+};
 
 // Export main methods for backward compatibility
 export const generateAIResponseForChat = assistantService.generateAIResponseForChat;

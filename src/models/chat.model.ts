@@ -1,4 +1,3 @@
-// models/chat.model.ts
 import {
 	Table,
 	Column,
@@ -37,7 +36,8 @@ export interface ChatAttributes {
 	settings: ChatSettings;
 	userId: string;
 	clientId?: string;
-	openaiThreadId?: string; // Added field to store OpenAI thread ID
+	openaiThreadId?: string; // OpenAI thread ID field (legacy)
+	claudeThreadId?: string; // New field for Claude conversation tracking
 }
 
 export type ChatCreationAttributes = Optional<
@@ -97,9 +97,16 @@ export class Chat extends Model<ChatAttributes, ChatCreationAttributes> {
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,
-		comment: 'OpenAI thread ID for persistent conversation context'
+		comment: 'OpenAI thread ID for persistent conversation context (legacy)'
 	})
 	openaiThreadId?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		comment: 'Claude conversation tracking ID'
+	})
+	claudeThreadId?: string;
 
 	@ForeignKey(() => User)
 	@Column({
@@ -114,3 +121,5 @@ export class Chat extends Model<ChatAttributes, ChatCreationAttributes> {
 	@HasMany(() => Message)
 	messages!: Message[];
 }
+
+export default Chat;

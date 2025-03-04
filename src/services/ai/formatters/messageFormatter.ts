@@ -1,9 +1,6 @@
 /**
- * @file Message Formatter
- * Functions for formatting messages for the AI assistant
- * 
- * Enhanced version with proper type checking, more robust error handling,
- * and better code organization
+ * @file Message Formatter for Claude API
+ * Formats user messages and attachments for the Claude API
  */
 
 import logger from '../../../lib/logger';
@@ -130,7 +127,7 @@ function formatLinkAttachment(link: LinkAttachment, index: number): string {
 }
 
 /**
- * Format user message with attachments for OpenAI
+ * Format user message with attachments for text-only use
  * Creates a descriptive text representation of attachments
  * 
  * @param text - The user's message text
@@ -159,19 +156,19 @@ export function formatUserMessage(text: string, attachments: MessageAttachment[]
     // Format property listings
     if (listingAttachments.length > 0) {
       formattedMessage += '**Property Listings:**\n';
-      formattedMessage += listingAttachments.map(formatPropertyListing).join('');
+      formattedMessage += listingAttachments.map((listing, i) => formatPropertyListing(listing, i)).join('');
     }
 
     // Format file attachments
     if (fileAttachments.length > 0) {
       formattedMessage += '**Attached Files:**\n';
-      formattedMessage += fileAttachments.map(formatFileAttachment).join('');
+      formattedMessage += fileAttachments.map((file, i) => formatFileAttachment(file, i)).join('');
     }
 
     // Format link attachments
     if (linkAttachments.length > 0) {
       formattedMessage += '**Attached Links:**\n';
-      formattedMessage += linkAttachments.map(formatLinkAttachment).join('');
+      formattedMessage += linkAttachments.map((link, i) => formatLinkAttachment(link, i)).join('');
     }
   } catch (error) {
     logger.error('Unexpected error formatting user message:', error);
@@ -179,4 +176,51 @@ export function formatUserMessage(text: string, attachments: MessageAttachment[]
   }
 
   return formattedMessage;
+}
+
+/**
+ * Format a user message with attachment content blocks for Claude API
+ * 
+ * @param text - User message text
+ * @param attachmentBlocks - Processed attachment content blocks
+ * @returns Formatted message content array for Claude API
+ */
+export function formatMessageWithContentBlocks(
+  text: string,
+  attachmentBlocks: any[] = []
+): any[] {
+  const contentBlocks = [];
+
+  try {
+    // Add attachment blocks first (Claude documentation recommends this order)
+    if (attachmentBlocks && attachmentBlocks.length > 0) {
+      contentBlocks.push(...attachmentBlocks);
+    }
+
+    // Add text content if provided
+    if (text && text.trim()) {
+      contentBlocks.push({
+        type: 'text',
+        text: text
+      });
+    }
+
+    // If no content blocks, add an empty text block
+    if (contentBlocks.length === 0) {
+      contentBlocks.push({
+        type: 'text',
+        text: ''
+      });
+    }
+  } catch (error) {
+    logger.error('Error formatting message with content blocks:', error);
+    
+    // Fallback to just text
+    return [{
+      type: 'text',
+      text: text || '[Error processing message]'
+    }];
+  }
+
+  return contentBlocks;
 }

@@ -1,263 +1,300 @@
 /**
  * @file Core Assistant Service
- * Handles interaction with OpenAI Assistant API
+ * Handles interaction with Anthropic Claude API
  */
 
-import OpenAI from 'openai';
-import { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
+import Anthropic from '@anthropic-ai/sdk';
 import logger from '../../lib/logger';
 import threadManager from './threadManagerService';
 import { classifyIntent, IntentClassification } from './intentClassificationService';
 import { createExpertPrompt } from './expertPromptService';
 import clientContextService from '../client/clientContextService';
 
-import { formatUserMessage } from './formatters/messageFormatter';
+import { formatUserMessage, formatMessageWithContentBlocks } from './formatters/messageFormatter';
 import { processAIResponse, extractTextContent } from './formatters/responseFormatter';
-import { getAllTools, getPropertyTools } from './tools/definitions';
+import { getAllTools } from './tools/definitions';
 import handleToolCalls from './tools/handlers';
+import { convertAttachmentsToClaudeFormat } from './utils/attachmentHandler';
 
 import type { 
   MessageAttachment, 
   AIResponse,
-  ThreadResponse
+  ThreadResponse,
+  ChatCompletionMessageParam
 } from './types';
 
 // Export type guards
 export { isListingAttachment, isFileAttachment, isLinkAttachment } from './types';
 
-// Initialize OpenAI client
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
+// Initialize Anthropic client
+const anthropic = new Anthropic({
+  apiKey: process.env.ANTHROPIC_API_KEY,
 });
 
 // Configuration
-const ASSISTANT_ID = process.env.OPENAI_ASSISTANT_ID || 'your-assistant-id';
-const RESPONSE_MODEL = process.env.OPENAI_MODEL || 'gpt-4-turbo-preview';
+const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219';
+const MAX_TOKENS = parseInt(process.env.CLAUDE_MAX_TOKENS || '2048', 10);
 
 /**
- * Get the conversation history from a thread
- * 
- * @param threadId - ID of the thread to retrieve history from
- * @returns Array of conversation messages
+ * Extract text from Claude's response content
+ * @param content - Claude response content array
+ * @returns Extracted text content
  */
-async function getConversationHistory(threadId: string): Promise<any[]> {
-  try {
-    const messages = await openai.beta.threads.messages.list(threadId, {
-      order: 'asc',
-      limit: 20
-    });
+function extractClaudeTextContent(content: any[]): string {
+  if (!content || content.length === 0) {
+    return '';
+  }
+  
+  // Find all text blocks and combine them
+  const textParts = content
+    .filter(block => block.type === 'text')
+    .map(block => block.text || '');
+  
+  return textParts.join('\n');
+}
 
-    // Format the messages
-    return messages.data.map(msg => ({
-      role: msg.role,
-      content: msg.content.map(c => {
-        if (c.type === 'text') {
-          return c.text.value;
-        }
-        return '';
-      }).join('\n').trim() || 'No content available' // Ensure we never have null/empty content
-    }));
-  } catch (error) {
-    logger.error(`Error retrieving conversation history from thread ${threadId}:`, error);
+/**
+ * Check if Claude response has tool calls
+ * @param content - Claude response content
+ * @returns True if content contains tool calls
+ */
+function hasToolCalls(content: any[]): boolean {
+  return content.some(block => block.type === 'tool_use');
+}
+
+/**
+ * Extract tool calls from Claude response
+ * @param content - Claude response content
+ * @returns Array of tool calls
+ */
+function extractToolCalls(content: any[]): any[] {
+  return content
+    .filter(block => block.type === 'tool_use')
+    .map(block => {
+      if (block.type === 'tool_use' && block.id && block.name && block.input) {
+        return {
+          id: block.id,
+          name: block.name,
+          input: block.input
+        };
+      }
+      return null;
+    })
+    .filter(tool => tool !== null);
+}
+
+/**
+ * Convert OpenAI tool definitions to Claude format
+ * @param tools - Array of OpenAI tool definitions
+ * @returns Array of tools in Claude format
+ */
+function convertToolsToClaudeFormat(tools: any[]): any[] {
+  return tools.map(tool => {
+    // Extract the function definition
+    const { name, description, parameters } = tool.function;
+    
+    // Make sure the parameters.type is explicitly "object" as required by Claude
+    const input_schema = {
+      ...parameters,
+      type: "object" // Explicitly set this to "object" as required by Claude
+    };
+    
+    // Return the properly formatted tool
+    return {
+      name,
+      description,
+      input_schema
+    };
+  });
+}
+
+/**
+ * Format messages for Claude API, handling special content types
+ * @param messages - Our internal message representations
+ * @param attachmentBlocks - Processed attachment content blocks
+ * @returns Array of Claude-compatible messages
+ */
+function formatMessagesForClaude(
+  messages: ChatCompletionMessageParam[],
+  attachmentBlocks: any[] = []
+): any[] {
+  if (!messages || messages.length === 0) {
     return [];
   }
+
+  // Extract system messages which need special handling
+  const systemMessages = messages.filter(msg => msg.role === 'system');
+  const nonSystemMessages = messages.filter(msg => msg.role !== 'system' && msg.role !== 'tool');
+  
+  // Format messages as Claude expects
+  const claudeMessages = nonSystemMessages.map((message, index) => {
+    const isLastUserMessage = index === nonSystemMessages.length - 1 && message.role === 'user';
+    const role = message.role === 'assistant' ? 'assistant' : 'user';
+    
+    // For the last user message, include attachments
+    if (isLastUserMessage && attachmentBlocks.length > 0) {
+      return {
+        role,
+        content: formatMessageWithContentBlocks(message.content || '', attachmentBlocks)
+      };
+    }
+    
+    // Otherwise just use the text content
+    return {
+      role,
+      content: message.content || ''
+    };
+  });
+  
+  return claudeMessages;
 }
 
 /**
- * Generate response using the Assistants API with threads
+ * Generate response using Claude API with appropriate threading
  */
-async function generateThreadBasedResponse(
+async function generateClaudeResponse(
   threadId: string,
   expertPrompt: string,
   attachments: MessageAttachment[] = [],
   text = '',
-  intentClassification: IntentClassification
+  intentClassification: IntentClassification,
+  formattedUserMessage: string
 ): Promise<ThreadResponse> {
-  // Add the expert system prompt as a user message (since assistants API doesn't support system messages directly)
-  await openai.beta.threads.messages.create(threadId, {
-    role: 'user',
-    content: `[SYSTEM PROMPT - NOT VISIBLE TO USER]\n${expertPrompt}\n[END SYSTEM PROMPT]`
-  });
-
-  // Determine which tools to enable based on intent and attachments
-  const tools = [...getAllTools()];
-
-  // Run the assistant on the thread with tools
-  const run = await openai.beta.threads.runs.create(threadId, {
-    assistant_id: ASSISTANT_ID,
-    tools,
-  });
-
-  // Wait for the assistant to complete processing
-  let runStatus = await openai.beta.threads.runs.retrieve(threadId, run.id);
-
-  // Poll for completion or tool calls
-  while (
-    !['completed', 'failed', 'cancelled', 'expired'].includes(runStatus.status) &&
-    runStatus.status !== 'requires_action'
-    ) {
-    // Wait before checking again
-    await new Promise(resolve => setTimeout(resolve, 1000));
-
-    try {
-      runStatus = await openai.beta.threads.runs.retrieve(threadId, run.id);
-    } catch (error) {
-      logger.error('Error retrieving run status:', error);
-      throw new Error('Failed to retrieve assistant run status');
+  try {
+    // Get conversation history
+    const conversationHistory = await threadManager.getConversationHistory(threadId);
+    
+    // Get client context if available
+    const clientContextMessage = await threadManager.getClientContextMessage(threadId);
+    
+    // Prepare all messages including system context
+    const allMessages: ChatCompletionMessageParam[] = [];
+    
+    // Add client context if available
+    if (clientContextMessage) {
+      allMessages.push(clientContextMessage);
     }
-  }
-
-  // Handle tool calls if needed
-  let uiControlCommands = null;
-
-  if (runStatus.status === 'requires_action') {
-    if (
-      runStatus.required_action &&
-      runStatus.required_action.type === 'submit_tool_outputs' &&
-      runStatus.required_action.submit_tool_outputs.tool_calls
-    ) {
-      const toolCalls = runStatus.required_action.submit_tool_outputs.tool_calls;
-
-      // Process the tool calls and get results
-      const { toolResults, uiControlCommands: commands } = await handleToolCalls(
-        toolCalls,
-        attachments,
-        text
-      );
-
-      uiControlCommands = commands;
-
-      // Submit the tool outputs back to OpenAI
-      await openai.beta.threads.runs.submitToolOutputs(
-        threadId,
-        run.id,
-        { tool_outputs: toolResults }
-      );
-
-      // Continue polling for completion
-      while (
-        !['completed', 'failed', 'cancelled', 'expired'].includes(runStatus.status)
-        ) {
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        runStatus = await openai.beta.threads.runs.retrieve(threadId, run.id);
-      }
-    }
-  }
-
-  // Handle errors or cancellations
-  if (runStatus.status === 'failed') {
-    throw new Error(`Assistant run failed: ${runStatus.last_error?.message || 'Unknown error'}`);
-  } else if (['cancelled', 'expired'].includes(runStatus.status)) {
-    throw new Error(`Assistant run ${runStatus.status}`);
-  }
-
-  // Retrieve the assistant's response messages
-  const messages = await openai.beta.threads.messages.list(threadId, {
-    order: 'desc',
-    limit: 1
-  });
-
-  // Get the latest message from the assistant
-  const latestMessage = messages.data.find(msg => msg.role === 'assistant');
-
-  if (!latestMessage || !latestMessage.content || latestMessage.content.length === 0) {
-    throw new Error('No response received from assistant');
-  }
-
-  // Extract the text content from the message
-  const responseText = extractTextContent(latestMessage.content);
-
-  return { responseText, uiControlCommands };
-}
-
-/**
- * Generate response using direct completion API (faster)
- */
-async function generateDirectCompletionResponse(
-  threadId: string,
-  expertPrompt: string,
-  formattedUserMessage: string,
-  conversationHistory: any[],
-  attachments: MessageAttachment[] = [],
-  text = '',
-  intentClassification: IntentClassification
-): Promise<ThreadResponse> {
-  // Convert messages to OpenAI's expected format
-  const messages: ChatCompletionMessageParam[] = conversationHistory.slice(-10).map(msg => ({
-    role: (msg.role === 'user' || msg.role === 'assistant' || msg.role === 'system' || msg.role === 'tool') 
-      ? msg.role 
-      : 'user',
-    content: typeof msg.content === 'string' && msg.content.trim() ? msg.content : 'No content available'
-  } as ChatCompletionMessageParam));
-
-  // Add system message at the beginning
-  messages.unshift({
-    role: 'system',
-    content: expertPrompt
-  });
-
-  // Add user message at the end
-  messages.push({
-    role: 'user',
-    content: formattedUserMessage
-  });
-
-  const tools = [...getAllTools()];
-
-  const completion = await openai.chat.completions.create({
-    model: RESPONSE_MODEL,
-    messages: messages,
-    temperature: 0.7,
-    max_tokens: 2048,
-    tools,
-  });
-
-  let responseText = completion.choices[0].message.content || '';
-  let uiControlCommands = null;
-
-  if (completion.choices[0].message.tool_calls && completion.choices[0].message.tool_calls.length > 0) {
-    const { toolResults, uiControlCommands: commands } = await handleToolCalls(
-      completion.choices[0].message.tool_calls,
-      attachments,
-      text
-    );
-
-    uiControlCommands = commands;
-
-    // Create follow-up messages for the second API call
-    const followUpMessages: ChatCompletionMessageParam[] = [...messages];
-
-    // Add assistant message with tool_calls
-    followUpMessages.push({
-      role: 'assistant',
-      content: responseText || null,
-      tool_calls: completion.choices[0].message.tool_calls
-    } as ChatCompletionMessageParam);
-
-    // Add tool response messages
-    for (const tool of toolResults) {
-      followUpMessages.push({
-        role: 'tool',
-        tool_call_id: tool.tool_call_id,
-        content: tool.output
-      } as ChatCompletionMessageParam);
-    }
-
-    // Log for debugging (optional)
-    logger.debug('followUpMessages:', JSON.stringify(followUpMessages, null, 2));
-
-    const finalCompletion = await openai.chat.completions.create({
-      model: RESPONSE_MODEL,
-      messages: followUpMessages,
-      temperature: 0.7,
-      max_tokens: 2048,
+    
+    // Add conversation history
+    allMessages.push(...conversationHistory);
+    
+    // Add current user message
+    allMessages.push({
+      role: 'user',
+      content: formattedUserMessage
     });
 
-    responseText = finalCompletion.choices[0].message.content || '';
-  }
+    // Process attachments to Claude format
+    let attachmentBlocks: any[] = [];
+    if (attachments && attachments.length > 0) {
+      try {
+        logger.info(`Processing ${attachments.length} attachments for Claude API`);
+        attachmentBlocks = await convertAttachmentsToClaudeFormat(attachments);
+        logger.info(`Converted ${attachmentBlocks.length} attachment blocks for Claude API`);
+      } catch (error) {
+        logger.error('Error processing attachments for Claude:', error);
+        // Continue without attachments if there's an error
+      }
+    }
+    
+    // Prepare system message - combine expert prompt with client context if available
+    let systemMessage = expertPrompt;
+    if (clientContextMessage && clientContextMessage.content) {
+      systemMessage = `${clientContextMessage.content}\n\n${expertPrompt}`;
+    }
+    
+    // Format messages for Claude API
+    const claudeMessages = formatMessagesForClaude(allMessages, attachmentBlocks);
+    
+    // Convert tools to Claude format
+    const claudeTools = convertToolsToClaudeFormat(getAllTools());
+    
+    logger.info(`Calling Claude API (${CLAUDE_MODEL}) with ${claudeMessages.length} messages and ${claudeTools.length} tools`);
+    
+    // Performance monitoring
+    const apiStartTime = Date.now();
+    
+    // Call Claude API - using type assertion to bypass type checking
+    const response = await anthropic.messages.create({
+      model: CLAUDE_MODEL,
+      max_tokens: MAX_TOKENS,
+      messages: claudeMessages,
+      system: systemMessage,
+      temperature: 0.7,
+      tools: claudeTools.length > 0 ? claudeTools as any : undefined
+    });
+    
+    const apiDuration = Date.now() - apiStartTime;
+    logger.info(`Claude API responded in ${apiDuration}ms`);
+    
+    let responseText = extractClaudeTextContent(response.content);
+    let uiControlCommands = null;
 
-  await threadManager.addMessageToThread(threadId, responseText, 'assistant');
-  return { responseText, uiControlCommands };
+    // Check if response has tool calls
+    if (hasToolCalls(response.content)) {
+      const toolCalls = extractToolCalls(response.content);
+      
+      if (toolCalls.length > 0) {
+        logger.info(`Claude requested ${toolCalls.length} tool calls`);
+        
+        // Process the tool calls and get results
+        const toolStartTime = Date.now();
+        const { toolResults, uiControlCommands: commands } = await handleToolCalls(
+          toolCalls,
+          attachments,
+          text
+        );
+        logger.info(`Tool processing completed in ${Date.now() - toolStartTime}ms`);
+
+        uiControlCommands = commands;
+
+        // Create follow-up messages for the second API call with tool results
+        const followUpClaudeMessages = [...claudeMessages];
+
+        // Add assistant message with the initial response
+        followUpClaudeMessages.push({
+          role: 'assistant',
+          content: responseText
+        });
+
+        // Add tool result messages as user messages (Claude doesn't have a dedicated tool role)
+        // Combine all tool results into a single message to preserve order
+        if (toolResults.length > 0) {
+          const toolResultsContent = toolResults.map(tool => 
+            `Tool Result for ${tool.tool_call_id}:\n${tool.output}`
+          ).join('\n\n');
+          
+          followUpClaudeMessages.push({
+            role: 'user',
+            content: toolResultsContent
+          });
+        }
+
+        logger.info('Calling Claude API with tool results');
+        const toolResponseStartTime = Date.now();
+        
+        // Call Claude API again with tool results
+        const finalResponse = await anthropic.messages.create({
+          model: CLAUDE_MODEL,
+          max_tokens: MAX_TOKENS,
+          messages: followUpClaudeMessages,
+          system: systemMessage,
+          temperature: 0.7
+        });
+        
+        logger.info(`Claude API tool response completed in ${Date.now() - toolResponseStartTime}ms`);
+        responseText = extractClaudeTextContent(finalResponse.content);
+      }
+    }
+
+    // Add the assistant's response to the conversation history
+    await threadManager.addMessageToThread(threadId, responseText, 'assistant');
+
+    return { responseText, uiControlCommands };
+  } catch (error) {
+    logger.error('Error generating Claude response:', error);
+    throw new Error(`Claude API error: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
 }
 
 /**
@@ -272,6 +309,8 @@ export async function generateAIResponseForChat(
   text: string,
   attachments: MessageAttachment[] = []
 ): Promise<AIResponse> {
+  const startTime = Date.now();
+  
   try {
     logger.info(`Generating AI response for chat ${chatId}: ${text.substring(0, 50)}${text.length > 50 ? '...' : ''}`);
     logger.info(`Attachments count: ${attachments.length}`);
@@ -284,9 +323,9 @@ export async function generateAIResponseForChat(
     logger.info(`Using thread ${threadId} for chat ${chatId}`);
 
     // Step 3: Get conversation history for intent classification
-    const conversationHistory = await getConversationHistory(threadId);
+    const conversationHistory = await threadManager.getConversationHistory(threadId);
 
-    // Step 4: Classify user intent and transaction stage (runs in parallel with thread sync)
+    // Step 4: Classify user intent and transaction stage
     const intentClassification = await classifyIntent(text, attachments,
       conversationHistory.map(msg => ({
         role: msg.role,
@@ -302,51 +341,35 @@ export async function generateAIResponseForChat(
     // Step 6: Format the user message with attachment details
     const formattedUserMessage = formatUserMessage(text, attachments);
 
-    // Step 7: Add the current user message to the thread
-    await threadManager.addMessageToThread(threadId, formattedUserMessage, 'user');
-
-    // Decide whether to use the thread-based approach or direct completion
-    const useThreadApproach = process.env.USE_THREAD_APPROACH === 'true';
-
-    let responseText: string;
-    let uiControlCommands: any[] | null = null;
-
-    if (useThreadApproach) {
-      // Thread-based approach (using Assistants API)
-      const result = await generateThreadBasedResponse(
-        threadId,
-        expertPrompt,
-        attachments,
-        text,
-        intentClassification
-      );
-      responseText = result.responseText;
-      uiControlCommands = result.uiControlCommands;
-    } else {
-      // Direct completion approach (faster)
-      const result = await generateDirectCompletionResponse(
-        threadId,
-        expertPrompt,
-        formattedUserMessage,
-        conversationHistory,
-        attachments,
-        text,
-        intentClassification
-      );
-      responseText = result.responseText;
-      uiControlCommands = result.uiControlCommands;
-    }
+    // Step 7: Generate response using Claude
+    const result = await generateClaudeResponse(
+      threadId,
+      expertPrompt,
+      attachments,
+      text,
+      intentClassification,
+      formattedUserMessage
+    );
+    
+    const responseText = result.responseText;
+    const uiControlCommands = result.uiControlCommands;
 
     // Process the AI response (adds prefix, extracts UI controls)
-    return processAIResponse(
+    const processedResponse = processAIResponse(
       responseText,
       uiControlCommands,
       attachments, 
       text, 
       intentClassification
     );
+    
+    const totalDuration = Date.now() - startTime;
+    logger.info(`Total AI response generation completed in ${totalDuration}ms`);
+    
+    return processedResponse;
   } catch (error) {
-    logger.error('Error generating AI response:', error);
+    const errorDuration = Date.now() - startTime;
+    logger.error(`Error generating AI response (after ${errorDuration}ms):`, error);
     throw error;
   }
 }
@@ -375,125 +398,112 @@ export async function generateAIResponse(
     // Format the user message with attachment details
     const formattedUserMessage = formatUserMessage(text, attachments);
 
-    // Create a temporary thread
-    const thread = await openai.beta.threads.create();
+    // Convert chatHistory to our internal format
+    const internalMessages: ChatCompletionMessageParam[] = chatHistory.map(msg => ({
+      role: msg.role === 'assistant' ? 'assistant' : 'user',
+      content: msg.content
+    }));
 
-    // Add previous messages to the thread
-    if (chatHistory && chatHistory.length > 0) {
-      for (const msg of chatHistory) {
-        await openai.beta.threads.messages.create(thread.id, {
-          role: msg.role === 'assistant' ? 'assistant' : 'user',
-          content: msg.content
-        });
-      }
-    }
-
-    // Add the expert system prompt
-    await openai.beta.threads.messages.create(thread.id, {
-      role: 'user',
-      content: `[SYSTEM PROMPT - NOT VISIBLE TO USER]\n${expertPrompt}\n[END SYSTEM PROMPT]`
-    });
-
-    // Add the current user message to the thread
-    await openai.beta.threads.messages.create(thread.id, {
+    // Add current user message
+    internalMessages.push({
       role: 'user',
       content: formattedUserMessage
     });
 
-    // Determine which tools to enable
-    const tools = [...getAllTools()];
-
-    // Run the assistant
-    const run = await openai.beta.threads.runs.create(thread.id, {
-      assistant_id: ASSISTANT_ID,
-      tools,
-    });
-
-    // Process the run and tool calls
-    let runStatus = await openai.beta.threads.runs.retrieve(thread.id, run.id);
-    let uiControlCommands = null;
-
-    // Wait for completion or tool calls
-    while (
-      !['completed', 'failed', 'cancelled', 'expired'].includes(runStatus.status) &&
-      runStatus.status !== 'requires_action'
-      ) {
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      runStatus = await openai.beta.threads.runs.retrieve(thread.id, run.id);
-    }
-
-    // Handle tool calls
-    if (runStatus.status === 'requires_action') {
-      if (
-        runStatus.required_action &&
-        runStatus.required_action.type === 'submit_tool_outputs' &&
-        runStatus.required_action.submit_tool_outputs.tool_calls
-      ) {
-        const toolCalls = runStatus.required_action.submit_tool_outputs.tool_calls;
-
-        // Process the tool calls
-        const { toolResults, uiControlCommands: commands } = await handleToolCalls(
-          toolCalls,
-          attachments,
-          text
-        );
-
-        uiControlCommands = commands;
-
-        // Submit tool outputs
-        await openai.beta.threads.runs.submitToolOutputs(
-          thread.id,
-          run.id,
-          { tool_outputs: toolResults }
-        );
-
-        // Continue polling
-        while (
-          !['completed', 'failed', 'cancelled', 'expired'].includes(runStatus.status)
-          ) {
-          await new Promise(resolve => setTimeout(resolve, 1000));
-          runStatus = await openai.beta.threads.runs.retrieve(thread.id, run.id);
-        }
+    // Process attachments to Claude format
+    let attachmentBlocks: any[] = [];
+    if (attachments && attachments.length > 0) {
+      try {
+        attachmentBlocks = await convertAttachmentsToClaudeFormat(attachments);
+      } catch (error) {
+        logger.error('Error processing attachments for Claude:', error);
+        // Continue without attachments if there's an error
       }
     }
 
-    // Handle errors
-    if (runStatus.status !== 'completed') {
-      throw new Error(`Assistant run ${runStatus.status}: ${runStatus.last_error?.message || 'Unknown error'}`);
+    // Format messages for Claude API
+    const claudeMessages = formatMessagesForClaude(internalMessages, attachmentBlocks);
+
+    // Convert tools to Claude format
+    const claudeTools = convertToolsToClaudeFormat(getAllTools());
+
+    // Call Claude API
+    let responseText = '';
+    let uiControlCommands = null;
+
+    try {
+      // Using type assertion to bypass type checking
+      const response = await anthropic.messages.create({
+        model: CLAUDE_MODEL,
+        max_tokens: MAX_TOKENS,
+        messages: claudeMessages,
+        system: expertPrompt,
+        temperature: 0.7,
+        tools: claudeTools.length > 0 ? claudeTools as any : undefined
+      });
+
+      responseText = extractClaudeTextContent(response.content);
+
+      // Check if response has tool calls
+      if (hasToolCalls(response.content)) {
+        const toolCalls = extractToolCalls(response.content);
+        
+        if (toolCalls.length > 0) {
+          // Process the tool calls
+          const { toolResults, uiControlCommands: commands } = await handleToolCalls(
+            toolCalls,
+            attachments,
+            text
+          );
+
+          uiControlCommands = commands;
+
+          // Create follow-up messages
+          const followUpClaudeMessages = [...claudeMessages];
+
+          // Add assistant message with the initial response
+          followUpClaudeMessages.push({
+            role: 'assistant',
+            content: responseText
+          });
+
+          // Add tool results as a single user message
+          if (toolResults.length > 0) {
+            const toolResultsContent = toolResults.map(tool => 
+              `Tool Result for ${tool.tool_call_id}:\n${tool.output}`
+            ).join('\n\n');
+            
+            followUpClaudeMessages.push({
+              role: 'user',
+              content: toolResultsContent
+            });
+          }
+
+          // Call Claude API again with tool results
+          const finalResponse = await anthropic.messages.create({
+            model: CLAUDE_MODEL,
+            max_tokens: MAX_TOKENS,
+            messages: followUpClaudeMessages,
+            system: expertPrompt,
+            temperature: 0.7
+          });
+
+          responseText = extractClaudeTextContent(finalResponse.content);
+        }
+      }
+    } catch (error) {
+      logger.error('Error calling Claude API:', error);
+      responseText = "I'm sorry, I encountered an error processing your request. Please try again.";
     }
-
-    // Get the response
-    const messages = await openai.beta.threads.messages.list(thread.id, {
-      order: 'desc',
-      limit: 1
-    });
-
-    const latestMessage = messages.data.find(msg => msg.role === 'assistant');
-
-    if (!latestMessage || !latestMessage.content || !latestMessage.content.length) {
-      throw new Error('No response received from assistant');
-    }
-
-    // Extract text content
-    const responseText = extractTextContent(latestMessage.content);
 
     // Process the AI response
-    const result = processAIResponse(
+    return processAIResponse(
       responseText,
       uiControlCommands,
       attachments, 
       text, 
       intentClassification
     );
-
-    // Clean up the temporary thread
-    try {
-      await openai.beta.threads.del(thread.id);
-    } catch (cleanupError) {
-      logger.warn(`Error cleaning up temporary thread ${thread.id}:`, cleanupError);
-    }
-
-    return result;
   } catch (error) {
     logger.error('Error in legacy generateAIResponse:', error);
     return {

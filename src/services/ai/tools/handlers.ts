@@ -1,5 +1,5 @@
 /**
- * @file Main tool handler for OpenAI Assistant API
+ * @file Main tool handler for Claude API
  * Routes tool calls to appropriate specialized handlers
  */
 
@@ -13,7 +13,7 @@ import handleUIControlToolCall from './uiControlToolHandler';
  * Centralized error handler for tool call errors
  * @param toolCallId - The ID of the tool call
  * @param error - The error that occurred
- * @returns Formatted error response for the OpenAI API
+ * @returns Formatted error response
  */
 function handleToolError(toolCallId: string, error: unknown): any {
   const errorMessage = error instanceof Error ? error.message : 'Unknown error';
@@ -34,22 +34,23 @@ function handleToolError(toolCallId: string, error: unknown): any {
 
 /**
  * Process a tool call and parse its arguments
- * @param toolCall - The tool call object from OpenAI
+ * @param toolCall - The tool call object from Claude
  * @returns Parsed arguments or throws an error
  */
 function parseToolCallArguments(toolCall: any): any {
   try {
-    return JSON.parse(toolCall.function.arguments);
+    // Claude's tool_use.input is already parsed into an object
+    return toolCall.input;
   } catch (error) {
     throw new Error(`Failed to parse tool arguments: ${error instanceof Error ? error.message : 'Invalid JSON'}`);
   }
 }
 
 /**
- * Handle all tool calls from OpenAI
+ * Handle all tool calls from Claude
  * Routes each tool call to its specialized handler
  * 
- * @param toolCalls - Array of tool calls from OpenAI
+ * @param toolCalls - Array of tool calls from Claude
  * @param attachments - User message attachments
  * @param text - User message text
  * @returns Processed tool responses and UI control commands
@@ -65,7 +66,7 @@ async function handleToolCalls(
   // Process each tool call in parallel for efficiency
   const resultPromises = toolCalls.map(async (toolCall) => {
     const toolCallId = toolCall.id;
-    const functionName = toolCall.function.name;
+    const functionName = toolCall.name; // Claude uses 'name' instead of 'function.name'
     
     try {
       // Parse arguments once to avoid repeated parsing

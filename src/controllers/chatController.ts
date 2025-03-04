@@ -6,7 +6,6 @@ import { Server as SocketIOServer } from 'socket.io';
 import { Op } from 'sequelize';
 import { generateAIResponseForChat, MessageAttachment } from '../services/ai';
 import { processAIMessage } from '../utils/aiMessageProcessor';
-// import pdfService from '../services/document';
 import threadManager from '../services/ai/threadManagerService';
 
 interface AuthenticatedRequest extends Request {
@@ -46,11 +45,11 @@ const chatController = {
 				clientId: clientId || null,
 			});
 
-			// Create a new OpenAI thread for this chat
+			// Create a thread for this chat in Claude's system
 			try {
 				await threadManager.createThread(chat.id);
 			} catch (threadError) {
-				console.error('Error creating OpenAI thread:', threadError);
+				console.error('Error creating Claude thread:', threadError);
 				// Continue even if thread creation fails - it will be created later
 			}
 
@@ -67,7 +66,7 @@ const chatController = {
 				});
 
 				try {
-					// Generate AI response using the thread-based approach
+					// Generate AI response 
 					const { responseText, uiControlJSON } = await generateAIResponseForChat(
 						chat.id,
 						initialMessage,
@@ -251,12 +250,21 @@ const chatController = {
 				return;
 			}
 
-			// Delete the OpenAI thread if it exists
+			// Delete the thread if it exists (could be OpenAI or Claude)
 			if (chat.openaiThreadId) {
 				try {
 					await threadManager.deleteThread(chat.openaiThreadId);
 				} catch (threadError) {
 					console.error(`Error deleting OpenAI thread ${chat.openaiThreadId}:`, threadError);
+					// Continue with deletion even if thread deletion fails
+				}
+			}
+			
+			if (chat.claudeThreadId) {
+				try {
+					await threadManager.deleteThread(chat.claudeThreadId);
+				} catch (threadError) {
+					console.error(`Error deleting Claude thread ${chat.claudeThreadId}:`, threadError);
 					// Continue with deletion even if thread deletion fails
 				}
 			}
@@ -288,7 +296,7 @@ const chatController = {
 			// Chat validation
 			const chat = await Chat.findOne({
 				where: { id: chatId, userId },
-				attributes: ['id', 'title', 'settings', 'messageCount', 'lastMessage', 'openaiThreadId']
+				attributes: ['id', 'title', 'settings', 'messageCount', 'lastMessage', 'openaiThreadId', 'claudeThreadId']
 			});
 
 			if (!chat) {
@@ -308,14 +316,11 @@ const chatController = {
 			console.log(`[Chat: ${chatId}] Processing user message: ${text.substring(0, 50)}${text.length > 50 ? '...' : ''}`);
 			console.log(`[Chat: ${chatId}] Attachments count:`, attachments.length);
 
-			// Pre-process file attachments to extract PDF content if needed
+			// Pre-process file attachments if needed
 			const typedAttachments = (attachments || []) as MessageAttachment[];
-			// const fileAttachments = typedAttachments.filter(
-			// 	(a: any) => a.type === 'file' && a.mimeType === 'application/pdf'
-			// );
 
 			try {
-				// Generate AI response using the thread-based approach
+				// Generate AI response using Claude
 				const { responseText, uiControlJSON } = await generateAIResponseForChat(
 					chatId,
 					text,
@@ -400,7 +405,6 @@ const chatController = {
 		}
 	},
 
-	// Update chat client
 	// Update chat client with context synchronization
 	async updateChatClient(req: Request, res: Response): Promise<void> {
 		const authenticatedReq = req as AuthenticatedRequest;
@@ -433,8 +437,8 @@ const chatController = {
 			await chat.save();
 			console.log(`Updated chat ${chatId} with clientId ${clientId}`);
 
-			// If client is changing and we have a thread, update client context
-			if (isClientChanging && chat.openaiThreadId) {
+			// If client is changing, update client context
+			if (isClientChanging) {
 				try {
 					// Update client context in the thread
 					await threadManager.updateClientContextInThread(chatId);
@@ -452,9 +456,7 @@ const chatController = {
 		}
 	},
 
-	// Add this method to chatController.ts
-
-// Refresh client context in a chat thread
+	// Refresh client context in a chat thread
 	async refreshClientContext(req: Request, res: Response): Promise<void> {
 		const authenticatedReq = req as AuthenticatedRequest;
 		try {
@@ -570,7 +572,8 @@ const chatController = {
 		}
 	},
 
-	// Force sync the OpenAI thread with the chat history
+	// Force sync the thread with the chat history
+	// For Claude, this simply ensures we have a thread ID
 	async syncChatThread(req: Request, res: Response): Promise<void> {
 		const authenticatedReq = req as AuthenticatedRequest;
 		try {
