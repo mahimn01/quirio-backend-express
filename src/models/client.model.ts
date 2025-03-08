@@ -97,13 +97,13 @@ import {
 	preferredLocations?: string[];
   
 	@Column({
-	  type: DataType.INTEGER,
+	  type: DataType.DOUBLE,
 	  allowNull: true,
 	})
 	desiredBedrooms?: number;
   
 	@Column({
-	  type: DataType.INTEGER,
+	  type: DataType.DOUBLE,
 	  allowNull: true,
 	})
 	desiredBathrooms?: number;

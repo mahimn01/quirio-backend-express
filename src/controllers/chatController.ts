@@ -1,628 +1,722 @@
-// controllers/chatController.ts
+/**
+ * @file chatController.ts
+ * Enterprise-grade chat controller with streaming and tool support
+ */
+
 import { Request, Response } from 'express';
 import { Chat } from '../models/chat.model';
 import { Message } from '../models/message.model';
 import { Server as SocketIOServer } from 'socket.io';
 import { Op } from 'sequelize';
-import { generateAIResponseForChat, MessageAttachment } from '../services/ai';
+import { generateAIResponseForChat } from '../services/ai/assistantService';
+import { MessageAttachment, StreamingOptions } from '../services/ai/types';
 import { processAIMessage } from '../utils/aiMessageProcessor';
 import threadManager from '../services/ai/threadManagerService';
 import logger from '../lib/logger';
+import { EventEmitter } from 'events';
+
+const sseEmitter = new EventEmitter();
 
 interface AuthenticatedRequest extends Request {
-	user: {
-		userId: string;
-	};
-	io?: SocketIOServer;
+  user: { userId: string };
+  io?: SocketIOServer;
+}
+
+interface StreamOptions {
+  enabled: boolean;
+  clientId?: string;
+}
+
+/**
+ * Save completed message to database with proper error handling
+ */
+async function saveCompletedMessage(
+  chatId: string,
+  text: string,
+  uiControls: any = null,
+  status: 'sending' | 'sent' | 'error' = 'sent',
+): Promise<Message> {
+  try {
+    let messageText = text;
+    if (uiControls) {
+      const uiControlsJson = JSON.stringify(uiControls, null, 2);
+      messageText += `\n\n\`\`\`json\n${uiControlsJson}\n\`\`\``;
+    }
+
+    const botMessage = await Message.create({
+      chatId,
+      text: messageText,
+      isBot: true,
+      status,
+    });
+
+    const chat = await Chat.findByPk(chatId);
+    if (chat) {
+      chat.lastMessage = text.substring(0, 255);
+      chat.messageCount = (chat.messageCount || 0) + 1;
+      await chat.save();
+    }
+
+    return botMessage;
+  } catch (error) {
+    logger.error('Error saving completed message:', error);
+    throw error;
+  }
+}
+
+/**
+ * Handle streaming response with SSE and proper tool call integration
+ */
+async function handleStreamingResponse(
+  req: Request,
+  res: Response,
+  chatId: string,
+  text: string,
+  attachments: MessageAttachment[],
+  userMessage: Message,
+  streamOptions: StreamOptions,
+): Promise<void> {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+
+  const sendEvent = (event: string, data: any) => {
+    res.write(`event: ${event}\n`);
+    res.write(`data: ${JSON.stringify(data)}\n\n`);
+    if ((res as any).flush) (res as any).flush();
+  };
+
+  let finalMessageText = '';
+  let finalUiControls: any = null;
+  let messageStatus: 'sending' | 'sent' | 'error' = 'sending';
+  let connectionClosed = false;
+
+  req.on('close', () => {
+    connectionClosed = true;
+    logger.info(`SSE connection closed for chat ${chatId}`);
+  });
+
+  sendEvent('start', {
+    chatId,
+    messageId: userMessage.id,
+    timestamp: Date.now(),
+  });
+
+  const streamingCallbacks: StreamingOptions = {
+    onStart: () => {
+      if (connectionClosed) return;
+      sendEvent('thinking', { message: 'Assistant is processing...' });
+    },
+    onChunk: (chunk, fullText) => {
+      if (connectionClosed) return;
+      sendEvent('chunk', { text: chunk, fullText });
+      finalMessageText = fullText;
+    },
+    onToolCall: (toolCall) => {
+      if (connectionClosed) return;
+      sendEvent('tool_call_start', {
+        id: toolCall.id,
+        name: toolCall.name,
+        message: `Processing ${toolCall.name.replace(/_/g, ' ')}...`,
+      });
+    },
+    onToolCallUpdate: (toolCall) => {
+      if (connectionClosed) return;
+      sendEvent('tool_call_update', {
+        id: toolCall.id,
+        name: toolCall.name,
+        status: toolCall.status,
+      });
+    },
+    onToolCallComplete: (toolCall) => {
+      if (connectionClosed) return;
+      sendEvent('tool_call_complete', {
+        id: toolCall.id,
+        name: toolCall.name,
+        message: `Completed ${toolCall.name.replace(/_/g, ' ')}`,
+      });
+    },
+    onFollowUpStart: () => {
+      if (connectionClosed) return;
+      sendEvent('followup_start', {
+        message: 'Generating final response...',
+      });
+      finalMessageText = '';
+    },
+    onComplete: async (fullMessage) => {
+      if (connectionClosed) return;
+      const processedMessage = processAIMessage(finalMessageText);
+      finalMessageText = processedMessage.text;
+      finalUiControls = processedMessage.uiControls;
+      messageStatus = 'sent';
+
+      sendEvent('complete', {
+        text: finalMessageText,
+        uiControls: finalUiControls,
+      });
+
+      const botMessage = await saveCompletedMessage(
+        chatId,
+        finalMessageText,
+        finalUiControls,
+      );
+      sendEvent('saved', { messageId: botMessage.id });
+      sendEvent('end', { timestamp: Date.now() });
+      res.end();
+    },
+    onFollowUpComplete: async (fullMessage) => {
+      if (connectionClosed) return;
+      const processedMessage = processAIMessage(finalMessageText);
+      finalMessageText = processedMessage.text;
+      finalUiControls = processedMessage.uiControls;
+      messageStatus = 'sent';
+
+      sendEvent('complete', {
+        text: finalMessageText,
+        uiControls: finalUiControls,
+      });
+
+      const botMessage = await saveCompletedMessage(
+        chatId,
+        finalMessageText,
+        finalUiControls,
+      );
+      sendEvent('saved', { messageId: botMessage.id });
+      sendEvent('end', { timestamp: Date.now() });
+      res.end();
+    },
+    onError: async (error) => {
+      if (connectionClosed) return;
+      logger.error('Streaming error:', error);
+      messageStatus = 'error';
+
+      sendEvent('error', {
+        message: 'Error occurred during processing',
+        details: error instanceof Error ? error.message : 'Unknown error',
+      });
+
+      const fallbackText = 'I apologize, an error occurred. Please try again.';
+      const botMessage = await saveCompletedMessage(
+        chatId,
+        fallbackText,
+        null,
+        'error',
+      );
+      sendEvent('saved', { messageId: botMessage.id });
+      sendEvent('end', { timestamp: Date.now() });
+      res.end();
+    },
+  };
+
+  try {
+    await generateAIResponseForChat(chatId, text, attachments, streamingCallbacks);
+  } catch (error) {
+    streamingCallbacks.onError?.(error);
+  }
+}
+
+/**
+ * Handle standard non-streaming response
+ */
+async function handleStandardResponse(
+  res: Response,
+  req: Request,
+  chatId: string,
+  text: string,
+  attachments: MessageAttachment[],
+  userMessage: Message,
+  chat: Chat,
+): Promise<void> {
+  const startTime = Date.now();
+
+  try {
+    const { responseText, uiControlJSON } = await generateAIResponseForChat(
+      chatId,
+      text,
+      attachments,
+    );
+    const processedMessage = processAIMessage(responseText);
+    let botMessageText = processedMessage.text;
+
+    if (uiControlJSON && Object.keys(uiControlJSON).length > 0) {
+      const jsonString =
+        typeof uiControlJSON === 'string'
+          ? uiControlJSON
+          : JSON.stringify(uiControlJSON, null, 2);
+      botMessageText += `\n\n\`\`\`json\n${jsonString}\n\`\`\``;
+    }
+
+    const botMessage = await Message.create({
+      chatId,
+      text: botMessageText,
+      isBot: true,
+      status: 'sent',
+    });
+
+    chat.lastMessage = botMessageText.substring(0, 255);
+    chat.messageCount = (chat.messageCount || 0) + 2;
+    await chat.save();
+
+    const authenticatedReq = req as AuthenticatedRequest;
+    if (authenticatedReq.io) {
+      authenticatedReq.io.to(chatId).emit('newMessage', userMessage.toJSON());
+      authenticatedReq.io.to(chatId).emit('newMessage', botMessage.toJSON());
+    }
+
+    logger.info(`AI response generated in ${Date.now() - startTime}ms`);
+    res.status(201).json({
+      userMessage: userMessage.toJSON(),
+      botMessage: botMessage.toJSON(),
+    });
+  } catch (error) {
+    logger.error('Error generating AI response:', error);
+    const fallbackMessage = await Message.create({
+      chatId,
+      text: 'I apologize, an error occurred. Please try again.',
+      isBot: true,
+      status: 'error',
+    });
+
+    chat.messageCount = (chat.messageCount || 0) + 2;
+    await chat.save();
+
+    res.status(201).json({
+      userMessage: userMessage.toJSON(),
+      botMessage: fallbackMessage.toJSON(),
+      error: 'AI processing error',
+    });
+  }
 }
 
 const chatController = {
-	// Create a new chat
-	async createChat(req: Request, res: Response): Promise<void> {
-		const authenticatedReq = req as AuthenticatedRequest;
-		try {
-			const {
-				title,
-				initialMessage,
-				initialAttachments,
-				clientId,
-				settings,
-			} = req.body;
-			const userId = authenticatedReq.user.userId;
-
-			if (!title) {
-				res.status(400).json({ error: 'Title is required' });
-				return;
-			}
-
-			const chat = await Chat.create({
-				title,
-				userId,
-				lastMessage: initialMessage ? initialMessage.substring(0, 255) : '',
-				messageCount: initialMessage ? 2 : 0,
-				settings: settings || {
-					tools: { enabled: true, selectedTools: [] },
-				},
-				clientId: clientId || null,
-			});
-
-			// Create a thread for this chat in Claude's system
-			try {
-				await threadManager.createThread(chat.id);
-			} catch (threadError) {
-				console.error('Error creating Claude thread:', threadError);
-				// Continue even if thread creation fails - it will be created later
-			}
-
-			let userMessage = null;
-			let botMessage = null;
-
-			if (initialMessage) {
-				userMessage = await Message.create({
-					chatId: chat.id,
-					text: initialMessage,
-					isBot: false,
-					attachments: initialAttachments || [],
-					status: 'sent',
-				});
-
-				try {
-					// Generate AI response 
-					const { responseText, uiControlJSON } = await generateAIResponseForChat(
-						chat.id,
-						initialMessage,
-						initialAttachments || []
-					);
-
-					// Create bot message with the AI response
-					const botMessageText = uiControlJSON
-						? `${responseText.trim()}\n\n${uiControlJSON}`
-						: responseText.trim();
-
-					botMessage = await Message.create({
-						chatId: chat.id,
-						text: botMessageText,
-						isBot: true,
-						status: 'sent',
-					});
-				} catch (aiError) {
-					console.error('Error generating initial AI response:', aiError);
-
-					// Fallback greeting if AI response fails
-					const greeting = initialAttachments && initialAttachments.length > 0
-						? "Thanks for sharing! I'm your real estate assistant. How can I help you today?"
-						: "Hello! I'm your real estate assistant. How can I help you today?";
-
-					botMessage = await Message.create({
-						chatId: chat.id,
-						text: greeting,
-						isBot: true,
-						status: 'sent',
-					});
-				}
-
-				chat.lastMessage = botMessage.text.substring(0, 255); // Truncate if needed
-				await chat.save();
-
-				if (authenticatedReq.io) {
-					authenticatedReq.io
-						.to(chat.id)
-						.emit('newMessage', userMessage.toJSON());
-					authenticatedReq.io
-						.to(chat.id)
-						.emit('newMessage', botMessage.toJSON());
-				}
-			}
-
-			res.status(201).json({ chatId: chat.id, userMessage, botMessage });
-		} catch (error) {
-			console.error('Error creating chat:', error);
-			res.status(500).json({ error: 'Failed to create chat' });
-		}
-	},
-
-	// Get all chats for a user
-	async getChats(req: Request, res: Response): Promise<void> {
-		const authenticatedReq = req as AuthenticatedRequest;
-		try {
-			const userId = authenticatedReq.user.userId;
-			const chats = await Chat.findAll({
-				where: { userId },
-				order: [['updatedAt', 'DESC']],
-			});
-			res.json(chats);
-		} catch (error) {
-			console.error('Error fetching chats:', error);
-			res.status(500).json({ error: 'Failed to fetch chats' });
-		}
-	},
-
-	// Get a specific chat
-	async getChat(req: Request, res: Response): Promise<void> {
-		const authenticatedReq = req as AuthenticatedRequest;
-		try {
-			const { chatId } = req.params;
-			const userId = authenticatedReq.user.userId;
-			const chat = await Chat.findOne({
-				where: { id: chatId, userId },
-			});
-			if (!chat) {
-				res.status(404).json({ error: 'Chat not found' });
-				return;
-			}
-			res.json(chat);
-		} catch (error) {
-			console.error('Error fetching chat:', error);
-			res.status(500).json({ error: 'Failed to fetch chat' });
-		}
-	},
-
-	// Update chat information
-	async updateChat(req: Request, res: Response): Promise<void> {
-		const authenticatedReq = req as AuthenticatedRequest;
-		try {
-			const { chatId } = req.params;
-			const { title, settings } = req.body;
-			const userId = authenticatedReq.user.userId;
-			const chat = await Chat.findOne({
-				where: { id: chatId, userId },
-			});
-			if (!chat) {
-				res.status(404).json({ error: 'Chat not found' });
-				return;
-			}
-			if (title) chat.title = title;
-			if (settings) chat.settings = { ...chat.settings, ...settings };
-			await chat.save();
-			res.json(chat);
-		} catch (error) {
-			console.error('Error updating chat:', error);
-			res.status(500).json({ error: 'Failed to update chat' });
-		}
-	},
-
-	// Update chat settings
-	async updateChatSettings(req: Request, res: Response): Promise<void> {
-		const authenticatedReq = req as AuthenticatedRequest;
-		try {
-			const { chatId } = req.params;
-			const { settings } = req.body;
-			const userId = authenticatedReq.user.userId;
-			const chat = await Chat.findOne({
-				where: { id: chatId, userId },
-			});
-			if (!chat) {
-				res.status(404).json({ error: 'Chat not found' });
-				return;
-			}
-			chat.settings = { ...chat.settings, ...settings };
-			await chat.save();
-			res.json(chat);
-		} catch (error) {
-			console.error('Error updating chat settings:', error);
-			res.status(500).json({ error: 'Failed to update chat settings' });
-		}
-	},
-
-	// Update chat tools
-	async updateChatTools(req: Request, res: Response): Promise<void> {
-		const authenticatedReq = req as AuthenticatedRequest;
-		try {
-			const { chatId } = req.params;
-			const { tools } = req.body;
-			const userId = authenticatedReq.user.userId;
-			const chat = await Chat.findOne({
-				where: { id: chatId, userId },
-			});
-			if (!chat) {
-				res.status(404).json({ error: 'Chat not found' });
-				return;
-			}
-
-			// Ensure tools is always enabled to allow AI to use tools
-			const updatedTools = {
-				...tools,
-				enabled: true
-			};
-
-			chat.settings = {
-				...chat.settings,
-				tools: { ...chat.settings.tools, ...updatedTools },
-			};
-			await chat.save();
-			res.json(chat);
-		} catch (error) {
-			console.error('Error updating chat tools:', error);
-			res.status(500).json({ error: 'Failed to update chat tools' });
-		}
-	},
-
-	// Delete a chat
-	async deleteChat(req: Request, res: Response): Promise<void> {
-		const authenticatedReq = req as AuthenticatedRequest;
-		try {
-			const { chatId } = req.params;
-			const userId = authenticatedReq.user.userId;
-			const chat = await Chat.findOne({
-				where: { id: chatId, userId },
-			});
-			if (!chat) {
-				res.status(404).json({ error: 'Chat not found' });
-				return;
-			}
-
-			// Delete the thread if it exists (could be OpenAI or Claude)
-			if (chat.openaiThreadId) {
-				try {
-					await threadManager.deleteThread(chat.openaiThreadId);
-				} catch (threadError) {
-					console.error(`Error deleting OpenAI thread ${chat.openaiThreadId}:`, threadError);
-					// Continue with deletion even if thread deletion fails
-				}
-			}
-			
-			if (chat.claudeThreadId) {
-				try {
-					await threadManager.deleteThread(chat.claudeThreadId);
-				} catch (threadError) {
-					console.error(`Error deleting Claude thread ${chat.claudeThreadId}:`, threadError);
-					// Continue with deletion even if thread deletion fails
-				}
-			}
-
-			await chat.destroy();
-			res.json({ message: 'Chat deleted successfully' });
-		} catch (error) {
-			console.error('Error deleting chat:', error);
-			res.status(500).json({ error: 'Failed to delete chat' });
-		}
-	},
-
-	// Enhanced method to add messages with improved AI and thread-based context
-	async addMessage(req: Request, res: Response): Promise<void> {
-		const authenticatedReq = req as AuthenticatedRequest;
-		const startTime = Date.now();
-
-		try {
-			const { chatId } = req.params;
-			const { text, attachments = [] } = req.body;
-			logger.info(`[Chat: ${chatId}] Processing user message: ${text.substring(0, 50)}${text.length > 50 ? '...' : ''}`);
-			logger.info(`[Chat: ${chatId}] Attachments count:`, attachments.length);
-			// Print detailed information about each attachment
-			if (attachments && attachments.length > 0) {
-				console.log(`[Chat: ${chatId}] Detailed attachment information:`);
-				attachments.forEach((attachment: MessageAttachment, index: number) => {
-					console.log(`Attachment ${index + 1}:`, JSON.stringify(attachment, null, 2));
-					// Log specific properties that might be relevant
-					const keys = Object.keys(attachment);
-					console.log(`Properties: ${keys.join(', ')}`);
-					if (attachment.filename) console.log(`Filename: ${attachment.filename}`);
-					if (attachment.fileType) console.log(`File type: ${attachment.fileType}`);
-					if (attachment.fileSize) console.log(`File size: ${attachment.fileSize}`);
-					if (attachment.url) console.log(`URL: ${attachment.url}`);
-					if (attachment.data) console.log(`Has data: ${!!attachment.data}`);
-					if (attachment.metadata) console.log(`Metadata: ${JSON.stringify(attachment.metadata)}`);
-				});
-			}
-			const userId = authenticatedReq.user.userId;
-
-			// Input validation
-			if (!text || typeof text !== 'string') {
-				res.status(400).json({ error: 'Message text is required and must be a string' });
-				return;
-			}
-
-			// Chat validation
-			const chat = await Chat.findOne({
-				where: { id: chatId, userId },
-				attributes: ['id', 'title', 'settings', 'messageCount', 'lastMessage', 'openaiThreadId', 'claudeThreadId']
-			});
-
-			if (!chat) {
-				res.status(404).json({ error: 'Chat not found' });
-				return;
-			}
-
-			// Create user message
-			const userMessage = await Message.create({
-				chatId,
-				text,
-				isBot: false,
-				attachments: attachments || [],
-				status: 'sent',
-			});
-
-			console.log(`[Chat: ${chatId}] Processing user message: ${text.substring(0, 50)}${text.length > 50 ? '...' : ''}`);
-			console.log(`[Chat: ${chatId}] Attachments count:`, attachments.length);
-
-			// Pre-process file attachments if needed
-			const typedAttachments = (attachments || []) as MessageAttachment[];
-
-			try {
-				// Generate AI response using Claude
-				const { responseText, uiControlJSON } = await generateAIResponseForChat(
-					chatId,
-					text,
-					typedAttachments
-				);
-
-				// Clean up response text to prevent any potential issues
-				const sanitizedResponseText = responseText.trim();
-
-				// Process the AI message to extract UI controls
-				const processedMessage = processAIMessage(sanitizedResponseText);
-
-				// Build the final bot message
-				let botMessageText = processedMessage.text;
-
-				// If we have UI controls, either from JSON in the message or from tool calls
-				if (uiControlJSON && uiControlJSON.length > 0) {
-					// Append UI control JSON as a code block
-					botMessageText += `\n\n${uiControlJSON}`;
-				}
-
-				// Create bot message with the AI response
-				const botMessage = await Message.create({
-					chatId,
-					text: botMessageText,
-					isBot: true,
-					status: 'sent',
-				});
-
-				// Update chat metadata
-				chat.lastMessage = processedMessage.text.substring(0, 255); // Truncate for database
-				chat.messageCount = (chat.messageCount || 0) + 2;
-				await chat.save();
-
-				// Emit to socket if available
-				if (authenticatedReq.io) {
-					authenticatedReq.io
-						.to(chatId)
-						.emit('newMessage', userMessage.toJSON());
-					authenticatedReq.io
-						.to(chatId)
-						.emit('newMessage', botMessage.toJSON());
-				}
-
-				// Log performance metrics
-				const duration = Date.now() - startTime;
-				console.log(`[Chat: ${chatId}] AI response generated in ${duration}ms`);
-
-				// Send response with consistent structure
-				res.status(201).json({
-					userMessage: userMessage.toJSON(),
-					botMessage: botMessage.toJSON(),
-				});
-			} catch (aiError) {
-				console.error('Error generating AI response:', aiError);
-
-				// Create a fallback bot message
-				const fallbackMessage = await Message.create({
-					chatId,
-					text: "I'm sorry, I encountered an error processing your request. Please try again.",
-					isBot: true,
-					status: 'error',
-				});
-
-				// Update chat metadata
-				chat.messageCount = (chat.messageCount || 0) + 2;
-				await chat.save();
-
-				// Still return a valid response to the client
-				res.status(201).json({
-					userMessage: userMessage.toJSON(),
-					botMessage: fallbackMessage.toJSON(),
-					error: 'AI processing error',
-				});
-			}
-		} catch (error) {
-			console.error('Error in addMessage:', error);
-			res.status(500).json({
-				error: 'Failed to add message',
-				details: error instanceof Error ? error.message : 'Unknown error',
-			});
-		}
-	},
-
-	// Update chat client with context synchronization
-	async updateChatClient(req: Request, res: Response): Promise<void> {
-		const authenticatedReq = req as AuthenticatedRequest;
-		try {
-			const { chatId } = req.params;
-			const { clientId } = req.body;
-			const userId = authenticatedReq.user.userId;
-
-			const chat = await Chat.findOne({
-				where: { id: chatId, userId },
-			});
-
-			if (!chat) {
-				res.status(404).json({ error: 'Chat not found' });
-				return;
-			}
-
-			// Check if client ID is changing
-			const isClientChanging = chat.clientId !== clientId;
-
-			// Update the chat
-			chat.clientId = clientId || null;
-			chat.settings = {
-				...chat.settings,
-				clientContext: clientId
-					? { enabled: true, clientId, contextType: 'general' }
-					: { enabled: false, contextType: 'general' },
-			};
-
-			await chat.save();
-			console.log(`Updated chat ${chatId} with clientId ${clientId}`);
-
-			// If client is changing, update client context
-			if (isClientChanging) {
-				try {
-					// Update client context in the thread
-					await threadManager.updateClientContextInThread(chatId);
-					console.log(`Updated client context in thread for chat ${chatId}`);
-				} catch (threadError) {
-					console.error(`Error updating client context in thread for chat ${chatId}:`, threadError);
-					// Continue even if thread update fails
-				}
-			}
-
-			res.json(chat);
-		} catch (error) {
-			console.error('Error updating chat client:', error);
-			res.status(500).json({ error: 'Failed to update chat client' });
-		}
-	},
-
-	// Refresh client context in a chat thread
-	async refreshClientContext(req: Request, res: Response): Promise<void> {
-		const authenticatedReq = req as AuthenticatedRequest;
-		try {
-			const { chatId } = req.params;
-			const userId = authenticatedReq.user.userId;
-
-			const chat = await Chat.findOne({
-				where: { id: chatId, userId },
-			});
-
-			if (!chat) {
-				res.status(404).json({ error: 'Chat not found' });
-				return;
-			}
-
-			if (!chat.clientId) {
-				res.status(400).json({ error: 'Chat does not have an associated client' });
-				return;
-			}
-
-			// Update client context in the thread
-			await threadManager.updateClientContextInThread(chatId);
-
-			res.json({
-				message: 'Client context refreshed successfully',
-				chatId,
-				clientId: chat.clientId
-			});
-		} catch (error) {
-			console.error('Error refreshing client context:', error);
-			res.status(500).json({
-				error: 'Failed to refresh client context',
-				details: error instanceof Error ? error.message : 'Unknown error'
-			});
-		}
-	},
-
-	// Get messages for a chat
-	async getMessages(req: Request, res: Response): Promise<void> {
-		const authenticatedReq = req as AuthenticatedRequest;
-		try {
-			const { chatId } = req.params;
-			const userId = authenticatedReq.user.userId;
-
-			const chat = await Chat.findOne({
-				where: { id: chatId, userId },
-			});
-
-			if (!chat) {
-				res.status(404).json({ error: 'Chat not found' });
-				return;
-			}
-
-			const messages = await Message.findAll({
-				where: { chatId },
-				order: [['createdAt', 'ASC']],
-			});
-
-			// Process messages to extract UI controls from bot messages
-			const processedMessages = messages.map((message) => {
-				const messageJson = message.toJSON();
-
-				// For bot messages, check for UI controls
-				if (message.isBot && message.text) {
-					const { text, uiControls } = processAIMessage(message.text);
-
-					// If UI controls found, add them to the message
-					if (uiControls) {
-						return {
-							...messageJson,
-							text,
-							uiControls
-						};
-					}
-				}
-
-				return messageJson;
-			});
-
-			res.json(processedMessages);
-		} catch (error) {
-			console.error('Error fetching messages:', error);
-			res.status(500).json({ error: 'Failed to fetch messages' });
-		}
-	},
-
-	// Search chats
-	async searchChats(req: Request, res: Response): Promise<void> {
-		const authenticatedReq = req as AuthenticatedRequest;
-		try {
-			const { query } = req.query;
-			const userId = authenticatedReq.user.userId;
-
-			if (!query || typeof query !== 'string') {
-				res.status(400).json({ error: 'Search query is required' });
-				return;
-			}
-
-			const chats = await Chat.findAll({
-				where: {
-					userId,
-					[Op.or]: [
-						{ title: { [Op.iLike]: `%${query}%` } },
-						{ lastMessage: { [Op.iLike]: `%${query}%` } },
-					],
-				},
-			});
-
-			res.json(chats);
-		} catch (error) {
-			console.error('Error searching chats:', error);
-			res.status(500).json({ error: 'Failed to search chats' });
-		}
-	},
-
-	// Force sync the thread with the chat history
-	// For Claude, this simply ensures we have a thread ID
-	async syncChatThread(req: Request, res: Response): Promise<void> {
-		const authenticatedReq = req as AuthenticatedRequest;
-		try {
-			const { chatId } = req.params;
-			const userId = authenticatedReq.user.userId;
-
-			const chat = await Chat.findOne({
-				where: { id: chatId, userId },
-			});
-
-			if (!chat) {
-				res.status(404).json({ error: 'Chat not found' });
-				return;
-			}
-
-			// Sync the thread with chat history
-			const threadId = await threadManager.syncThreadWithChatHistory(chatId);
-
-			res.json({
-				message: 'Chat thread synchronized successfully',
-				threadId
-			});
-		} catch (error) {
-			console.error('Error syncing chat thread:', error);
-			res.status(500).json({
-				error: 'Failed to sync chat thread',
-				details: error instanceof Error ? error.message : 'Unknown error'
-			});
-		}
-	}
+  createChat: async (req: Request, res: Response): Promise<void> => {
+    const authenticatedReq = req as AuthenticatedRequest;
+    try {
+      const { title, initialMessage, initialAttachments, clientId, settings } = authenticatedReq.body;
+      const userId = authenticatedReq.user.userId;
+
+      if (!title) {
+        res.status(400).json({ error: 'Title is required' });
+        return;
+      }
+
+      const chat = await Chat.create({
+        title,
+        userId,
+        lastMessage: initialMessage?.substring(0, 255) || '',
+        messageCount: initialMessage ? 2 : 0,
+        settings: settings || { tools: { enabled: true, selectedTools: [] } },
+        clientId: clientId || null,
+      });
+
+      await threadManager.createThread(chat.id);
+
+      let userMessage: Message | null = null;
+      let botMessage: Message | null = null;
+
+      if (initialMessage) {
+        userMessage = await Message.create({
+          chatId: chat.id,
+          text: initialMessage,
+          isBot: false,
+          attachments: initialAttachments || [],
+          status: 'sent',
+        });
+
+        try {
+          const { responseText, uiControlJSON } = await generateAIResponseForChat(
+            chat.id,
+            initialMessage,
+            initialAttachments || [],
+          );
+          const botMessageText = uiControlJSON
+            ? `${responseText}\n\n\`\`\`json\n${JSON.stringify(uiControlJSON, null, 2)}\n\`\`\``
+            : responseText;
+
+          botMessage = await Message.create({
+            chatId: chat.id,
+            text: botMessageText,
+            isBot: true,
+            status: 'sent',
+          });
+
+          chat.lastMessage = botMessageText.substring(0, 255);
+          await chat.save();
+        } catch (error) {
+          logger.error('Error generating initial response:', error);
+          botMessage = await Message.create({
+            chatId: chat.id,
+            text: 'Hello! How can I assist you today?',
+            isBot: true,
+            status: 'sent',
+          });
+          chat.lastMessage = botMessage.text.substring(0, 255);
+          await chat.save();
+        }
+
+        if (authenticatedReq.io) {
+          authenticatedReq.io.to(chat.id).emit('newMessage', userMessage.toJSON());
+          authenticatedReq.io.to(chat.id).emit('newMessage', botMessage.toJSON());
+        }
+      }
+
+      res.status(201).json({ chatId: chat.id, userMessage, botMessage });
+    } catch (error) {
+      logger.error('Error creating chat:', error);
+      res.status(500).json({ error: 'Failed to create chat' });
+    }
+  },
+
+  getChats: async (req: Request, res: Response): Promise<void> => {
+    const authenticatedReq = req as AuthenticatedRequest;
+    try {
+      const userId = authenticatedReq.user.userId;
+      const chats = await Chat.findAll({
+        where: { userId },
+        order: [['updatedAt', 'DESC']],
+      });
+      res.json(chats);
+    } catch (error) {
+      logger.error('Error fetching chats:', error);
+      res.status(500).json({ error: 'Failed to fetch chats' });
+    }
+  },
+
+  getChat: async (req: Request, res: Response): Promise<void> => {
+    const authenticatedReq = req as AuthenticatedRequest;
+    try {
+      const { chatId } = authenticatedReq.params;
+      const userId = authenticatedReq.user.userId;
+      const chat = await Chat.findOne({ where: { id: chatId, userId } });
+      if (!chat) {
+        res.status(404).json({ error: 'Chat not found' });
+        return;
+      }
+      res.json(chat);
+    } catch (error) {
+      logger.error('Error fetching chat:', error);
+      res.status(500).json({ error: 'Failed to fetch chat' });
+    }
+  },
+
+  updateChat: async (req: Request, res: Response): Promise<void> => {
+    const authenticatedReq = req as AuthenticatedRequest;
+    try {
+      const { chatId } = authenticatedReq.params;
+      const { title, settings } = authenticatedReq.body;
+      const userId = authenticatedReq.user.userId;
+      const chat = await Chat.findOne({ where: { id: chatId, userId } });
+      if (!chat) {
+        res.status(404).json({ error: 'Chat not found' });
+        return;
+      }
+      if (title) chat.title = title;
+      if (settings) chat.settings = { ...chat.settings, ...settings };
+      await chat.save();
+      res.json(chat);
+    } catch (error) {
+      logger.error('Error updating chat:', error);
+      res.status(500).json({ error: 'Failed to update chat' });
+    }
+  },
+
+  updateChatSettings: async (req: Request, res: Response): Promise<void> => {
+    const authenticatedReq = req as AuthenticatedRequest;
+    try {
+      const { chatId } = authenticatedReq.params;
+      const { settings } = authenticatedReq.body;
+      const userId = authenticatedReq.user.userId;
+      const chat = await Chat.findOne({ where: { id: chatId, userId } });
+      if (!chat) {
+        res.status(404).json({ error: 'Chat not found' });
+        return;
+      }
+      chat.settings = { ...chat.settings, ...settings };
+      await chat.save();
+      res.json(chat);
+    } catch (error) {
+      logger.error('Error updating chat settings:', error);
+      res.status(500).json({ error: 'Failed to update chat settings' });
+    }
+  },
+
+  updateChatTools: async (req: Request, res: Response): Promise<void> => {
+    const authenticatedReq = req as AuthenticatedRequest;
+    try {
+      const { chatId } = authenticatedReq.params;
+      const { tools } = authenticatedReq.body;
+      const userId = authenticatedReq.user.userId;
+      const chat = await Chat.findOne({ where: { id: chatId, userId } });
+      if (!chat) {
+        res.status(404).json({ error: 'Chat not found' });
+        return;
+      }
+      chat.settings = {
+        ...chat.settings,
+        tools: { ...chat.settings.tools, ...tools, enabled: true },
+      };
+      await chat.save();
+      res.json(chat);
+    } catch (error) {
+      logger.error('Error updating chat tools:', error);
+      res.status(500).json({ error: 'Failed to update chat tools' });
+    }
+  },
+
+  deleteChat: async (req: Request, res: Response): Promise<void> => {
+    const authenticatedReq = req as AuthenticatedRequest;
+    try {
+      const { chatId } = authenticatedReq.params;
+      const userId = authenticatedReq.user.userId;
+      const chat = await Chat.findOne({ where: { id: chatId, userId } });
+      if (!chat) {
+        res.status(404).json({ error: 'Chat not found' });
+        return;
+      }
+
+      if (chat.openaiThreadId || chat.claudeThreadId) {
+        try {
+          const threadIdToDelete = chat.openaiThreadId || chat.claudeThreadId || '';
+          await threadManager.deleteThread(threadIdToDelete);
+        } catch (threadError) {
+          logger.error('Error deleting thread:', threadError);
+        }
+      }
+
+      await chat.destroy();
+      res.json({ message: 'Chat deleted successfully' });
+    } catch (error) {
+      logger.error('Error deleting chat:', error);
+      res.status(500).json({ error: 'Failed to delete chat' });
+    }
+  },
+
+  addMessage: async (req: Request, res: Response): Promise<void> => {
+    const authenticatedReq = req as AuthenticatedRequest;
+    try {
+      const { chatId } = authenticatedReq.params;
+      const { text, attachments = [], stream = false } = authenticatedReq.body;
+      const userId = authenticatedReq.user.userId;
+
+      if (!text || typeof text !== 'string') {
+        res.status(400).json({ error: 'Message text is required' });
+        return;
+      }
+
+      const chat = await Chat.findOne({ where: { id: chatId, userId } });
+      if (!chat) {
+        res.status(404).json({ error: 'Chat not found' });
+        return;
+      }
+
+      const userMessage = await Message.create({
+        chatId,
+        text,
+        isBot: false,
+        attachments,
+        status: 'sent',
+      });
+
+      const streamOptions: StreamOptions = {
+        enabled: stream,
+        clientId: `${chatId}-${Date.now()}`,
+      };
+      if (streamOptions.enabled) {
+        await handleStreamingResponse(
+          authenticatedReq,
+          res,
+          chatId,
+          text,
+          attachments,
+          userMessage,
+          streamOptions,
+        );
+      } else {
+        await handleStandardResponse(
+          res,
+          authenticatedReq,
+          chatId,
+          text,
+          attachments,
+          userMessage,
+          chat,
+        );
+      }
+    } catch (error) {
+      logger.error('Error adding message:', error);
+      res.status(500).json({ error: 'Failed to add message' });
+    }
+  },
+
+  updateChatClient: async (req: Request, res: Response): Promise<void> => {
+    const authenticatedReq = req as AuthenticatedRequest;
+    try {
+      const { chatId } = authenticatedReq.params;
+      const { clientId } = authenticatedReq.body;
+      const userId = authenticatedReq.user.userId;
+
+      const chat = await Chat.findOne({ where: { id: chatId, userId } });
+      if (!chat) {
+        res.status(404).json({ error: 'Chat not found' });
+        return;
+      }
+
+      const isClientChanging = chat.clientId !== clientId;
+      chat.clientId = clientId || null;
+      chat.settings = {
+        ...chat.settings,
+        clientContext: clientId
+          ? { enabled: true, clientId, contextType: 'general' }
+          : { enabled: false, contextType: 'general' },
+      };
+      await chat.save();
+
+      if (isClientChanging) {
+        await threadManager.updateClientContextInThread(chatId);
+      }
+
+      res.json(chat);
+    } catch (error) {
+      logger.error('Error updating chat client:', error);
+      res.status(500).json({ error: 'Failed to update chat client' });
+    }
+  },
+
+  refreshClientContext: async (req: Request, res: Response): Promise<void> => {
+    const authenticatedReq = req as AuthenticatedRequest;
+    try {
+      const { chatId } = authenticatedReq.params;
+      const userId = authenticatedReq.user.userId;
+
+      const chat = await Chat.findOne({ where: { id: chatId, userId } });
+      if (!chat) {
+        res.status(404).json({ error: 'Chat not found' });
+        return;
+      }
+      if (!chat.clientId) {
+        res.status(400).json({ error: 'No client associated with chat' });
+        return;
+      }
+
+      await threadManager.updateClientContextInThread(chatId);
+      res.json({ message: 'Client context refreshed', chatId, clientId: chat.clientId });
+    } catch (error) {
+      logger.error('Error refreshing client context:', error);
+      res.status(500).json({ error: 'Failed to refresh client context' });
+    }
+  },
+
+  getMessages: async (req: Request, res: Response): Promise<void> => {
+    const authenticatedReq = req as AuthenticatedRequest;
+    try {
+      const { chatId } = authenticatedReq.params;
+      const userId = authenticatedReq.user.userId;
+
+      const chat = await Chat.findOne({ where: { id: chatId, userId } });
+      if (!chat) {
+        res.status(404).json({ error: 'Chat not found' });
+        return;
+      }
+
+      const messages = await Message.findAll({
+        where: { chatId },
+        order: [['createdAt', 'ASC']],
+      });
+
+      const processedMessages = messages.map((message) => {
+        const messageJson = message.toJSON();
+        if (message.isBot && message.text) {
+          const { text, uiControls } = processAIMessage(message.text);
+          return uiControls ? { ...messageJson, text, uiControls } : messageJson;
+        }
+        return messageJson;
+      });
+
+      res.json(processedMessages);
+    } catch (error) {
+      logger.error('Error fetching messages:', error);
+      res.status(500).json({ error: 'Failed to fetch messages' });
+    }
+  },
+
+  searchChats: async (req: Request, res: Response): Promise<void> => {
+    const authenticatedReq = req as AuthenticatedRequest;
+    try {
+      const { query } = authenticatedReq.query;
+      const userId = authenticatedReq.user.userId;
+
+      if (!query || typeof query !== 'string') {
+        res.status(400).json({ error: 'Search query is required' });
+        return;
+      }
+
+      const chats = await Chat.findAll({
+        where: {
+          userId,
+          [Op.or]: [
+            { title: { [Op.iLike]: `%${query}%` } },
+            { lastMessage: { [Op.iLike]: `%${query}%` } },
+          ],
+        },
+      });
+
+      res.json(chats);
+    } catch (error) {
+      logger.error('Error searching chats:', error);
+      res.status(500).json({ error: 'Failed to search chats' });
+    }
+  },
+
+  setupSSEConnection: async (req: Request, res: Response): Promise<void> => {
+    const authenticatedReq = req as AuthenticatedRequest;
+    try {
+      const { chatId } = authenticatedReq.params;
+
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Connection', 'keep-alive');
+
+      const connectionId = `${chatId}-${Date.now()}`;
+      res.write(
+        `data: ${JSON.stringify({ connected: true, chatId, connectionId, timestamp: Date.now() })}\n\n`,
+      );
+
+      const eventHandler = (data: any) => {
+        if (data.chatId === chatId) {
+          res.write(`data: ${JSON.stringify(data)}\n\n`);
+        }
+      };
+
+      sseEmitter.on('chat_update', eventHandler);
+      authenticatedReq.on('close', () => {
+        sseEmitter.removeListener('chat_update', eventHandler);
+        logger.info(`SSE connection closed for chat ${chatId}`);
+      });
+    } catch (error) {
+      logger.error('Error setting up SSE connection:', error);
+      res.status(500).json({ error: 'Failed to setup SSE connection' });
+    }
+  },
+
+  syncChatThread: async (req: Request, res: Response): Promise<void> => {
+    const authenticatedReq = req as AuthenticatedRequest;
+    try {
+      const { chatId } = authenticatedReq.params;
+      const userId = authenticatedReq.user.userId;
+
+      const chat = await Chat.findOne({ where: { id: chatId, userId } });
+      if (!chat) {
+        res.status(404).json({ error: 'Chat not found' });
+        return;
+      }
+
+      const threadId = await threadManager.syncThreadWithChatHistory(chatId);
+      res.json({ message: 'Chat thread synchronized', threadId });
+    } catch (error) {
+      logger.error('Error syncing chat thread:', error);
+      res.status(500).json({ error: 'Failed to sync chat thread' });
+    }
+  },
 };
 
 export default chatController;

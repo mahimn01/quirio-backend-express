@@ -1,6 +1,7 @@
 // services/expertPromptService.ts
 import { RealEstateIntent, TransactionStage } from './types';
 import { ClientDetails } from '../client/types';
+import logger from '../../lib/logger';
 
 // Expert prompt templates for different intents
 const EXPERT_PROMPTS: Record<RealEstateIntent, string> = {
@@ -531,11 +532,11 @@ export function createExpertPrompt(
 	finalPrompt += `${responseStructure}\n\n`;
 
 	// Add client details if available
-	// Add client details if available
 	if (clientDetails) {
 		finalPrompt += `CLIENT CONTEXT:
-  Name: ${clientDetails.fullName || 'Unknown'}
-  `;
+		Client ID: ${clientDetails.id}
+		Name: ${clientDetails.fullName || 'Unknown'}, Client
+		`;
 
 		// Add basic contact information if available
 		if (clientDetails.email) {
@@ -618,8 +619,14 @@ export function createExpertPrompt(
 			finalPrompt += `\nCurrent Stage: ${clientDetails.currentStage}\n`;
 		}
 
-		if (clientDetails.notes) {
-			finalPrompt += `\nNotes: ${clientDetails.notes}\n`;
+		if (clientDetails.notes && clientDetails.notes.length > 0) {
+			finalPrompt += `\nClient Notes:\n`;
+			for (const note of clientDetails.notes) {
+				const formattedDate = new Date(note.date).toLocaleDateString();
+				finalPrompt += `- ${formattedDate} | ${note.author} | ${note.category || 'General'}: ${note.content}\n`;
+				logger.debug(`Added note from ${note.author} dated ${formattedDate}`);
+			}
+			logger.info(`Added ${clientDetails.notes.length} client notes to prompt`);
 		}
 
 		finalPrompt += '\n';

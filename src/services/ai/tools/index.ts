@@ -11,3 +11,4 @@ export { default as handleToolCalls } from './handlers';
 export { default as handlePropertyDataToolCall } from './propertyToolHandler';
 export { default as handleDocumentToolCall } from './documentToolHandler';
 export { default as handleUIControlToolCall } from './uiControlToolHandler';
+export { default as handleClientInfoToolCall } from './clientToolHandler';

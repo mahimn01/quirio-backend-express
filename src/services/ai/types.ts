@@ -7,6 +7,38 @@ import type { MessageAttachment as ModelMessageAttachment } from '../../models/m
 
 export type MessageAttachment = ModelMessageAttachment;
 
+export interface ClaudeToolCall {
+  id: string;
+  name: string;
+  input: Record<string, any>;
+  type: 'tool_use';
+  status: 'starting' | 'in_progress' | 'ready';
+}
+
+export interface ClaudeResponse {
+  id: string;
+  content: Array<{ type: 'text'; text: string; id: string } | ClaudeToolCall>;
+  model: string;
+  role: 'assistant';
+  type: 'message';
+  usage: {
+    input_tokens: number;
+    output_tokens: number;
+  };
+}
+
+export interface StreamingOptions {
+  onStart?: () => void;
+  onChunk?: (chunk: string, currentText: string) => void;
+  onToolCall?: (toolCall: ClaudeToolCall) => void;
+  onToolCallUpdate?: (toolCall: ClaudeToolCall) => void;
+  onToolCallComplete?: (toolCall: ClaudeToolCall) => void;
+  onComplete?: (fullMessage: ClaudeResponse) => void;
+  onError?: (error: any) => void;
+  onFollowUpStart?: () => void;
+  onFollowUpComplete?: (fullMessage: ClaudeResponse) => void;
+}
+
 /** House property model */
 export interface House {
 	id: string;
@@ -228,6 +260,20 @@ export function isExcelAttachment(attachment: MessageAttachment): boolean {
 	return false;
 }
 
+// Update this in src/services/ai/types.ts
+// // Then update the StreamingOptions interface
+// export interface StreamingOptions {
+// 	onStart?: () => void;
+// 	onChunk?: (chunk: string, currentText: string) => void;
+// 	onToolCall?: (toolCall: ClaudeToolCall) => void; // Changed from any to ClaudeToolCall
+// 	onToolCallUpdate?: (toolCall: ClaudeToolCall) => void;
+// 	onToolCallComplete?: (toolCall: ClaudeToolCall) => void;
+// 	onComplete?: (fullMessage: any) => void;
+// 	onError?: (error: any) => void;
+// 	onFollowUpStart?: () => void;
+// 	onFollowUpComplete?: (fullMessage: any) => void;
+// }
+
 /**
  * Compatible message format for Claude and our internal system
  */
@@ -247,10 +293,10 @@ export interface ClaudeMessage {
 	content: string;
 }
 
-export interface StreamingOptions {
-	onStart?: () => void;
-	onChunk?: (chunk: string, currentText: string) => void;
-	onToolCall?: (toolCall: any) => void;
-	onComplete?: (fullMessage: any) => void;
-	onError?: (error: any) => void;
-}
+// export interface StreamingOptions {
+// 	onStart?: () => void;
+// 	onChunk?: (chunk: string, currentText: string) => void;
+// 	onToolCall?: (toolCall: any) => void;
+// 	onComplete?: (fullMessage: any) => void;
+// 	onError?: (error: any) => void;
+// }

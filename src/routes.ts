@@ -288,20 +288,21 @@ export default function registerRoutes(): Router {
 		// Register chat routes
         const chatRouter = Router();
         chatRouter.use(auth);
-        chatRouter.post('/', chatController.createChat);
-        chatRouter.get('/', chatController.getChats);
-        chatRouter.get('/search', chatController.searchChats);
-        chatRouter.get('/:chatId', chatController.getChat);
-        chatRouter.put('/:chatId', chatController.updateChat);
-        chatRouter.put('/:chatId/settings', chatController.updateChatSettings);
-        chatRouter.put('/:chatId/tools', chatController.updateChatTools);
-        chatRouter.delete('/:chatId', chatController.deleteChat);
-        chatRouter.post('/:chatId/messages', chatController.addMessage);
-        chatRouter.get('/:chatId/messages', chatController.getMessages);
+		chatRouter.post('/', chatController.createChat);
+		chatRouter.get('/', chatController.getChats);
+		chatRouter.get('/search', chatController.searchChats);
+		chatRouter.get('/:chatId', chatController.getChat);
+		chatRouter.put('/:chatId', chatController.updateChat);
+		chatRouter.put('/:chatId/settings', chatController.updateChatSettings);
+		chatRouter.put('/:chatId/tools', chatController.updateChatTools);
+		chatRouter.delete('/:chatId', chatController.deleteChat);
+		chatRouter.post('/:chatId/messages', chatController.addMessage);
+		chatRouter.get('/:chatId/messages', chatController.getMessages);
 		chatRouter.put('/:chatId/client', chatController.updateChatClient);
-		router.post('/:chatId/sync-thread', chatController.syncChatThread);
-		router.post('/:chatId/refresh-client-context', chatController.refreshClientContext);
+		chatRouter.post('/:chatId/sync-thread', chatController.syncChatThread);
+		chatRouter.post('/:chatId/refresh-client-context', chatController.refreshClientContext);
 		router.use('/v1/chats', chatRouter);
+		
 
 		// Register Routes for Settings
 		// Register settings routes

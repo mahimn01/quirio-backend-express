@@ -2,10 +2,34 @@
 
 /** Client note data */
 export interface ClientNote {
+	id?: string;
+	clientId?: string;
 	date: Date;
 	content: string;
 	author: string;
 	category?: string;
+}
+
+/** Property details data */
+export interface PropertyDetails {
+	id: string;
+	street: string;
+	city: string;
+	state: string;
+	zipCode: string;
+	price: number;
+	bedrooms: number;
+	bathrooms: number;
+	squareFootage: number;
+	yearBuilt?: number;
+	propertyType?: string;
+	description?: string;
+	features?: string[];
+	status?: string;
+	listedDate?: Date;
+	images?: string[];
+	metadata?: Record<string, any>;
+	[key: string]: any;
 }
 
 /** Client details data */
@@ -44,15 +68,15 @@ export interface ClientDetails {
 		[key: string]: any;
 	};
 	finalPickedHomeId?: string;
-	finalPickedHome?: any;
+	finalPickedHome?: PropertyDetails;
 
 	// Notes
 	notes?: ClientNote[];
 
 	// Properties
-	interestedHomes?: any[];
-	suggestedHomes?: any[];
-	ownedHomes?: any[];
+	interestedHomes?: PropertyDetails[];
+	suggestedHomes?: PropertyDetails[];
+	ownedHomes?: PropertyDetails[];
 
 	// Timestamps
 	createdAt: Date;

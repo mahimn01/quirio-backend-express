@@ -1,137 +1,261 @@
-// services/clientContextService.ts
+/**
+ * @file clientContextService.ts
+ * Enterprise-grade client context service for AI assistants
+ *
+ * This service generates rich, structured client context for AI assistants
+ * with comprehensive data fetching and formatting capabilities.
+ */
+import { Sequelize, QueryTypes } from 'sequelize';
 import db from '../../models';
 import { Chat } from '../../models/chat.model';
 import { ClientDetails, ClientNote } from './types';
+import logger from '../../lib/logger';
 
+/**
+ * ClientContextService
+ *
+ * Generates comprehensive client context for AI assistants
+ * with rich data fetching and structured formatting.
+ */
 class ClientContextService {
 	/**
 	 * Get client details associated with a chat
 	 * @param chatId ID of the chat
 	 * @returns Client details if found, null otherwise
 	 */
-	async getClientDetailsForChat(chatId: string): Promise<ClientDetails | null> {
+	async getClientDetailsForChat(
+		chatId: string,
+	): Promise<ClientDetails | null> {
 		try {
 			// Find the chat to get the clientId
 			const chat = await Chat.findOne({
 				where: { id: chatId },
-				attributes: ['id', 'clientId', 'settings']
+				attributes: ['id', 'clientId', 'settings'],
 			});
 
 			if (!chat || !chat.clientId) {
+				logger.debug(`No client ID found for chat ${chatId}`);
 				return null;
 			}
 
-			// Get the client from the database with associated realtor information
+			// Get the client from the database with all associated information
+			// Use eager loading to reduce database queries
 			const client = await db.Client.findOne({
 				where: { id: chat.clientId },
 				include: [
 					{
 						model: db.User,
 						as: 'realtor',
-						attributes: ['id', 'fullName', 'email']
+						attributes: [
+							'id',
+							'fullName',
+							'email',
+							'phoneNumber',
+							// 'profileImageUrl',
+						],
 					},
 					{
 						model: db.Home,
 						as: 'finalPickedHome',
-						attributes: ['id', 'street', 'city', 'state', 'zipCode', 'price', 'bedrooms', 'bathrooms', 'squareFootage', 'yearBuilt', 'propertyType']
-					}
-				]
+						attributes: [
+							'id',
+							'street',
+							'city',
+							'state',
+							'zipCode',
+							'price',
+							'bedrooms',
+							'bathrooms',
+							'squareFootage',
+							'yearBuilt',
+							'propertyType',
+							'status',
+							'description',
+						],
+					},
+					{
+						model: db.Home,
+						as: 'suggestedHomes',
+						attributes: [
+							'id',
+							'street',
+							'city',
+							'state',
+							'zipCode',
+							'price',
+							'bedrooms',
+							'bathrooms',
+							'squareFootage',
+							'yearBuilt',
+							'propertyType',
+							'status',
+						],
+					},
+				],
 			});
 
 			if (!client) {
-				console.log(`Client with ID ${chat.clientId} not found for chat ${chatId}`);
+				logger.warn(
+					`Client with ID ${chat.clientId} not found for chat ${chatId}`,
+				);
 				return null;
 			}
 
 			// Convert to plain object to manipulate
 			const clientData = client.toJSON() as ClientDetails;
+			logger.info(
+				`Successfully fetched client data for ${clientData.fullName} (${clientData.id})`,
+			);
 
-			// Process associated properties
-			try {
-				// Get suggested homes through explicit association
-				if (client.suggestedHomes) {
-					clientData.suggestedHomes = client.suggestedHomes.map((home:any) => ({
-						id: home.id,
-						street: home.street,
-						city: home.city,
-						state: home.state,
-						zipCode: home.zipCode,
-						price: home.price,
-						bedrooms: home.bedrooms,
-						bathrooms: home.bathrooms,
-						squareFootage: home.squareFootage
-					}));
-				} else {
-					// Try to fetch suggested homes explicitly if the association wasn't included
-					try {
-						// const suggestedHomesData = await db.ClientSuggestedHomes.findAll({
-						// 	where: { clientId: client.id },
-						// 	include: [{
-						// 		model: db.Home,
-						// 		attributes: ['id', 'street', 'city', 'state', 'zipCode', 'price', 'bedrooms', 'bathrooms', 'squareFootage']
-						// 	}]
-						// });
+			// Load additional relationships if not already loaded
+			if (!client.suggestedHomes || client.suggestedHomes.length === 0) {
+				try {
+					logger.debug(
+						`Fetching suggested homes for client ${client.id}`,
+					);
 
-						// if (suggestedHomesData?.length > 0) {
-						// 	clientData.suggestedHomes = suggestedHomesData.map(data => data.Home);
-						// }
-					} catch (suggestedError) {
-						console.warn('Could not fetch suggested homes:', suggestedError);
+					// Try to fetch through the association table if available
+					const clientSuggestedHomesTable = await db.sequelize
+						.getQueryInterface()
+						.showAllTables()
+						.then((tables: string[]) =>
+							tables.find(
+								(t: string) =>
+									t.toLowerCase() ===
+										'clientsuggestedhomes' ||
+									t.toLowerCase() ===
+										'client_suggested_homes',
+							),
+						);
+
+					if (clientSuggestedHomesTable) {
+						// Use raw query to fetch suggested homes
+						const suggestedHomes = await db.sequelize.query(
+							`SELECT h.* FROM "Homes" h
+							JOIN "${clientSuggestedHomesTable}" csh ON h.id = csh."homeId"
+							WHERE csh."clientId" = :clientId`,
+							{
+								replacements: { clientId: client.id },
+								type: QueryTypes.SELECT,
+								model: db.Home,
+								mapToModel: true,
+							},
+						);
+
+						if (suggestedHomes && suggestedHomes.length > 0) {
+							clientData.suggestedHomes = suggestedHomes.map(
+								(home: any) => home.toJSON(),
+							);
+							logger.debug(
+								`Found ${suggestedHomes.length} suggested homes for client ${client.id}`,
+							);
+						}
 					}
+				} catch (suggestedError) {
+					logger.warn(
+						`Could not fetch suggested homes for client ${client.id}:`,
+						suggestedError,
+					);
 				}
+			}
 
-				// Fetch other home associations if they exist in the database schema
-				// These are more specific to your database structure and may need adjustment
-
+			// Try to fetch other relationships like interested homes or owned homes
+			try {
 				// Interested homes - if this association exists
-				if (typeof db.Client.associations.interestedHomes !== 'undefined') {
-					try {
-						const interestedHomes = await db.Home.findAll({
-							include: [{
+				if (db.Client.associations?.interestedHomes) {
+					logger.debug(
+						`Fetching interested homes for client ${client.id}`,
+					);
+
+					const interestedHomes = await db.Home.findAll({
+						include: [
+							{
 								model: db.Client,
 								as: 'interestedClients',
 								where: { id: client.id },
-								attributes: []
-							}],
-							attributes: ['id', 'street', 'city', 'state', 'zipCode', 'price', 'bedrooms', 'bathrooms', 'squareFootage', 'yearBuilt', 'propertyType']
-						});
+								attributes: [],
+							},
+						],
+						attributes: [
+							'id',
+							'street',
+							'city',
+							'state',
+							'zipCode',
+							'price',
+							'bedrooms',
+							'bathrooms',
+							'squareFootage',
+							'yearBuilt',
+							'propertyType',
+							'status',
+						],
+					});
 
-						if (interestedHomes?.length > 0) {
-							clientData.interestedHomes = interestedHomes.map((home:any) => home.toJSON());
-						}
-					} catch (error) {
-						console.warn('Error fetching interested homes:', error);
+					if (interestedHomes?.length > 0) {
+						clientData.interestedHomes = interestedHomes.map(
+							(home: any) => home.toJSON(),
+						);
+						logger.debug(
+							`Found ${interestedHomes.length} interested homes for client ${client.id}`,
+						);
 					}
 				}
 
 				// Owned homes - if this association exists
-				if (typeof db.Client.associations.ownedHomes !== 'undefined') {
-					try {
-						const ownedHomes = await db.Home.findAll({
-							include: [{
+				if (db.Client.associations?.ownedHomes) {
+					logger.debug(
+						`Fetching owned homes for client ${client.id}`,
+					);
+
+					const ownedHomes = await db.Home.findAll({
+						include: [
+							{
 								model: db.Client,
 								as: 'owner',
 								where: { id: client.id },
-								attributes: []
-							}],
-							attributes: ['id', 'street', 'city', 'state', 'zipCode', 'price', 'bedrooms', 'bathrooms', 'squareFootage', 'yearBuilt', 'propertyType']
-						});
+								attributes: [],
+							},
+						],
+						attributes: [
+							'id',
+							'street',
+							'city',
+							'state',
+							'zipCode',
+							'price',
+							'bedrooms',
+							'bathrooms',
+							'squareFootage',
+							'yearBuilt',
+							'propertyType',
+							'status',
+						],
+					});
 
-						if (ownedHomes?.length > 0) {
-							clientData.ownedHomes = ownedHomes.map((home:any) => home.toJSON());
-						}
-					} catch (error) {
-						console.warn('Error fetching owned homes:', error);
+					if (ownedHomes?.length > 0) {
+						clientData.ownedHomes = ownedHomes.map((home: any) =>
+							home.toJSON(),
+						);
+						logger.debug(
+							`Found ${ownedHomes.length} owned homes for client ${client.id}`,
+						);
 					}
 				}
 			} catch (associationError) {
-				console.error('Error fetching associated data:', associationError);
+				logger.warn(
+					'Error fetching associated homes data:',
+					associationError,
+				);
 				// Continue without associated homes if there's an error
 			}
 
 			return clientData;
 		} catch (error) {
-			console.error(`Error getting client details for chat ${chatId}:`, error);
+			logger.error(
+				`Error getting client details for chat ${chatId}:`,
+				error,
+			);
 			return null;
 		}
 	}
@@ -146,10 +270,16 @@ class ClientContextService {
 			return '';
 		}
 
+		// Log client details as JSON for debugging
+		logger.info("Formatting client context for AI model:", client);
+		logger.debug(`Client details as JSON: ${JSON.stringify(client, null, 2)}`);
+
+
 		let context = `# Client Profile: ${client.fullName}\n\n`;
 
 		// Basic Information Section
 		context += `## Basic Information\n`;
+		context += `- **Client ID**: ${client.id}\n`;
 		context += `- **Name**: ${client.fullName}\n`;
 
 		if (client.email) {
@@ -170,18 +300,35 @@ class ClientContextService {
 
 		if (client.realtor?.fullName) {
 			context += `- **Realtor**: ${client.realtor.fullName}\n`;
+
+			if (client.realtor.email) {
+				context += `- **Realtor Email**: ${client.realtor.email}\n`;
+			}
+
+			if (client.realtor.phoneNumber) {
+				context += `- **Realtor Phone**: ${client.realtor.phoneNumber}\n`;
+			}
 		}
 
 		context += `- **Client Since**: ${new Date(client.createdAt).toLocaleDateString()}\n`;
 
+		logger.info(`Formatted basic information for ${client.fullName} (${client.id})`);
+		logger.info(`Basic information context: ${context}`);
+
 		// Financial Information Section
-		const hasFinancialInfo = client.annualIncome || client.creditScore || client.employmentStatus;
+		const hasFinancialInfo =
+			client.annualIncome ||
+			client.creditScore ||
+			client.employmentStatus;
 		if (hasFinancialInfo) {
 			context += `\n## Financial Information\n`;
 
 			if (client.annualIncome) {
-				context += `- **Annual Income**: $${typeof client.annualIncome === 'number' ?
-					client.annualIncome.toLocaleString() : client.annualIncome}\n`;
+				context += `- **Annual Income**: $${
+					typeof client.annualIncome === 'number'
+						? client.annualIncome.toLocaleString()
+						: client.annualIncome
+				}\n`;
 			}
 
 			if (client.creditScore) {
@@ -194,8 +341,13 @@ class ClientContextService {
 		}
 
 		// Housing Preferences Section
-		const hasPreferences = client.desiredPropertyType || client.budgetMin || client.budgetMax ||
-			client.preferredLocations || client.desiredBedrooms || client.desiredBathrooms;
+		const hasPreferences =
+			client.desiredPropertyType ||
+			client.budgetMin ||
+			client.budgetMax ||
+			client.preferredLocations ||
+			client.desiredBedrooms ||
+			client.desiredBathrooms;
 
 		if (hasPreferences) {
 			context += `\n## Housing Preferences\n`;
@@ -206,19 +358,38 @@ class ClientContextService {
 
 			// Budget information
 			if (client.budgetMin && client.budgetMax) {
-				context += `- **Budget Range**: $${typeof client.budgetMin === 'number' ?
-					client.budgetMin.toLocaleString() : client.budgetMin} - $${typeof client.budgetMax === 'number' ?
-					client.budgetMax.toLocaleString() : client.budgetMax}\n`;
+				context += `- **Budget Range**: $${
+					typeof client.budgetMin === 'number'
+						? client.budgetMin.toLocaleString()
+						: client.budgetMin
+				} - $${
+					typeof client.budgetMax === 'number'
+						? client.budgetMax.toLocaleString()
+						: client.budgetMax
+				}\n`;
 			} else if (client.budgetMin) {
-				context += `- **Minimum Budget**: $${typeof client.budgetMin === 'number' ?
-					client.budgetMin.toLocaleString() : client.budgetMin}\n`;
+				context += `- **Minimum Budget**: $${
+					typeof client.budgetMin === 'number'
+						? client.budgetMin.toLocaleString()
+						: client.budgetMin
+				}\n`;
 			} else if (client.budgetMax) {
-				context += `- **Maximum Budget**: $${typeof client.budgetMax === 'number' ?
-					client.budgetMax.toLocaleString() : client.budgetMax}\n`;
+				context += `- **Maximum Budget**: $${
+					typeof client.budgetMax === 'number'
+						? client.budgetMax.toLocaleString()
+						: client.budgetMax
+				}\n`;
 			}
 
-			if (client.preferredLocations && client.preferredLocations.length > 0) {
-				context += `- **Preferred Locations**: ${client.preferredLocations.join(', ')}\n`;
+			if (
+				client.preferredLocations &&
+				client.preferredLocations.length > 0
+			) {
+				context += `- **Preferred Locations**: ${
+					Array.isArray(client.preferredLocations)
+						? client.preferredLocations.join(', ')
+						: client.preferredLocations
+				}\n`;
 			}
 
 			if (client.desiredBedrooms) {
@@ -231,10 +402,15 @@ class ClientContextService {
 		}
 
 		// Additional Preferences
-		if (client.otherPreferences && Object.keys(client.otherPreferences).length > 0) {
+		if (
+			client.otherPreferences &&
+			Object.keys(client.otherPreferences).length > 0
+		) {
 			context += `\n### Additional Preferences\n`;
 
-			for (const [key, value] of Object.entries(client.otherPreferences)) {
+			for (const [key, value] of Object.entries(
+				client.otherPreferences,
+			)) {
 				// Format the key from camelCase to Title Case
 				const formattedKey = key
 					.replace(/([A-Z])/g, ' $1')
@@ -245,10 +421,15 @@ class ClientContextService {
 		}
 
 		// Buyer-specific preferences
-		if (client.buyerPreferences && Object.keys(client.buyerPreferences).length > 0) {
+		if (
+			client.buyerPreferences &&
+			Object.keys(client.buyerPreferences).length > 0
+		) {
 			context += `\n### Buyer Preferences\n`;
 
-			for (const [key, value] of Object.entries(client.buyerPreferences)) {
+			for (const [key, value] of Object.entries(
+				client.buyerPreferences,
+			)) {
 				// Format the key from camelCase to Title Case
 				const formattedKey = key
 					.replace(/([A-Z])/g, ' $1')
@@ -274,6 +455,14 @@ class ClientContextService {
 			if (home.propertyType) {
 				context += `- **Property Type**: ${home.propertyType}\n`;
 			}
+
+			if (home.status) {
+				context += `- **Status**: ${home.status}\n`;
+			}
+
+			if (home.description) {
+				context += `- **Description**: ${home.description}\n`;
+			}
 		}
 
 		// Properties of interest
@@ -292,6 +481,10 @@ class ClientContextService {
 
 				if (home.propertyType) {
 					context += `- **Property Type**: ${home.propertyType}\n`;
+				}
+
+				if (home.status) {
+					context += `- **Status**: ${home.status}\n`;
 				}
 			});
 		}
@@ -313,6 +506,10 @@ class ClientContextService {
 				if (home.propertyType) {
 					context += `- **Property Type**: ${home.propertyType}\n`;
 				}
+
+				if (home.status) {
+					context += `- **Status**: ${home.status}\n`;
+				}
 			});
 		}
 
@@ -333,6 +530,10 @@ class ClientContextService {
 				if (home.propertyType) {
 					context += `- **Property Type**: ${home.propertyType}\n`;
 				}
+
+				if (home.status) {
+					context += `- **Status**: ${home.status}\n`;
+				}
 			});
 		}
 
@@ -341,8 +542,9 @@ class ClientContextService {
 			context += `\n## Client Notes\n`;
 
 			// Sort notes by date, newest first
-			const sortedNotes = [...client.notes].sort((a, b) =>
-				new Date(b.date).getTime() - new Date(a.date).getTime()
+			const sortedNotes = [...client.notes].sort(
+				(a, b) =>
+					new Date(b.date).getTime() - new Date(a.date).getTime(),
 			);
 
 			sortedNotes.forEach((note, index) => {
@@ -355,6 +557,9 @@ class ClientContextService {
 			});
 		}
 
+		logger.debug(
+			`Generated client context for ${client.fullName} (${client.id})`,
+		);
 		return context;
 	}
 
@@ -365,17 +570,25 @@ class ClientContextService {
 	 */
 	async generateClientContextForChat(chatId: string): Promise<string> {
 		try {
+			logger.info(`Generating client context for chat ${chatId}`);
 			const clientDetails = await this.getClientDetailsForChat(chatId);
 
 			if (!clientDetails) {
+				logger.info(`No client details found for chat ${chatId}`);
 				return '';
 			}
 
 			const formattedContext = this.formatClientContext(clientDetails);
+			logger.info(
+				`Successfully generated client context for chat ${chatId}`,
+			);
 
 			return formattedContext;
 		} catch (error) {
-			console.error(`Error generating client context for chat ${chatId}:`, error);
+			logger.error(
+				`Error generating client context for chat ${chatId}:`,
+				error,
+			);
 			return '';
 		}
 	}

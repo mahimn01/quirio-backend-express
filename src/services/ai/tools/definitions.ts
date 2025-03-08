@@ -86,13 +86,13 @@ export const PROPERTY_DATA_TOOL = {
   type: "function" as const,
   function: {
     name: "lookup_property_data",
-    description: "Look up data for properties with comprehensive search capabilities. Use hyphens instead of underscores in all quicklist names (e.g., 'not-vacant' not 'not_vacant').",
+    description: "Look up data for properties with comprehensive search capabilities. Use hyphens instead of underscores in all quicklist names (e.g., 'not-vacant' not 'not_vacant'). Make sure to choose an option (REQUIRED)",
     parameters: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          description: "Type of property data operation to perform",
+          description: "Type of property data operation to perform (REQUIRED)",
           enum: [
             // Basic property lookups
             "lookup_by_address",
@@ -127,8 +127,7 @@ export const PROPERTY_DATA_TOOL = {
             "get_mid_range_vacant_properties",
             "get_cash_buyer_properties",
             "build_complex_search"
-          ],
-          default: "lookup_by_address"
+          ]
         },
         
         // Common parameters - keeping the same as the OpenAI version
@@ -252,13 +251,95 @@ export const PROPERTY_DATA_TOOL = {
 };
 
 /**
+ * Tool definition for client information management
+ * Enables the assistant to update client details, preferences, and home relationships
+ */
+export const CLIENT_INFO_TOOL = {
+  type: "function" as const,
+  function: {
+    name: "manage_client_information",
+    description: "Update client information and manage relationships with homes. Always specify both the clientId and action.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          description: "Type of client information operation to perform (REQUIRED)",
+          enum: [
+            "update_client_details",
+            "add_client_note",
+            "add_suggested_home",
+            "remove_suggested_home",
+            "set_final_picked_home",
+            "update_buyer_preferences"
+          ],
+        },
+        clientId: {
+          type: "string",
+          description: "ID of the client to update (REQUIRED)"
+        },
+        clientData: {
+          type: "object",
+          description: "Client data to update (for update_client_details action)",
+          properties: {
+            fullName: { type: "string", description: "Full name of the client" },
+            email: { type: "string", description: "Email address of the client" },
+            phoneNumber: { type: "string", description: "Phone number of the client" },
+            annualIncome: { type: "number", description: "Annual income of the client" },
+            creditScore: { type: "integer", description: "Credit score of the client" },
+            employmentStatus: { type: "string", description: "Employment status of the client" },
+            desiredPropertyType: { type: "string", description: "Type of property the client is interested in" },
+            budgetMin: { type: "number", description: "Minimum budget for the client" },
+            budgetMax: { type: "number", description: "Maximum budget for the client" },
+            preferredLocations: { 
+              type: "array", 
+              items: { type: "string" },
+              description: "List of preferred locations for the client" 
+            },
+            desiredBedrooms: { type: "integer", description: "Number of bedrooms desired by the client" },
+            desiredBathrooms: { type: "integer", description: "Number of bathrooms desired by the client" },
+            clientType: { 
+              type: "string", 
+              enum: ["Current Buyer", "Current Seller", "Unactive", "Past Client"],
+              description: "Type of client" 
+            },
+            currentStage: { type: "string", description: "Current stage in the buying/selling process" }
+          }
+        },
+        noteData: {
+          type: "object",
+          description: "Note data to add to the client (for add_client_note action)",
+          properties: {
+            content: { type: "string", description: "Content of the note" },
+            author: { type: "string", description: "Author of the note" },
+            category: { type: "string", description: "Category of the note (optional)" }
+          },
+          required: ["content", "author"]
+        },
+        homeId: {
+          type: "string",
+          description: "ID of the home to associate with the client"
+        },
+        buyerPreferences: {
+          type: "object",
+          description: "Detailed buyer preferences as a JSON object (for update_buyer_preferences action)"
+        }
+      },
+      required: ["action", "clientId"]
+    }
+  }
+};
+
+
+/**
  * Get all available tools
  * @returns Array of all tool definitions
  */
 export const getAllTools = () => [
   UI_CONTROL_TOOL,
   DOCUMENT_TOOL,
-  PROPERTY_DATA_TOOL
+  PROPERTY_DATA_TOOL,
+  CLIENT_INFO_TOOL
 ];
 
 /**
@@ -283,4 +364,12 @@ export const getUITools = () => [
  */
 export const getDocumentTools = () => [
   DOCUMENT_TOOL
+];
+
+/**
+ * Get client-related tools only
+ * @returns Array of client-related tool definitions
+ */
+export const getClientTools = () => [
+  CLIENT_INFO_TOOL
 ];
