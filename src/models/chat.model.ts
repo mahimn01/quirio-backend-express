@@ -1,125 +1,88 @@
-import {
-	Table,
-	Column,
-	Model,
-	DataType,
-	ForeignKey,
-	BelongsTo,
-	HasMany,
-} from 'sequelize-typescript';
-import { User } from './user.model';
+// models/chat.model.ts
+import { Model, DataTypes, Sequelize } from 'sequelize';
 import { Message } from './message.model';
-import { Optional } from 'sequelize';
 
-export interface ChatSettings {
-	tools: {
-		enabled: boolean;
-		selectedTools: string[];
-		customSettings?: Record<string, unknown>;
-	};
-	files?: unknown[];
-	homes?: unknown[];
-	clientContext?: {
-		enabled: boolean;
-		clientId?: string;
-		contextType: string;
-	};
+export class Chat extends Model {
+  public id!: string;
+  public userId!: string;
+  public title!: string;
+  public lastMessage?: string;
+  public messageCount!: number;
+  public settings!: any;
+  public clientId?: string;
+  public claudeThreadId?: string;
+  public readonly createdAt!: Date;
+  public readonly updatedAt!: Date;
+
+  // New fields
+  public activeStreamingId?: string; // ID of currently streaming message
+  public lastActivity!: Date;
+  public status!: 'active' | 'idle' | 'archived';
 }
 
-export interface ChatAttributes {
-	id: string;
-	title: string;
-	lastMessage?: string;
-	createdAt: Date;
-	updatedAt: Date;
-	messageCount: number;
-	settings: ChatSettings;
-	userId: string;
-	clientId?: string;
-	openaiThreadId?: string; // OpenAI thread ID field (legacy)
-	claudeThreadId?: string; // New field for Claude conversation tracking
+export function initChatModel(sequelize: Sequelize): void {
+  Chat.init(
+    {
+      id: {
+        type: DataTypes.UUID,
+        defaultValue: DataTypes.UUIDV4,
+        primaryKey: true,
+      },
+      userId: {
+        type: DataTypes.STRING,
+        allowNull: false,
+		defaultValue: 'system' // Add a default value
+      },
+      title: {
+        type: DataTypes.STRING,
+        allowNull: false,
+      },
+      lastMessage: {
+        type: DataTypes.STRING(255),
+        allowNull: true,
+      },
+      messageCount: {
+        type: DataTypes.INTEGER,
+        defaultValue: 0,
+      },
+      settings: {
+        type: DataTypes.JSONB,
+        defaultValue: {},
+      },
+      clientId: {
+        type: DataTypes.STRING,
+        allowNull: true,
+      },
+      claudeThreadId: {
+        type: DataTypes.STRING,
+        allowNull: true,
+      },
+      activeStreamingId: {
+        type: DataTypes.UUID,
+        allowNull: true,
+      },
+      lastActivity: {
+        type: DataTypes.DATE,
+        defaultValue: DataTypes.NOW,
+      },
+      status: {
+        type: DataTypes.ENUM('active', 'idle', 'archived'),
+        defaultValue: 'active',
+      },
+    },
+    {
+      sequelize,
+      tableName: 'chats',
+      indexes: [
+        { fields: ['userId'] },
+        { fields: ['clientId'] },
+        { fields: ['lastActivity'] },
+      ],
+    }
+  );
+
+//   Chat.hasMany(Message, {
+//     foreignKey: 'chatId',
+//     as: 'messages',
+//   });
 }
-
-export type ChatCreationAttributes = Optional<
-	ChatAttributes,
-	'id' | 'createdAt' | 'updatedAt'
->;
-
-@Table({
-	tableName: 'chats',
-	timestamps: true,
-	underscored: true,
-})
-export class Chat extends Model<ChatAttributes, ChatCreationAttributes> {
-	@Column({
-		type: DataType.UUID,
-		defaultValue: DataType.UUIDV4,
-		primaryKey: true,
-	})
-	id!: string;
-
-	@Column({
-		type: DataType.STRING,
-		allowNull: false,
-	})
-	title!: string;
-
-	@Column({
-		type: DataType.STRING,
-		allowNull: true,
-	})
-	lastMessage?: string;
-
-	@Column({
-		type: DataType.INTEGER,
-		defaultValue: 0,
-	})
-	messageCount!: number;
-
-	@Column({
-		type: DataType.JSONB,
-		allowNull: false,
-		defaultValue: {
-			tools: {
-				enabled: false,
-				selectedTools: [],
-			},
-		},
-	})
-	settings!: ChatSettings;
-
-	@Column({
-		type: DataType.UUID,
-		allowNull: true,
-	})
-	clientId?: string;
-
-	@Column({
-		type: DataType.STRING,
-		allowNull: true,
-		comment: 'OpenAI thread ID for persistent conversation context (legacy)'
-	})
-	openaiThreadId?: string;
-
-	@Column({
-		type: DataType.STRING,
-		allowNull: true,
-		comment: 'Claude conversation tracking ID'
-	})
-	claudeThreadId?: string;
-
-	@ForeignKey(() => User)
-	@Column({
-		type: DataType.UUID,
-		allowNull: false,
-	})
-	userId!: string;
-
-	@BelongsTo(() => User)
-	user!: User;
-
-	@HasMany(() => Message)
-	messages!: Message[];
-}
-
-export default Chat;

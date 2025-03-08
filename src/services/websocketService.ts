@@ -1,0 +1,466 @@
+// services/websocketService.ts
+import { Server as HTTPServer } from 'http';
+import { Server as WebSocketServer } from 'socket.io';
+import auth, { verifyToken } from '../middleware/auth'; // Update import
+import logger from '../lib/logger';
+
+class WebSocketService {
+    private io: WebSocketServer | null = null;
+    private userRooms: Map<string, Set<string>> = new Map<
+        string,
+        Set<string>
+    >();
+    private chatRooms: Map<string, Set<string>> = new Map<
+        string,
+        Set<string>
+    >();
+
+    initialize(server: HTTPServer) {
+        logger.info(`[STREAM] WebSocketService initializing with HTTP server`);
+        this.io = new WebSocketServer(server, {
+            cors: {
+                origin: process.env.FRONTEND_URL || '*',
+                methods: ['GET', 'POST'],
+                credentials: true,
+            },
+        });
+        logger.info(`[STREAM] WebSocket server created with CORS settings: origin=${process.env.FRONTEND_URL || '*'}`);
+
+        this.io.use(async (socket, next) => {
+            const socketId = socket.id;
+            logger.info(`[STREAM] Socket ${socketId} authentication attempt started`);
+            try {
+                const token =
+                    socket.handshake.auth.token ||
+                    socket.handshake.headers.authorization?.split(' ')[1];
+
+                if (!token) {
+                    logger.warn(`[STREAM] Socket ${socketId} rejected: No authentication token provided`);
+                    return next(
+                        new Error('Authentication error: Token required'),
+                    );
+                }
+
+                logger.debug(`[STREAM] Socket ${socketId} verifying token: ${token.substring(0, 10)}...`);
+                // Use the verifyToken function instead of the middleware
+                const user = await verifyToken(token);
+                socket.data.user = user;
+                logger.info(`[STREAM] Socket ${socketId} authenticated successfully for user ${user.userId}`);
+                next();
+            } catch (error) {
+                logger.error(`[STREAM] Socket ${socketId} authentication failed:`, error);
+                next(new Error('Authentication error'));
+            }
+        });
+
+        this.io.on('connection', (socket) => {
+            const socketId = socket.id;
+            const userId = socket.data.user?.userId;
+            if (!userId) {
+                logger.warn(`[STREAM] Socket ${socketId} connected without valid user ID, disconnecting`);
+                socket.disconnect(true);
+                return;
+            }
+
+            logger.info(`[STREAM] User ${userId} connected to WebSocket with socket ${socketId}`);
+
+            // Join user's room for user-specific messages
+            socket.join(`user:${userId}`);
+            this.trackRoom('user', userId, socket.id);
+            logger.info(`[STREAM] User ${userId} joined their user-specific room`);
+
+            // Handle joining chat rooms
+            socket.on('join:chat', (chatId) => {
+                logger.info(`[STREAM] User ${userId} joining chat ${chatId} with socket ${socketId}`);
+                socket.join(`chat:${chatId}`);
+                this.trackRoom('chat', chatId, socket.id);
+                logger.debug(`[STREAM] Room tracking updated: chat ${chatId} now has ${this.chatRooms.get(chatId)?.size || 0} connected sockets`);
+            });
+
+            // Handle leaving chat rooms
+            socket.on('leave:chat', (chatId) => {
+                logger.info(`[STREAM] User ${userId} leaving chat ${chatId} with socket ${socketId}`);
+                socket.leave(`chat:${chatId}`);
+                this.untrackRoom('chat', chatId, socket.id);
+                logger.debug(`[STREAM] Room tracking updated: chat ${chatId} now has ${this.chatRooms.get(chatId)?.size || 0} connected sockets`);
+            });
+
+            // Handle disconnection
+            socket.on('disconnect', (reason) => {
+                logger.info(`[STREAM] User ${userId} disconnected from WebSocket. Socket: ${socketId}, Reason: ${reason}`);
+                this.cleanupSocket(userId, socket.id);
+                logger.debug(`[STREAM] Cleanup completed for socket ${socketId}, user ${userId}`);
+            });
+        });
+
+        logger.info('[STREAM] WebSocket service fully initialized and ready');
+    }
+
+    private trackRoom(type: 'user' | 'chat', id: string, socketId: string) {
+        logger.debug(`[STREAM] Tracking ${type} room: ${id} for socket ${socketId}`);
+        const map = type === 'user' ? this.userRooms : this.chatRooms;
+        if (!map.has(id)) {
+            logger.debug(`[STREAM] Creating new ${type} room tracking set for ID: ${id}`);
+            map.set(id, new Set());
+        }
+        map.get(id)?.add(socketId);
+        logger.debug(`[STREAM] ${type} room ${id} now has ${map.get(id)?.size || 0} connected sockets`);
+    }
+
+    private untrackRoom(type: 'user' | 'chat', id: string, socketId: string) {
+        logger.debug(`[STREAM] Untracking ${type} room: ${id} for socket ${socketId}`);
+        const map = type === 'user' ? this.userRooms : this.chatRooms;
+        map.get(id)?.delete(socketId);
+        logger.debug(`[STREAM] After removal, ${type} room ${id} has ${map.get(id)?.size || 0} connected sockets`);
+        
+        if (map.get(id)?.size === 0) {
+            logger.debug(`[STREAM] Removing empty ${type} room: ${id} from tracking`);
+            map.delete(id);
+        }
+    }
+
+    private cleanupSocket(userId: string, socketId: string) {
+        logger.debug(`[STREAM] Beginning cleanup for socket ${socketId}, user ${userId}`);
+        
+        this.untrackRoom('user', userId, socketId);
+        logger.debug(`[STREAM] Removed socket ${socketId} from user ${userId} room`);
+
+        // Clean up any chat rooms this socket was in
+        let chatRoomsCleanedCount = 0;
+        for (const [chatId, sockets] of this.chatRooms.entries()) {
+            if (sockets.has(socketId)) {
+                logger.debug(`[STREAM] Removing socket ${socketId} from chat room ${chatId}`);
+                this.untrackRoom('chat', chatId, socketId);
+                chatRoomsCleanedCount++;
+            }
+        }
+        logger.debug(`[STREAM] Socket ${socketId} removed from ${chatRoomsCleanedCount} chat rooms`);
+    }
+
+    // Emit events to clients
+    emitToUser(userId: string, event: string, data: any) {
+        if (!this.io) {
+            logger.warn(`[STREAM] Cannot emit ${event} to user ${userId}: WebSocket server not initialized`);
+            return;
+        }
+        
+        logger.info(`[STREAM] Emitting ${event} to user ${userId}`);
+        logger.debug(`[STREAM] Event data for user ${userId}: ${JSON.stringify(data).substring(0, 200)}${JSON.stringify(data).length > 200 ? '...' : ''}`);
+        
+        this.io.to(`user:${userId}`).emit(event, data);
+        
+        const connectedSockets = this.userRooms.get(userId)?.size || 0;
+        logger.info(`[STREAM] Event ${event} sent to user ${userId} (${connectedSockets} connected sockets)`);
+    }
+
+    emitToChat(chatId: string, event: string, data: any) {
+        if (!this.io) {
+            logger.warn(`[STREAM] Cannot emit ${event} to chat ${chatId}: WebSocket server not initialized`);
+            return;
+        }
+        
+        const connectedSockets = this.chatRooms.get(chatId)?.size || 0;
+        logger.info(`[STREAM] Emitting ${event} to chat ${chatId} with ${connectedSockets} connected sockets`);
+        logger.debug(`[STREAM] Event data for chat ${chatId}: ${JSON.stringify(data).substring(0, 200)}${JSON.stringify(data).length > 200 ? '...' : ''}`);
+        
+        this.io.to(`chat:${chatId}`).emit(event, data);
+        logger.info(`[STREAM] Event ${event} sent to chat ${chatId}`);
+    }
+
+    // Enhanced message update with context
+    emitMessageUpdate(chatId: string, messageId: string, update: any) {
+        if (!this.io) {
+            logger.warn(`[STREAM] Cannot emit message update to chat ${chatId}: WebSocket server not initialized`);
+            return;
+        }
+
+        const startTime = Date.now();
+        logger.info(`[STREAM] MESSAGE_UPDATE: Chat=${chatId}, Message=${messageId}, Status=${update.status}, Complete=${!!update.complete}`);
+        logger.debug(`[STREAM] MESSAGE_UPDATE full details: ${JSON.stringify(update).substring(0, 300)}${JSON.stringify(update).length > 300 ? '...' : ''}`);
+
+        // Add more contextual information
+        const enhancedUpdate = {
+            ...update,
+            // Include human-readable context based on status
+            contextInfo: this.getStatusContext(update.status, update),
+            timestamp: Date.now(),
+        };
+
+        logger.debug(`[STREAM] Enhanced update with contextInfo: ${JSON.stringify(enhancedUpdate.contextInfo)}`);
+
+        // Check room status before emitting
+        const connectedSockets = this.chatRooms.get(chatId)?.size || 0;
+        logger.info(`[STREAM] Sending message:update to ${connectedSockets} sockets in chat ${chatId}`);
+
+        // Emit the update
+        this.io.to(`chat:${chatId}`).emit('message:update', {
+            chatId,
+            messageId,
+            ...enhancedUpdate,
+        });
+        
+        logger.info(`[STREAM] Emitted primary message:update for message ${messageId} in ${Date.now() - startTime}ms`);
+    }
+
+    // Enhanced tool call update with more context
+    emitToolCallUpdate(chatId: string, messageId: string, toolCall: any) {
+        if (!this.io) {
+            logger.warn(`[STREAM] Cannot emit tool call update to chat ${chatId}: WebSocket server not initialized`);
+            return;
+        }
+
+        const startTime = Date.now();
+        logger.info(`[STREAM] TOOL_CALL_UPDATE: Chat=${chatId}, Message=${messageId}, Tool=${toolCall.name}, Status=${toolCall.status || 'unknown'}`);
+        logger.debug(`[STREAM] Tool call details: ${JSON.stringify({
+            id: toolCall.id,
+            name: toolCall.name,
+            status: toolCall.status,
+            inputKeys: Object.keys(toolCall.input || {}),
+            inputSize: JSON.stringify(toolCall.input || {}).length
+        })}`);
+
+        const enhancedToolCall = {
+            ...toolCall,
+            // Add human-readable descriptions
+            readableStatus: this.getReadableToolStatus(toolCall.status),
+            contextDescription: this.getToolDescription(
+                toolCall.name,
+                toolCall.input,
+            ),
+            estimatedCompletion: this.estimateToolCompletion(toolCall),
+        };
+
+        logger.debug(`[STREAM] Enhanced tool call with: readableStatus=${enhancedToolCall.readableStatus}, contextDescription="${enhancedToolCall.contextDescription}", estimatedCompletion="${enhancedToolCall.estimatedCompletion}"`);
+
+        // Check room status before emitting
+        const connectedSockets = this.chatRooms.get(chatId)?.size || 0;
+        logger.info(`[STREAM] Sending message:tool_call to ${connectedSockets} sockets in chat ${chatId}`);
+
+        this.io.to(`chat:${chatId}`).emit('message:tool_call', {
+            chatId,
+            messageId,
+            toolCall: enhancedToolCall,
+            toolCalls: toolCall.toolCalls || [],
+            status: toolCall.status || 'processing',
+            timestamp: Date.now(),
+        });
+
+        logger.info(`[STREAM] Tool call update for ${toolCall.name} emitted in ${Date.now() - startTime}ms`);
+    }
+
+    // Helper methods for providing context
+    private getStatusContext(status: string, data: any): any {
+        logger.debug(`[STREAM] Getting status context for status: ${status}`);
+        
+        const context = (() => {
+            switch (status) {
+                case 'thinking':
+                    return {
+                        message: 'Thinking about your question...',
+                        icon: 'brain',
+                    };
+                case 'streaming':
+                    return {
+                        message: 'Writing a response...',
+                        icon: 'pen',
+                    };
+                case 'tool_starting':
+                    return {
+                        message: `Preparing to use ${this.formatToolName(data.toolName)}...`,
+                        icon: 'tool',
+                        toolName: data.toolName,
+                    };
+                case 'tool_running':
+                    return {
+                        message: `Using ${this.formatToolName(data.toolName)}...`,
+                        icon: 'cog',
+                        toolName: data.toolName,
+                        toolAction: data.toolAction,
+                    };
+                case 'tool_complete':
+                    return {
+                        message: `Completed task with ${this.formatToolName(data.toolName)}`,
+                        icon: 'check-circle',
+                        toolName: data.toolName,
+                    };
+                case 'finishing':
+                    return {
+                        message: 'Finalizing response...',
+                        icon: 'check',
+                    };
+                default:
+                    logger.debug(`[STREAM] No specific context found for status: ${status}`);
+                    return {};
+            }
+        })();
+        
+        logger.debug(`[STREAM] Created context for status ${status}: ${JSON.stringify(context)}`);
+        return context;
+    }
+
+    // Format tool name for display
+    private formatToolName(name: string = ''): string {
+        if (!name) {
+            logger.debug(`[STREAM] Empty tool name provided, using default`);
+            return 'tool';
+        }
+        const formatted = name.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+        logger.debug(`[STREAM] Formatted tool name: "${name}" -> "${formatted}"`);
+        return formatted;
+    }
+
+    // Get readable tool status
+    private getReadableToolStatus(status: string): string {
+        if (!status) {
+            logger.debug(`[STREAM] Empty tool status provided, using default`);
+            return 'Processing';
+        }
+        
+        const readableStatus = (() => {
+            switch (status) {
+                case 'starting':
+                    return 'Starting';
+                case 'in_progress':
+                    return 'In progress';
+                case 'processing':
+                    return 'Processing';
+                case 'ready':
+                    return 'Ready';
+                case 'complete':
+                    return 'Complete';
+                default:
+                    return status || 'Processing';
+            }
+        })();
+        
+        logger.debug(`[STREAM] Converted tool status: "${status}" -> "${readableStatus}"`);
+        return readableStatus;
+    }
+
+    // Get human-readable tool description
+    public getToolDescription(toolName: string, input?: any): string {
+        if (!toolName) {
+            logger.debug(`[STREAM] No tool name provided for description`);
+            return 'Processing your request';
+        }
+
+        logger.debug(`[STREAM] Getting description for tool ${toolName} with input: ${JSON.stringify(input || {})}`);
+        
+        const description = (() => {
+            switch (toolName) {
+                case 'lookup_property_data':
+                    if (input?.action === 'get_active_listings') {
+                        return 'Searching for active property listings';
+                    } else if (input?.propertyId) {
+                        return `Getting details for property #${input.propertyId}`;
+                    }
+                    return 'Looking up property information';
+
+                case 'manage_client_information':
+                    if (input?.action === 'update_client_details') {
+                        return 'Updating client information';
+                    } else if (input?.action === 'get_client_details') {
+                        return 'Retrieving client details';
+                    }
+                    return 'Managing client information';
+
+                case 'retrieve_document_content':
+                    return 'Retrieving document contents';
+
+                case 'generate_ui_controls':
+                    return 'Preparing interactive controls';
+
+                default:
+                    return `Using ${toolName.replace(/_/g, ' ')}`;
+            }
+        })();
+        
+        logger.debug(`[STREAM] Generated description for tool ${toolName}: "${description}"`);
+        return description;
+    }
+
+    // Provide estimated completion time based on tool
+    private estimateToolCompletion(toolCall: any): string {
+        // This could be based on historical data or complexity
+        const toolName = toolCall.name || '';
+        logger.debug(`[STREAM] Estimating completion time for tool: ${toolName}`);
+        
+        const estimates: Record<string, string> = {
+            lookup_property_data: '5-10 seconds',
+            manage_client_information: '3-5 seconds',
+            retrieve_document_content: '5-8 seconds',
+            generate_ui_controls: '2-3 seconds',
+        };
+
+        const estimate = estimates[toolName] || 'a moment';
+        logger.debug(`[STREAM] Estimated completion time for ${toolName}: "${estimate}"`);
+        return estimate;
+    }
+
+    emitStreamChunk(
+        chatId: string,
+        messageId: string,
+        chunk: string,
+        fullText: string,
+        sequence: number,
+    ) {
+        if (!this.io) {
+            logger.warn(`[STREAM] Cannot emit stream chunk to chat ${chatId}: WebSocket server not initialized`);
+            return;
+        }
+        
+        const chunkStartTime = Date.now();
+        const chunkPreview = chunk.substring(0, 30).replace(/\n/g, '\\n');
+        logger.info(`[STREAM] CHUNK: Chat=${chatId}, Message=${messageId}, Sequence=${sequence}, Size=${chunk.length}, Preview="${chunkPreview}${chunk.length > 30 ? '...' : ''}"`);
+        logger.debug(`[STREAM] Full text length: ${fullText.length}, Latest chunk length: ${chunk.length}`);
+        
+        // Performance monitoring for large chunks
+        if (chunk.length > 500) {
+            logger.info(`[STREAM] Large chunk detected (${chunk.length} chars) for message ${messageId}`);
+        }
+        
+        // Check room status before emitting
+        const connectedSockets = this.chatRooms.get(chatId)?.size || 0;
+        if (connectedSockets === 0) {
+            logger.warn(`[STREAM] No connected sockets in chat ${chatId} to receive chunk ${sequence}`);
+        } else {
+            logger.debug(`[STREAM] Sending chunk to ${connectedSockets} connected sockets in chat ${chatId}`);
+        }
+
+        // Emit the chunk
+        this.io.to(`chat:${chatId}`).emit('message:chunk', {
+            chatId,
+            messageId,
+            chunk,
+            fullText,
+            sequence,
+            timestamp: Date.now(),
+        });
+        
+        // Log sequence milestones for longer responses
+        if (sequence % 10 === 0) {
+            logger.info(`[STREAM] Milestone: Emitted ${sequence} chunks for message ${messageId}, current text length: ${fullText.length}`);
+        }
+        
+        // Log performance metrics
+        const emitTime = Date.now() - chunkStartTime;
+        if (emitTime > 50) {  // Log slow chunk emissions
+            logger.warn(`[STREAM] Slow chunk emission detected: ${emitTime}ms for chunk ${sequence} of message ${messageId}`);
+        } else {
+            logger.debug(`[STREAM] Chunk ${sequence} emitted in ${emitTime}ms`);
+        }
+    }
+
+    // Get instance (singleton pattern)
+    static getInstance(): WebSocketService {
+        if (!WebSocketService.instance) {
+            logger.info(`[STREAM] Creating new WebSocketService instance`);
+            WebSocketService.instance = new WebSocketService();
+        }
+        return WebSocketService.instance;
+    }
+
+    private static instance: WebSocketService;
+}
+
+export default WebSocketService.getInstance();

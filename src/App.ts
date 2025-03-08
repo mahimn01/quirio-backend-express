@@ -20,6 +20,7 @@ import { Model } from 'sequelize-typescript';
 import { QueryTypes } from 'sequelize';
 import environment from './config/environment';
 import { Server as SocketIOServer, Socket } from 'socket.io';
+import websocketService from './services/websocketService';
 
 export default class App {
 	public express!: express.Application;
@@ -43,7 +44,8 @@ export default class App {
 		// add all global middleware like cors
 		this.middleware();
 
-		this.setupWebSocket(); // Add WebSocket setup
+		// this.setupWebSocket(); // Add WebSocket setup
+		websocketService.initialize(this.httpServer);
 
 		// register the all routes
 		this.routes();
@@ -60,45 +62,14 @@ export default class App {
 		// Sync the models with the database
 		await this.syncAllModels();
 	}
-
-	private setupWebSocket(): void {
-		this.io = new SocketIOServer(this.httpServer, {
-			cors: {
-				origin: ['http://localhost:3000'],
-				methods: ['GET', 'POST'],
-				credentials: true
-			},
-			path: '/socket.io'
-		});
 	
-		// Basic connection handling
-		this.io.on('connection', (socket: Socket) => {
-			console.log('Client connected:', socket.id);
-	
-			socket.on('joinChat', (chatId: string) => {
-				socket.join(chatId);
-				console.log(`Socket ${socket.id} joined chat ${chatId}`);
-			});
-	
-			socket.on('disconnect', () => {
-				console.log('Client disconnected:', socket.id);
-			});
-		});
-	
-		// Add to express middleware
-		this.express.use((req: express.Request, res: express.Response, next: express.NextFunction) => {
-			req.io = this.io;
-			next();
-		});
-	}
-
 	async syncAllModels() {
         try {
-            const isProduction = environment.NODE_ENV === 'production';
-            const shouldResetDB = environment.FORCE_DB_SYNC === 'true' && !isProduction;
-
-            console.log(`Starting database sync. Reset mode: ${shouldResetDB}`);
-
+			const isProduction = environment.NODE_ENV === 'production';
+			const shouldResetDB = environment.FORCE_DB_SYNC === 'true' && !isProduction;
+	
+			console.log(`Starting database sync. Reset mode: ${shouldResetDB}`);
+	
             type ModelKey = Exclude<keyof DbType, 'sequelize' | 'Sequelize'>;
             type ModelValue = DbType[ModelKey];
 
@@ -118,14 +89,29 @@ export default class App {
             console.log('Models to synchronize:', modelNames);
 
             if (shouldResetDB) {
-                // Only use force: true when explicitly resetting the database
-                await db.sequelize.sync({ force: true });
-                console.log('Database reset and synchronized.');
-            } else {
-                // For normal operation, use alter: true to safely apply changes
-                await db.sequelize.sync({ alter: true });
-                console.log('Database synchronized with alter mode.');
-            }
+				// Only use force: true when explicitly resetting the database
+				await db.sequelize.sync({ force: true });
+				console.log('Database reset and synchronized.');
+			} else {
+				// First, sync without strict validation to allow column addition
+				await db.sequelize.sync({ alter: true, hooks: false });
+				console.log('Initial database sync complete.');
+				
+				// If needed, you can run a migration to fill missing values here
+				try {
+					// Example: Update any null userId values to a default user
+					await db.sequelize.query(
+						"UPDATE chats SET \"userId\" = 'default-user-id' WHERE \"userId\" IS NULL"
+					);
+					console.log('Applied data fixes for new columns');
+				} catch (migrationError) {
+					console.error('Migration error:', migrationError);
+				}
+				
+				// Finally, sync again with validation
+				await db.sequelize.sync({ alter: true });
+				console.log('Final database synchronization with validation complete.');
+			}
 
             console.log('Synchronized models:');
             modelNames.forEach((modelName) => {
@@ -144,8 +130,17 @@ export default class App {
                 'Tables in database after sync:',
                 results.map((r: { table_name: string }) => r.table_name)
             );
-        } catch (error) {
+        } catch (error: any) {
             console.error('Error synchronizing models:', error);
+			if (error.parent) {
+				console.error('Database error details:', {
+					code: error.parent.code,
+					sql: error.sql,
+					table: error.parent.table,
+					column: error.parent.column
+				});
+			}
+	
         }
     }
 

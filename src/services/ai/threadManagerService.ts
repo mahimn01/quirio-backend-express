@@ -321,7 +321,6 @@ class ThreadManagerService {
 			const chats = await Chat.findAll({
 				where: {
 					[Op.or]: [
-						{ openaiThreadId: threadId },
 						{ claudeThreadId: threadId },
 					],
 				},
@@ -329,12 +328,9 @@ class ThreadManagerService {
 
 			// Update each chat to remove the thread ID
 			for (const chat of chats) {
-				if (chat.openaiThreadId === threadId) {
-					chat.openaiThreadId = undefined;
-				}
 				if (chat.claudeThreadId === threadId) {
-					chat.claudeThreadId = undefined;
-				}
+          chat.claudeThreadId = undefined; // Use null instead of undefined for database fields
+        }
 				await chat.save();
 
 				// Clear any cached context for this chat

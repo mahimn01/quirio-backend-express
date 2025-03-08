@@ -9,6 +9,7 @@ import documentController from './controllers/documentController';
 import homeController from './controllers/homeController';
 import userController from './controllers/userController';
 import settingsController from './controllers/settingsController';
+import { createHandler } from './utils/routeHandler';
 
 // Import middleware
 import auth from './middleware/auth';
@@ -91,7 +92,7 @@ export default function registerRoutes(): Router {
 		const router = Router();
 
 		// Apply rate limiting to all routes, Not adding in Testing, may be added in future
-		// router.use(rateLimit); 
+		// router.use(rateLimit);
 
 		// Register SystemStatusController routes
 		const systemStatusController = new SystemStatusController();
@@ -159,10 +160,12 @@ export default function registerRoutes(): Router {
 		);
 		documentRouter.get(
 			'/:documentId/download',
-			documentController.downloadDocumentFile
+			documentController.downloadDocumentFile,
 		);
-		documentRouter.get('/:documentId/view',
-			documentController.viewDocumentFile);
+		documentRouter.get(
+			'/:documentId/view',
+			documentController.viewDocumentFile,
+		);
 		documentRouter.get(
 			'/client/:clientId',
 			documentController.getDocumentsForClient,
@@ -199,7 +202,11 @@ export default function registerRoutes(): Router {
 			homeController.updateHome,
 		);
 		homeRouter.delete('/:homeId', auth, homeController.deleteHome);
-		homeRouter.post('/:homeId/images', auth, homeController.uploadHomeImages);
+		homeRouter.post(
+			'/:homeId/images',
+			auth,
+			homeController.uploadHomeImages,
+		);
 		homeRouter.get(
 			'/:homeId/market-analysis',
 			auth,
@@ -284,26 +291,27 @@ export default function registerRoutes(): Router {
 		);
 		router.use('/v1/users', userRouter);
 
-
 		// Register chat routes
-        const chatRouter = Router();
-        chatRouter.use(auth);
-		chatRouter.post('/', chatController.createChat);
-		chatRouter.get('/', chatController.getChats);
-		chatRouter.get('/search', chatController.searchChats);
-		chatRouter.get('/:chatId', chatController.getChat);
-		chatRouter.put('/:chatId', chatController.updateChat);
-		chatRouter.put('/:chatId/settings', chatController.updateChatSettings);
-		chatRouter.put('/:chatId/tools', chatController.updateChatTools);
-		chatRouter.delete('/:chatId', chatController.deleteChat);
-		chatRouter.post('/:chatId/messages', chatController.addMessage);
-		chatRouter.get('/:chatId/messages', chatController.getMessages);
-		chatRouter.put('/:chatId/client', chatController.updateChatClient);
-		chatRouter.post('/:chatId/sync-thread', chatController.syncChatThread);
-		chatRouter.post('/:chatId/refresh-client-context', chatController.refreshClientContext);
+		const chatRouter = Router();
+		chatRouter.use(auth);
+		
+		// Apply the wrapper function to each controller method
+		chatRouter.post('/', createHandler(chatController.createChat));
+		chatRouter.get('/', createHandler(chatController.getChats));
+		chatRouter.get('/search', createHandler(chatController.searchChats));
+		chatRouter.get('/:chatId', createHandler(chatController.getChat)); // Fixed syntax error
+		chatRouter.put('/:chatId', createHandler(chatController.updateChat));
+		chatRouter.delete('/:chatId', createHandler(chatController.deleteChat));
+		chatRouter.post('/:chatId/messages', createHandler(chatController.addMessage));
+		chatRouter.get('/:chatId/messages', createHandler(chatController.getMessages));
+		chatRouter.put('/:chatId/client', createHandler(chatController.updateChatClient));
+		chatRouter.post('/:chatId/sync-thread', createHandler(chatController.syncChatThread));
+		chatRouter.put('/:chatId/settings', createHandler(chatController.updateChatSettings));
+		chatRouter.put('/:chatId/tools', createHandler(chatController.updateChatTools));
+		chatRouter.post('/:chatId/refresh-client-context', createHandler(chatController.refreshClientContext));
+		
 		router.use('/v1/chats', chatRouter);
 		
-
 		// Register Routes for Settings
 		// Register settings routes
 		const settingsRouter = Router();
