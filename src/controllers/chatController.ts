@@ -22,7 +22,14 @@ async function createStreamingMessage(
 	chatId: string,
 	isBot: boolean,
 ): Promise<Message> {
+	logger.info(
+		`[FROM CHAT CONTROLLER] Creating new ${isBot ? 'bot' : 'user'} streaming message for chat ${chatId}`,
+	);
 	try {
+		logger.info(
+			`[FROM CHAT CONTROLLER] Setting initial message state: isBot=${isBot}, status=${isBot ? MessageStatus.STREAMING : MessageStatus.CREATING}`,
+		);
+
 		const initialMessage = await Message.create({
 			chatId,
 			text: '',
@@ -33,8 +40,15 @@ async function createStreamingMessage(
 			processingComplete: !isBot, // User messages are immediately processing-complete
 		});
 
+		logger.info(
+			`[FROM CHAT CONTROLLER] Successfully created message ${initialMessage.id} in database`,
+		);
+
 		// If this is a bot message, update the chat's activeStreamingId
 		if (isBot) {
+			logger.info(
+				`[FROM CHAT CONTROLLER] Updating chat ${chatId} with activeStreamingId=${initialMessage.id}`,
+			);
 			await Chat.update(
 				{
 					activeStreamingId: initialMessage.id,
@@ -42,11 +56,24 @@ async function createStreamingMessage(
 				},
 				{ where: { id: chatId } },
 			);
+			logger.info(
+				`[FROM CHAT CONTROLLER] Chat ${chatId} updated with new streaming message`,
+			);
+		} else {
+			logger.info(
+				`[FROM CHAT CONTROLLER] User message doesn't require chat.activeStreamingId update`,
+			);
 		}
 
+		logger.info(
+			`[FROM CHAT CONTROLLER] Successfully created streaming message ${initialMessage.id} for chat ${chatId}`,
+		);
 		return initialMessage;
 	} catch (error) {
-		logger.error('Error creating streaming message:', error);
+		logger.error(
+			`[FROM CHAT CONTROLLER] Error creating streaming message for chat ${chatId}:`,
+			error,
+		);
 		throw error;
 	}
 }
@@ -54,33 +81,102 @@ async function createStreamingMessage(
 /**
  * Update a streaming message with a new chunk of text
  */
+/**
+ * Update a streaming message with a new chunk of text
+ * Enhanced to support follow-up mode with precise chunk calculation
+ */
 async function updateStreamingMessage(
 	message: Message,
 	newText: string,
 	sequence: number,
+	isFollowUp: boolean = false,
+	preservedTextLength: number = 0,
+	currentFollowUpLength: number = 0,
 ): Promise<Message> {
-	try {
-		// Calculate the chunk properly - what's new since last update
-		const previousText = message.text || '';
-		const chunk = newText.substring(previousText.length);
+	logger.info(
+		`[FROM CHAT CONTROLLER] Updating streaming message ${message.id} (sequence ${sequence}) for chat ${message.chatId}`,
+	);
+	logger.info(
+		`[FROM CHAT CONTROLLER] Current text length: ${message.text?.length || 0}, New text length: ${newText.length}`,
+	);
 
-		// Update the message
+	try {
+		let chunk = '';
+
+		if (isFollowUp) {
+			// Enhanced follow-up mode handling with precise chunk calculation
+
+			// Log detailed state information for debugging
+			logger.info(
+				`[FROM CHAT CONTROLLER] Follow-up mode details: DB text=${message.text?.length || 0} chars, ` +
+					`New combined text=${newText.length} chars, ` +
+					`Preserved text=${preservedTextLength} chars, ` +
+					`Current follow-up portion=${currentFollowUpLength} chars`,
+			);
+
+			// In follow-up mode, we already know exactly what the new chunk is
+			// It's the difference between the new combined text length and what's in the database
+			const existingDBLength = message.text?.length || 0;
+			chunk = newText.substring(existingDBLength);
+
+			logger.info(
+				`[FROM CHAT CONTROLLER] Follow-up chunk calculation: new text length ${newText.length} - ` +
+					`DB text length ${existingDBLength} = chunk size ${chunk.length}`,
+			);
+		} else {
+			// In normal mode, calculate the chunk as the difference from previous text
+			const previousText = message.text || '';
+			chunk = newText.substring(previousText.length);
+		}
+
+		logger.info(
+			`[FROM CHAT CONTROLLER] Calculated chunk size: ${chunk.length} characters (prev:${message.text?.length || 0} → new:${newText.length})`,
+		);
+		logger.info(
+			`[FROM CHAT CONTROLLER] Chunk preview: "${chunk.substring(0, 50)}${chunk.length > 50 ? '...' : ''}"`,
+		);
+
+		// Update the message with the full text content
 		message.text = newText;
 		message.streamSequence = sequence;
+
+		logger.info(
+			`[FROM CHAT CONTROLLER] Saving updated message with sequence ${sequence}`,
+		);
 		await message.save();
+		logger.info(
+			`[FROM CHAT CONTROLLER] Database update successful for message ${message.id}`,
+		);
 
 		// ALWAYS emit the update via WebSocket with the proper chunk
-		websocketService.emitStreamChunk(
-			message.chatId,
-			message.id,
-			chunk, // Just the new part
-			newText, // The full text
-			sequence,
+		// Note: In follow-up mode, the chunk was already emitted in onChunk,
+		// but we re-emit here to ensure consistency
+		logger.info(
+			`[FROM CHAT CONTROLLER] Emitting stream chunk via WebSocket for message ${message.id}, sequence ${sequence}`,
+		);
+		if (chunk.length > 0) {
+			websocketService.emitStreamChunk(
+				message.chatId,
+				message.id,
+				chunk, // Just the new part
+				newText, // The full text
+				sequence,
+			);
+		} else {
+			logger.info(
+				`[FROM CHAT CONTROLLER] Empty chunk detected, skipping WebSocket emission`,
+			);
+		}
+		logger.info(
+			`[FROM CHAT CONTROLLER] WebSocket chunk emission completed for message ${message.id}`,
 		);
 
 		return message;
 	} catch (error) {
-		logger.error('Error updating streaming message:', error);
+		logger.error(
+			`[FROM CHAT CONTROLLER] Error updating streaming message ${message.id}:`,
+			error,
+		);
 		throw error;
 	}
 }
@@ -95,38 +191,133 @@ async function completeStreamingMessage(
 	toolResults: any[] = [],
 	status: MessageStatus = MessageStatus.SENT,
 ): Promise<Message> {
+	logger.info(
+		`[FROM CHAT CONTROLLER] Completing streaming message ${message.id} for chat ${message.chatId} with status ${status}`,
+	);
+	logger.info(
+		`[FROM CHAT CONTROLLER] Final text length: ${finalText.length}, Has UI controls: ${!!uiControls}, Tool results count: ${toolResults.length}`,
+	);
+
 	try {
 		// First, emit a 'finishing' status if coming from streaming
-		if (message.status === MessageStatus.STREAMING || 
-		    message.status === MessageStatus.TOOL_COMPLETE) {
-			
+		if (
+			message.status === MessageStatus.STREAMING ||
+			message.status === MessageStatus.TOOL_COMPLETE
+		) {
+			logger.info(
+				`[FROM CHAT CONTROLLER] Transitioning from ${message.status} to ${MessageStatus.FINISHING} state`,
+			);
+
 			// Emit intermediate finishing status
+			logger.info(
+				`[FROM CHAT CONTROLLER] Emitting intermediate FINISHING status for message ${message.id}`,
+			);
 			websocketService.emitMessageUpdate(message.chatId, message.id, {
 				status: MessageStatus.FINISHING,
 				text: finalText,
 			});
-			
+
 			// Small delay to allow UI to show finishing state
-			await new Promise(resolve => setTimeout(resolve, 300));
+			logger.info(
+				`[FROM CHAT CONTROLLER] Adding 300ms delay for UI transition to FINISHING state`,
+			);
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			logger.info(
+				`[FROM CHAT CONTROLLER] Delay completed, proceeding with final updates`,
+			);
+		} else {
+			logger.info(
+				`[FROM CHAT CONTROLLER] Skipping FINISHING state transition (current status: ${message.status})`,
+			);
 		}
-		
+
 		// Now update the message with final content and status
+		logger.info(
+			`[FROM CHAT CONTROLLER] Updating message with final state: status=${status}, streamComplete=true`,
+		);
 		message.text = finalText;
 		message.status = status;
 		message.streamComplete = true;
 		message.processingComplete = true;
 
+		// PRESERVE UI CONTROLS FROM TOOL CALLS if not explicitly provided
+		if (!uiControls && message.toolCalls && message.toolCalls.length > 0) {
+			logger.info(
+				`[FROM CHAT CONTROLLER] No explicit UI controls provided, checking tool calls for UI controls`,
+			);
+			const uiControlToolCall = message.toolCalls.find(
+				(tc) =>
+					tc.name === 'generate_ui_controls' ||
+					tc.name === 'ui_control',
+			);
+
+			if (
+				uiControlToolCall &&
+				uiControlToolCall.input &&
+				uiControlToolCall.input.commands
+			) {
+				logger.info(
+					`[FROM CHAT CONTROLLER] Found UI control tool call: ${uiControlToolCall.name}`,
+				);
+				uiControls = {
+					commands: uiControlToolCall.input.commands,
+				};
+				logger.info(
+					`[FROM CHAT CONTROLLER] Extracted ${uiControls.commands.length} UI commands from tool call`,
+				);
+			} else {
+				logger.info(
+					`[FROM CHAT CONTROLLER] No UI control tool calls found in message toolCalls`,
+				);
+			}
+		}
+
 		if (uiControls) {
+			logger.info(
+				`[FROM CHAT CONTROLLER] Setting UI controls with ${uiControls.commands?.length || 0} commands`,
+			);
 			message.uiControls = uiControls;
 		}
 
-		if (toolResults.length > 0) {
+		if (toolResults && toolResults.length > 0) {
+			logger.info(
+				`[FROM CHAT CONTROLLER] Attaching ${toolResults.length} tool results to message`,
+			);
 			message.toolResults = toolResults;
 		}
 
-		await message.save();
+		// ✅ CRITICAL FIX: Explicitly set toolCalls to force Sequelize to include it in the update
+		// This ensures toolCalls are preserved in the database
+		const existingToolCalls = message.toolCalls || [];
+		logger.info(
+			`[FROM CHAT CONTROLLER] Explicitly preserving ${existingToolCalls.length} tool calls in database update`,
+		);
+
+		// Instead of using message.save(), use update to ensure all fields are included
+		await Message.update(
+			{
+				text: finalText,
+				status: status,
+				streamComplete: true,
+				processingComplete: true,
+				uiControls: message.uiControls,
+				toolResults: message.toolResults || [],
+				toolCalls: existingToolCalls, // Explicitly include toolCalls
+			},
+			{
+				where: { id: message.id },
+				returning: true,
+			},
+		);
+
+		logger.info(
+			`[FROM CHAT CONTROLLER] Message ${message.id} successfully saved with all fields including toolCalls`,
+		);
 
 		// Clear the activeStreamingId from the chat
+		logger.info(
+			`[FROM CHAT CONTROLLER] Updating chat ${message.chatId} - clearing activeStreamingId and setting lastMessage`,
+		);
 		await Chat.update(
 			{
 				activeStreamingId: null,
@@ -135,30 +326,51 @@ async function completeStreamingMessage(
 			},
 			{ where: { id: message.chatId } },
 		);
+		logger.info(`[FROM CHAT CONTROLLER] Chat record updated successfully`);
 
 		// First emit the normal update
+		logger.info(
+			`[FROM CHAT CONTROLLER] Emitting primary message update via WebSocket`,
+		);
 		websocketService.emitMessageUpdate(message.chatId, message.id, {
 			status,
 			text: finalText,
 			uiControls,
 			toolResults,
+			toolCalls: existingToolCalls, // Include tool calls in the update
 		});
-		
+		logger.info(`[FROM CHAT CONTROLLER] Primary WebSocket update sent`);
+
 		// Then after a small delay, emit the completion with explicit complete flag
-		// This two-phase approach ensures the final status is properly displayed before removing
+		logger.info(
+			`[FROM CHAT CONTROLLER] Scheduling follow-up completion message with 500ms delay`,
+		);
 		setTimeout(() => {
+			logger.info(
+				`[FROM CHAT CONTROLLER] Sending follow-up complete flag for message ${message.id}`,
+			);
 			websocketService.emitMessageUpdate(message.chatId, message.id, {
 				status,
-				complete: true,  // <-- Very important flag
+				complete: true, // <-- Very important flag
 			});
+			logger.info(
+				`[FROM CHAT CONTROLLER] Follow-up completion message sent successfully`,
+			);
 		}, 500);
-		
-		// Log completion for debugging
-		logger.info(`Message ${message.id} completed with status ${status}`);
 
-		return message;
+		// Log completion for debugging
+		logger.info(
+			`[FROM CHAT CONTROLLER] Message ${message.id} completed with status ${status}`,
+		);
+
+		// Refresh the message from the database to ensure all fields are updated
+		const refreshedMessage = await Message.findByPk(message.id);
+		return refreshedMessage || message;
 	} catch (error) {
-		logger.error('Error completing streaming message:', error);
+		logger.error(
+			`[FROM CHAT CONTROLLER] Error completing streaming message ${message.id}:`,
+			error,
+		);
 		throw error;
 	}
 }
@@ -282,6 +494,9 @@ async function handleStreamingResponse(
 	let hasToolCalls = false;
 	let toolResults: any[] = [];
 	let uiControls: any = null;
+	let isInFollowUpMode = false;
+	let preservedInitialText = '';
+	let currentFollowUpText = ''; // New: Tracks only the follow-up portion of text
 
 	// Create streaming callbacks
 	// Prepare streaming callbacks with enhanced states
@@ -307,43 +522,96 @@ async function handleStreamingResponse(
 		onChunk: async (chunk, fullText) => {
 			try {
 				sequence++;
-				currentText = fullText;
 
-				// Transition from thinking to streaming on first chunk
-				if (
-					sequence === 1 &&
-					botMessage.status === MessageStatus.THINKING
-				) {
-					botMessage.status = MessageStatus.STREAMING;
-					await botMessage.save();
+				if (isInFollowUpMode) {
+					// For follow-up mode, we need to be very careful about what we append
 
-					websocketService.emitMessageUpdate(chatId, botMessage.id, {
-						status: MessageStatus.STREAMING,
-						text: fullText,
-						sequence,
-					});
-				}
+					// Calculate just the new content from this chunk
+					// Since the fullText parameter contains ONLY the follow-up content (not including initial text),
+					// we need to calculate what's new since our last update to currentFollowUpText
+					const newContent = fullText.substring(
+						currentFollowUpText.length,
+					);
 
-				// Always emit via WebSocket first for real-time updates
-				const previousText = botMessage.text || '';
-				const newChunk = fullText.substring(previousText.length);
+					// Update our tracking of follow-up content
+					currentFollowUpText = fullText;
 
-				// Emit immediately for responsiveness
-				websocketService.emitStreamChunk(
-					chatId,
-					botMessage.id,
-					newChunk,
-					fullText,
-					sequence,
-				);
+					// Now combine with the preserved initial text
+					const combinedText =
+						preservedInitialText + currentFollowUpText;
+					currentText = combinedText;
 
-				// Then update database periodically to reduce load
-				if (sequence % 5 === 0 || sequence <= 2) {
-					await updateStreamingMessage(
-						botMessage,
+					logger.info(
+						`Processing follow-up chunk #${sequence}: Preserved ${preservedInitialText.length} chars + follow-up text ${currentFollowUpText.length} chars + new content ${newContent.length} chars`,
+					);
+
+					// The chunk for WebSocket is just the new content
+					if (newContent.length > 0) {
+						// Emit the chunk immediately for responsiveness - only send what's new
+						websocketService.emitStreamChunk(
+							chatId,
+							botMessage.id,
+							newContent, // Just the truly new content
+							combinedText, // The full combined text
+							sequence,
+						);
+
+						// Update database periodically to reduce load
+						if (sequence % 5 === 0 || sequence <= 2) {
+							await updateStreamingMessage(
+								botMessage,
+								combinedText,
+								sequence,
+								isInFollowUpMode,
+								preservedInitialText.length,
+								currentFollowUpText.length,
+							);
+						}
+					}
+				} else {
+					// Original behavior for initial response
+					currentText = fullText;
+
+					// Transition from thinking to streaming on first chunk
+					if (
+						sequence === 1 &&
+						botMessage.status === MessageStatus.THINKING
+					) {
+						botMessage.status = MessageStatus.STREAMING;
+						await botMessage.save();
+
+						websocketService.emitMessageUpdate(
+							chatId,
+							botMessage.id,
+							{
+								status: MessageStatus.STREAMING,
+								text: fullText,
+								sequence,
+							},
+						);
+					}
+
+					// Always emit via WebSocket first for real-time updates
+					const previousText = botMessage.text || '';
+					const newChunk = fullText.substring(previousText.length);
+
+					// Emit immediately for responsiveness
+					websocketService.emitStreamChunk(
+						chatId,
+						botMessage.id,
+						newChunk,
 						fullText,
 						sequence,
 					);
+
+					// Then update database periodically to reduce load
+					if (sequence % 5 === 0 || sequence <= 2) {
+						await updateStreamingMessage(
+							botMessage,
+							fullText,
+							sequence,
+						);
+					}
 				}
 			} catch (error) {
 				logger.error(
@@ -352,7 +620,6 @@ async function handleStreamingResponse(
 				);
 			}
 		},
-
 		onToolCall: async (toolCall) => {
 			try {
 				hasToolCalls = true;
@@ -475,18 +742,30 @@ async function handleStreamingResponse(
 			}
 		},
 
+		// Modified onFollowUpStart callback in handleStreamingResponse function
+
+		// Replace the existing onFollowUpStart implementation with this enhanced version
 		onFollowUpStart: async () => {
 			try {
-				// When follow-up starts after tool calls, reset the text
-				await updateStreamingMessage(botMessage, '', 0);
+				// Store the existing text that we want to preserve
+				preservedInitialText = currentText;
+				isInFollowUpMode = true;
+				currentFollowUpText = ''; // Initialize follow-up text as empty
 
-				// Update status to show we're back to generating content
+				logger.info(
+					`Follow-up response starting for message ${botMessage.id}, preserving ${preservedInitialText.length} characters of existing content`,
+				);
+
+				// Update status without changing the text content
 				botMessage.status = MessageStatus.STREAMING;
 				await botMessage.save();
 
+				// Emit status update with existing text preserved
 				websocketService.emitMessageUpdate(chatId, botMessage.id, {
 					status: MessageStatus.STREAMING,
-					text: '',
+					// Keep current text - don't clear it
+					text: preservedInitialText,
+					sequence: sequence,
 				});
 			} catch (error) {
 				logger.error(
@@ -576,7 +855,7 @@ async function handleStreamingResponse(
 		if (!toolCall || !toolCall.input) return '';
 
 		return toolCall.input.action || Object.keys(toolCall.input)[0] || '';
-	};
+	}
 
 	try {
 		// Start the AI response generation with streaming

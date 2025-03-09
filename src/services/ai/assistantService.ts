@@ -730,52 +730,68 @@ Make sure your response fully answers the user's original query with the new inf
 
 				// Check all messages have non-empty content
 				for (let i = 0; i < followUpMessages.length; i++) {
-          if (
-            !followUpMessages[i].content ||
-            (typeof followUpMessages[i].content === 'string' && followUpMessages[i].content.trim() === '')
-          ) {
-            logger.warn(
-              `Empty content found in message ${i}, setting default content`,
-            );
-            followUpMessages[i].content =
-              'Processing your request...';
-          }
-        }
+					if (
+						!followUpMessages[i].content ||
+						(typeof followUpMessages[i].content === 'string' &&
+							followUpMessages[i].content.trim() === '')
+					) {
+						logger.warn(
+							`Empty content found in message ${i}, setting default content`,
+						);
+						followUpMessages[i].content =
+							'Processing your request...';
+					}
+				}
 
 				// Create follow-up streaming options that forward everything
 				let followUpText = '';
 
+				// Replace the followUpOptions block in generateClaudeResponseWithTools function
+				// Around line 950-985
+
 				const followUpOptions: StreamingOptions = {
 					onStart: () => {
 						logger.info('Starting follow-up response generation');
-						// Reset text for follow-up
+						// Reset follow-up text tracking at the start
 						followUpText = '';
 
+						// Trigger follow-up start to ensure initial content is preserved
 						if (streamingCallbacks.onFollowUpStart) {
 							streamingCallbacks.onFollowUpStart();
 						}
 					},
 					onChunk: (chunk, fullText) => {
+						// Important: For follow-up responses, we need precise control over what's new
+
+						// Calculate just the new part that was added in this chunk
+						const newPortion = fullText.substring(
+							followUpText.length,
+						);
+
+						// Now update our tracking of the follow-up text
 						followUpText = fullText;
 
-						// Log significant chunks (first chunk, contains brackets or JSON-like patterns)
-						const isSignificantChunk =
-							fullText.length <= chunk.length || // First chunk
-							followUpText.length % 500 === 0 || // Every 500 chars
-							/[`{}[\]]/g.test(chunk); // Contains brackets or braces
-
-						if (isSignificantChunk) {
-							logger.debug(
-								`Follow-up chunk: "${chunk.substring(0, 50)}${chunk.length > 50 ? '...' : ''}"`,
+						// Log detailed chunk information for debugging
+						if (newPortion.length > 0) {
+							logger.info(
+								`Follow-up chunk: ${newPortion.length} new chars, total follow-up now ${followUpText.length} chars`,
 							);
+
 							logger.debug(
-								`Follow-up text length: ${fullText.length} characters`,
+								`Follow-up chunk content: "${newPortion.substring(0, 50)}${newPortion.length > 50 ? '...' : ''}"`,
 							);
 						}
 
-						// Always forward chunks in follow-up response
-						if (streamingCallbacks.onChunk) {
-							streamingCallbacks.onChunk(chunk, fullText);
+						// Forward ONLY THE NEW PORTION to the client
+						// This is critical - the onChunk handler will append just this new portion
+						if (
+							streamingCallbacks.onChunk &&
+							newPortion.length > 0
+						) {
+							streamingCallbacks.onChunk(
+								newPortion,
+								followUpText,
+							);
 						}
 					},
 					onComplete: (fullMessage) => {

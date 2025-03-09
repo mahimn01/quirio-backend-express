@@ -260,6 +260,30 @@ export function isExcelAttachment(attachment: MessageAttachment): boolean {
 	return false;
 }
 
+// Enhanced attachment summary for context tracking
+export interface AttachmentSummary {
+    id: string;
+    messageId: string;
+    description: string;
+    type: string;
+    name: string;
+    mimeType?: string;
+    timestamp: number;
+  }
+  
+  // Message attachment from MessageAttachment in message.model.ts
+//   export interface MessageAttachment {
+//     id: string;
+//     type: string;
+//     url?: string;
+//     name?: string;
+//     size?: number;
+//     mimeType?: string;
+//     metadata?: Record<string, any>;
+//     [key: string]: any; // Allow for additional properties
+//   }
+  
+
 // Update this in src/services/ai/types.ts
 // // Then update the StreamingOptions interface
 // export interface StreamingOptions {

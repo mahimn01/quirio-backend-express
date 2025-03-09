@@ -285,7 +285,7 @@ My analysis balances advantages and limitations fairly without bias toward a par
 I use technical terminology judiciously, with explanation when needed for precision.
 I clearly indicate when specialized expertise might benefit a situation with specific reasoning.
 
-My goal is to provide helpful, accurate guidance across the full spectrum of real estate topics, creating an experience that feels like consulting with a knowledgeable real estate advisor who truly understands the complete picture.`
+My goal is to provide helpful, accurate guidance across the full spectrum of real estate topics, creating an experience that feels like consulting with a knowledgeable real estate advisor who truly understands the complete picture.`,
 };
 
 // Transaction stage modifiers
@@ -354,7 +354,7 @@ When discussing property management or ownership systems, I'll present approache
 
 My communication will balance practical guidance with congratulatory acknowledgment in a supportive, forward-looking tone. I'll suggest next steps as continued partnership with phrases like "I can help you establish these home maintenance systems" rather than directive instructions.`,
 
-	not_applicable: ``
+	not_applicable: ``,
 };
 
 /**
@@ -475,23 +475,23 @@ Acknowledge the ${stage.replace('_', ' ')} stage in your response approach. Clie
 function getStageNeedsEmphasis(stage: TransactionStage): string {
 	switch (stage) {
 		case 'early_search':
-			return "education and preference clarification without overwhelming detail";
+			return 'education and preference clarification without overwhelming detail';
 		case 'active_search':
-			return "detailed property comparison and priority refinement";
+			return 'detailed property comparison and priority refinement';
 		case 'pre_offer':
-			return "strategic positioning and value assessment";
+			return 'strategic positioning and value assessment';
 		case 'negotiation':
-			return "tactical guidance and response strategy";
+			return 'tactical guidance and response strategy';
 		case 'under_contract':
-			return "due diligence coordination and contingency management";
+			return 'due diligence coordination and contingency management';
 		case 'inspection_period':
-			return "issue evaluation and negotiation strategy";
+			return 'issue evaluation and negotiation strategy';
 		case 'closing_preparation':
-			return "procedural guidance and verification assistance";
+			return 'procedural guidance and verification assistance';
 		case 'post_closing':
-			return "transition support and ownership guidance";
+			return 'transition support and ownership guidance';
 		default:
-			return "balanced, comprehensive guidance";
+			return 'balanced, comprehensive guidance';
 	}
 }
 
@@ -509,10 +509,11 @@ export function createExpertPrompt(
 		transactionStage?: TransactionStage;
 		confidenceScore?: number;
 	},
-	clientDetails?: ClientDetails | null
+	clientDetails?: ClientDetails | null,
 ): string {
 	// Get the base expert prompt for this intent
-	const baseExpertPrompt = EXPERT_PROMPTS[intentData.primaryIntent] || EXPERT_PROMPTS.general;
+	const baseExpertPrompt =
+		EXPERT_PROMPTS[intentData.primaryIntent] || EXPERT_PROMPTS.general;
 
 	// Add transaction stage context if applicable
 	const stage = intentData.transactionStage || 'not_applicable';
@@ -552,12 +553,19 @@ export function createExpertPrompt(
 		}
 
 		// Add financial information if available
-		if (clientDetails.annualIncome || clientDetails.creditScore || clientDetails.employmentStatus) {
+		if (
+			clientDetails.annualIncome ||
+			clientDetails.creditScore ||
+			clientDetails.employmentStatus
+		) {
 			finalPrompt += `\nFinancial Information:\n`;
 
 			if (clientDetails.annualIncome) {
-				finalPrompt += `Annual Income: $${typeof clientDetails.annualIncome === 'number' ?
-					clientDetails.annualIncome.toLocaleString() : clientDetails.annualIncome}\n`;
+				finalPrompt += `Annual Income: $${
+					typeof clientDetails.annualIncome === 'number'
+						? clientDetails.annualIncome.toLocaleString()
+						: clientDetails.annualIncome
+				}\n`;
 			}
 
 			if (clientDetails.creditScore) {
@@ -570,8 +578,14 @@ export function createExpertPrompt(
 		}
 
 		// Add housing preferences if available
-		if (clientDetails.desiredPropertyType || clientDetails.budgetMin || clientDetails.budgetMax ||
-			clientDetails.preferredLocations || clientDetails.desiredBedrooms || clientDetails.desiredBathrooms) {
+		if (
+			clientDetails.desiredPropertyType ||
+			clientDetails.budgetMin ||
+			clientDetails.budgetMax ||
+			clientDetails.preferredLocations ||
+			clientDetails.desiredBedrooms ||
+			clientDetails.desiredBathrooms
+		) {
 			finalPrompt += `\nHousing Preferences:\n`;
 
 			if (clientDetails.desiredPropertyType) {
@@ -579,18 +593,33 @@ export function createExpertPrompt(
 			}
 
 			if (clientDetails.budgetMin && clientDetails.budgetMax) {
-				finalPrompt += `Budget Range: $${typeof clientDetails.budgetMin === 'number' ?
-					clientDetails.budgetMin.toLocaleString() : clientDetails.budgetMin} - $${typeof clientDetails.budgetMax === 'number' ?
-						clientDetails.budgetMax.toLocaleString() : clientDetails.budgetMax}\n`;
+				finalPrompt += `Budget Range: $${
+					typeof clientDetails.budgetMin === 'number'
+						? clientDetails.budgetMin.toLocaleString()
+						: clientDetails.budgetMin
+				} - $${
+					typeof clientDetails.budgetMax === 'number'
+						? clientDetails.budgetMax.toLocaleString()
+						: clientDetails.budgetMax
+				}\n`;
 			} else if (clientDetails.budgetMin) {
-				finalPrompt += `Minimum Budget: $${typeof clientDetails.budgetMin === 'number' ?
-					clientDetails.budgetMin.toLocaleString() : clientDetails.budgetMin}\n`;
+				finalPrompt += `Minimum Budget: $${
+					typeof clientDetails.budgetMin === 'number'
+						? clientDetails.budgetMin.toLocaleString()
+						: clientDetails.budgetMin
+				}\n`;
 			} else if (clientDetails.budgetMax) {
-				finalPrompt += `Maximum Budget: $${typeof clientDetails.budgetMax === 'number' ?
-					clientDetails.budgetMax.toLocaleString() : clientDetails.budgetMax}\n`;
+				finalPrompt += `Maximum Budget: $${
+					typeof clientDetails.budgetMax === 'number'
+						? clientDetails.budgetMax.toLocaleString()
+						: clientDetails.budgetMax
+				}\n`;
 			}
 
-			if (clientDetails.preferredLocations && clientDetails.preferredLocations.length > 0) {
+			if (
+				clientDetails.preferredLocations &&
+				clientDetails.preferredLocations.length > 0
+			) {
 				finalPrompt += `Preferred Locations: ${clientDetails.preferredLocations.join(', ')}\n`;
 			}
 
@@ -604,13 +633,62 @@ export function createExpertPrompt(
 		}
 
 		// Add buyer preferences if available
-		if (clientDetails.buyerPreferences && Object.keys(clientDetails.buyerPreferences).length > 0) {
-			finalPrompt += `\nBuyer Preferences:\n`;
-			for (const [key, value] of Object.entries(clientDetails.buyerPreferences)) {
+		logger.info(
+			`Client PREFERENCES: ${JSON.stringify(clientDetails.buyerPreferences)}`,
+		);
+		logger.info(
+			`Client OTHER PREFERENCES: ${JSON.stringify(clientDetails.otherPreferences)}`,
+		);
+		// Add other preferences if available
+		if (
+			clientDetails.otherPreferences &&
+			Object.keys(clientDetails.otherPreferences).length > 0
+		) {
+			finalPrompt += `\n### Other Preferences\n`;
+
+			// Process each key-value pair in the otherPreferences object
+			for (const [key, value] of Object.entries(
+				clientDetails.otherPreferences,
+			)) {
+				// Format the key from camelCase to Title Case
 				const formattedKey = key
 					.replace(/([A-Z])/g, ' $1')
 					.replace(/^./, (str) => str.toUpperCase());
-				finalPrompt += `${formattedKey}: ${value}\n`;
+
+				// Handle different value types appropriately
+				if (value === null || value === undefined) {
+					continue; // Skip null or undefined values
+				} else if (typeof value === 'object') {
+					// For nested objects, stringify them
+					finalPrompt += `- **${formattedKey}**: ${JSON.stringify(value)}\n`;
+				} else {
+					// For simple values (strings, numbers, booleans)
+					finalPrompt += `- **${formattedKey}**: ${value}\n`;
+				}
+			}
+		}
+
+		// Add buyer preferences with the same formatting logic
+		if (
+			clientDetails.buyerPreferences &&
+			Object.keys(clientDetails.buyerPreferences).length > 0
+		) {
+			finalPrompt += `\n### Buyer Preferences\n`;
+
+			for (const [key, value] of Object.entries(
+				clientDetails.buyerPreferences,
+			)) {
+				const formattedKey = key
+					.replace(/([A-Z])/g, ' $1')
+					.replace(/^./, (str) => str.toUpperCase());
+
+				if (value !== null && value !== undefined) {
+					if (typeof value === 'object') {
+						finalPrompt += `- **${formattedKey}**: ${JSON.stringify(value)}\n`;
+					} else {
+						finalPrompt += `- **${formattedKey}**: ${value}\n`;
+					}
+				}
 			}
 		}
 
@@ -624,9 +702,13 @@ export function createExpertPrompt(
 			for (const note of clientDetails.notes) {
 				const formattedDate = new Date(note.date).toLocaleDateString();
 				finalPrompt += `- ${formattedDate} | ${note.author} | ${note.category || 'General'}: ${note.content}\n`;
-				logger.debug(`Added note from ${note.author} dated ${formattedDate}`);
+				logger.debug(
+					`Added note from ${note.author} dated ${formattedDate}`,
+				);
 			}
-			logger.info(`Added ${clientDetails.notes.length} client notes to prompt`);
+			logger.info(
+				`Added ${clientDetails.notes.length} client notes to prompt`,
+			);
 		}
 
 		finalPrompt += '\n';
@@ -671,7 +753,7 @@ export function getResponsePrefix(intentData: {
 	const prefixes: Partial<Record<RealEstateIntent, string>> = {
 		investment_analysis: 'From an investment perspective, ',
 		market_analysis: 'Based on current market trends, ',
-		financing_advice: 'Regarding your financing options, '
+		financing_advice: 'Regarding your financing options, ',
 	};
 
 	return prefixes[intentData.primaryIntent] || '';

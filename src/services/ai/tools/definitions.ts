@@ -3,21 +3,20 @@
  * Define all tool structures and converters for Claude API
  */
 
-/**
- * Tool definition for UI controls
- * Enables the assistant to manipulate UI elements in the frontend
- */
 export const UI_CONTROL_TOOL = {
   type: "function" as const,
   function: {
     name: "generate_ui_controls",
-    description: "Generate UI controls for the frontend based on the conversation context",
+    description: 
+      "Generate UI controls to manipulate the interface based on user requests. " +
+      "Use this when the user asks to open the sidebar, view a specific file, change tabs, etc. " +
+      "Common use cases include: showing files in the sidebar, opening documents, toggling UI panels, ",
     parameters: {
       type: "object",
       properties: {
         commands: {
           type: "array",
-          description: "Array of UI control commands to execute",
+          description: "Array of UI control commands to execute in sequence. Each command performs a specific UI action.",
           items: {
             type: "object",
             properties: {
@@ -26,25 +25,76 @@ export const UI_CONTROL_TOOL = {
                 enum: [
                   "TOGGLE_SIDEBAR",
                   "OPEN_TAB",
-                  "SELECT_HOME",
-                  "SELECT_FILE",
-                  "EXPAND_SIDEBAR",
                   "SELECT_TOOL",
+                  "SELECT_FILE",
+                  "SELECT_HOME",
+                  "EXPAND_SIDEBAR",
+                  "TOGGLE_FILE_VIEWER_MODAL",
                   "BATCH_COMMANDS"
                 ],
-                description: "Type of UI control action to perform"
+                description: "The type of UI control action to perform"
               },
-              state: { type: "boolean", description: "State for toggle actions" },
-              tab: { type: "string", description: "Tab name to open" },
-              homeId: { type: "string", description: "ID of home to select" },
-              fileId: { type: "string", description: "ID of file to select" },
-              isPdf: { type: "boolean", description: "Whether the file is a PDF" },
-              autoExpand: { type: "boolean", description: "Whether to auto-expand the file" },
-              toolId: { type: "string", description: "ID of tool to select" },
+              // TOGGLE_SIDEBAR parameters
+              state: { 
+                type: "boolean", 
+                description: "For TOGGLE_SIDEBAR: true to open the sidebar, false to close it. For EXPAND_SIDEBAR: true to expand, false to collapse." 
+              },
+              
+              // OPEN_TAB parameters
+              tab: { 
+                type: "string", 
+                description: "For OPEN_TAB: The tab name to select. Valid values are: 'files', 'tools', 'homes', 'settings', 'help'.",
+                enum: ["files", "tools", "homes", "settings", "help"]
+              },
+              
+              // SELECT_HOME parameters
+              homeId: { 
+                type: "string", 
+                description: "For SELECT_HOME: The ID of the home to select." 
+              },
+              
+              // SELECT_FILE parameters
+              fileId: { 
+                type: "string", 
+                description: "For SELECT_FILE: The ID of the file to select. This is typically a UUID like '8e7f1dc4-1b3a-4e3c-9d56-ddc4cbb2731f'." 
+              },
+              isPdf: { 
+                type: "boolean", 
+                description: "For SELECT_FILE: Whether the file is a PDF. If true, the sidebar will automatically expand to show PDF viewer." 
+              },
+              autoExpand: { 
+                type: "boolean", 
+                description: "For SELECT_FILE: Whether to automatically expand the sidebar when selecting this file." 
+              },
+              mimeType: {
+                type: "string",
+                description: "For SELECT_FILE: The MIME type of the file, e.g., 'application/pdf', 'image/jpeg'."
+              },
+              fileName: {
+                type: "string",
+                description: "For SELECT_FILE: Optional name of the file to display in the UI."
+              },
+              
+              // SELECT_TOOL parameters
+              toolId: { 
+                type: "string", 
+                description: "For SELECT_TOOL: The ID of the tool to select." 
+              },
+              
+              // TOGGLE_FILE_VIEWER_MODAL parameters
+              isOpen: {
+                type: "boolean",
+                description: "For TOGGLE_FILE_VIEWER_MODAL: true to open the modal, false to close it."
+              },
+              
+              // BATCH_COMMANDS parameters
               commands: {
                 type: "array",
-                description: "Nested commands for BATCH_COMMANDS",
-                items: { type: "object" }
+                description: "For BATCH_COMMANDS: A nested array of UI commands to execute as a batch.",
+                items: { 
+                  type: "object",
+                  description: "A UI command object with the same structure as the parent."
+                }
               }
             },
             required: ["type"]
@@ -52,9 +102,59 @@ export const UI_CONTROL_TOOL = {
         }
       },
       required: ["commands"]
-    }
+    },
+    
+    // Add examples to help Claude understand proper usage
+    examples: [
+      // Example 1: Open sidebar and files tab
+      {
+        commands: [
+          { type: "TOGGLE_SIDEBAR", state: true },
+          { type: "OPEN_TAB", tab: "files" }
+        ]
+      },
+      
+      // Example 2: Open a specific file in the sidebar
+      {
+        commands: [
+          { type: "TOGGLE_SIDEBAR", state: true },
+          { type: "OPEN_TAB", tab: "files" },
+          { 
+            type: "SELECT_FILE", 
+            fileId: "8e7f1dc4-1b3a-4e3c-9d56-ddc4cbb2731f", 
+            isPdf: true,
+            autoExpand: true
+          }
+        ]
+      },
+      
+      // Example 3: Select a tool in the tools tab
+      {
+        commands: [
+          { type: "TOGGLE_SIDEBAR", state: true },
+          { type: "OPEN_TAB", tab: "tools" },
+          { type: "SELECT_TOOL", toolId: "calculator" }
+        ]
+      },
+      
+      // Example 4: Using batch commands for complex operations
+      {
+        commands: [
+          {
+            type: "BATCH_COMMANDS",
+            commands: [
+              { type: "TOGGLE_SIDEBAR", state: true },
+              { type: "OPEN_TAB", tab: "files" },
+              { type: "SELECT_FILE", fileId: "8e7f1dc4-1b3a-4e3c-9d56-ddc4cbb2731f" },
+              { type: "EXPAND_SIDEBAR", state: true }
+            ]
+          }
+        ]
+      }
+    ]
   }
 };
+
 
 /**
  * Tool definition for document retrieval

@@ -30,6 +30,7 @@ async function handleUIControlToolCall(
     }
     
     logger.debug('Processing UI control tool call', { commandCount: args.commands.length });
+    logger.info("ID IS:", args.commands[0].id);
     
     // Enhance the commands with attachment information
     const enhancedCommands = generateUIControls(args.commands, attachments, text);
