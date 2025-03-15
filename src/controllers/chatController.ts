@@ -14,6 +14,7 @@ import threadManager from '../services/ai/threadManagerService';
 import logger from '../lib/logger';
 import websocketService from '../services/websocketService';
 import { AuthenticatedRequest } from '../middleware/auth';
+import streamingService from '../services/streamingService';
 
 /**
  * Create a new message in the database for real-time streaming
@@ -72,109 +73,6 @@ async function createStreamingMessage(
 	} catch (error) {
 		logger.error(
 			`[FROM CHAT CONTROLLER] Error creating streaming message for chat ${chatId}:`,
-			error,
-		);
-		throw error;
-	}
-}
-
-/**
- * Update a streaming message with a new chunk of text
- */
-/**
- * Update a streaming message with a new chunk of text
- * Enhanced to support follow-up mode with precise chunk calculation
- */
-async function updateStreamingMessage(
-	message: Message,
-	newText: string,
-	sequence: number,
-	isFollowUp: boolean = false,
-	preservedTextLength: number = 0,
-	currentFollowUpLength: number = 0,
-): Promise<Message> {
-	logger.info(
-		`[FROM CHAT CONTROLLER] Updating streaming message ${message.id} (sequence ${sequence}) for chat ${message.chatId}`,
-	);
-	logger.info(
-		`[FROM CHAT CONTROLLER] Current text length: ${message.text?.length || 0}, New text length: ${newText.length}`,
-	);
-
-	try {
-		let chunk = '';
-
-		if (isFollowUp) {
-			// Enhanced follow-up mode handling with precise chunk calculation
-
-			// Log detailed state information for debugging
-			logger.info(
-				`[FROM CHAT CONTROLLER] Follow-up mode details: DB text=${message.text?.length || 0} chars, ` +
-					`New combined text=${newText.length} chars, ` +
-					`Preserved text=${preservedTextLength} chars, ` +
-					`Current follow-up portion=${currentFollowUpLength} chars`,
-			);
-
-			// In follow-up mode, we already know exactly what the new chunk is
-			// It's the difference between the new combined text length and what's in the database
-			const existingDBLength = message.text?.length || 0;
-			chunk = newText.substring(existingDBLength);
-
-			logger.info(
-				`[FROM CHAT CONTROLLER] Follow-up chunk calculation: new text length ${newText.length} - ` +
-					`DB text length ${existingDBLength} = chunk size ${chunk.length}`,
-			);
-		} else {
-			// In normal mode, calculate the chunk as the difference from previous text
-			const previousText = message.text || '';
-			chunk = newText.substring(previousText.length);
-		}
-
-		logger.info(
-			`[FROM CHAT CONTROLLER] Calculated chunk size: ${chunk.length} characters (prev:${message.text?.length || 0} → new:${newText.length})`,
-		);
-		logger.info(
-			`[FROM CHAT CONTROLLER] Chunk preview: "${chunk.substring(0, 50)}${chunk.length > 50 ? '...' : ''}"`,
-		);
-
-		// Update the message with the full text content
-		message.text = newText;
-		message.streamSequence = sequence;
-
-		logger.info(
-			`[FROM CHAT CONTROLLER] Saving updated message with sequence ${sequence}`,
-		);
-		await message.save();
-		logger.info(
-			`[FROM CHAT CONTROLLER] Database update successful for message ${message.id}`,
-		);
-
-		// ALWAYS emit the update via WebSocket with the proper chunk
-		// Note: In follow-up mode, the chunk was already emitted in onChunk,
-		// but we re-emit here to ensure consistency
-		logger.info(
-			`[FROM CHAT CONTROLLER] Emitting stream chunk via WebSocket for message ${message.id}, sequence ${sequence}`,
-		);
-		if (chunk.length > 0) {
-			websocketService.emitStreamChunk(
-				message.chatId,
-				message.id,
-				chunk, // Just the new part
-				newText, // The full text
-				sequence,
-			);
-		} else {
-			logger.info(
-				`[FROM CHAT CONTROLLER] Empty chunk detected, skipping WebSocket emission`,
-			);
-		}
-		logger.info(
-			`[FROM CHAT CONTROLLER] WebSocket chunk emission completed for message ${message.id}`,
-		);
-
-		return message;
-	} catch (error) {
-		logger.error(
-			`[FROM CHAT CONTROLLER] Error updating streaming message ${message.id}:`,
 			error,
 		);
 		throw error;
@@ -320,7 +218,7 @@ async function completeStreamingMessage(
 		);
 		await Chat.update(
 			{
-				activeStreamingId: null,
+				activeStreamingId: undefined,
 				lastMessage: finalText.substring(0, 255),
 				lastActivity: new Date(),
 			},
@@ -389,7 +287,7 @@ async function handleMessageError(
 
 		// Clear the activeStreamingId from the chat
 		await Chat.update(
-			{ activeStreamingId: null },
+			{ activeStreamingId: undefined },
 			{ where: { id: message.chatId } },
 		);
 
@@ -461,6 +359,37 @@ async function updateMessageWithToolCall(
 		throw error;
 	}
 }
+/**
+ * Create a new message in the database
+ */
+async function createUserMessage(
+	chatId: string,
+	text: string,
+	attachments: MessageAttachment[] = [],
+): Promise<Message> {
+	logger.info(`Creating new user message for chat ${chatId}`);
+
+	try {
+		const userMessage = await Message.create({
+			chatId,
+			text,
+			isBot: false,
+			status: MessageStatus.SENT,
+			streamSequence: 0,
+			streamComplete: true,
+			processingComplete: true,
+			attachments,
+		});
+
+		logger.info(
+			`Created user message ${userMessage.id} for chat ${chatId}`,
+		);
+		return userMessage;
+	} catch (error) {
+		logger.error(`Error creating user message for chat ${chatId}:`, error);
+		throw error;
+	}
+}
 
 /**
  * Handle the real-time streaming response from Claude
@@ -473,392 +402,14 @@ async function handleStreamingResponse(
 	attachments: MessageAttachment[],
 	userMessage: Message,
 ): Promise<void> {
-	// Step 1: Create the bot message record for streaming
-	let botMessage: Message;
 	try {
-		botMessage = await createStreamingMessage(chatId, true);
+		// Initialize the bot message via streaming service
+		const botMessage = await streamingService.initializeStream(chatId);
 		logger.info(
 			`Created streaming bot message ${botMessage.id} for chat ${chatId}`,
 		);
-	} catch (error) {
-		logger.error('Failed to create bot message:', error);
-		res.status(500).json({
-			error: 'Failed to create message for streaming',
-		});
-		return;
-	}
 
-	// Prepare variables to track streaming state
-	let sequence = 0;
-	let currentText = '';
-	let hasToolCalls = false;
-	let toolResults: any[] = [];
-	let uiControls: any = null;
-	let isInFollowUpMode = false;
-	let preservedInitialText = '';
-	let currentFollowUpText = ''; // New: Tracks only the follow-up portion of text
-
-	// Create streaming callbacks
-	// Prepare streaming callbacks with enhanced states
-	const streamingCallbacks: StreamingOptions = {
-		onStart: () => {
-			logger.info(`Streaming started for message ${botMessage.id}`);
-
-			// Start in "thinking" state before any content arrives
-			botMessage.status = MessageStatus.THINKING;
-			botMessage
-				.save()
-				.catch((err) =>
-					logger.error('Error saving thinking state:', err),
-				);
-
-			websocketService.emitMessageUpdate(chatId, botMessage.id, {
-				status: MessageStatus.THINKING,
-				text: '',
-				sequence: 0,
-			});
-		},
-
-		onChunk: async (chunk, fullText) => {
-			try {
-				sequence++;
-
-				if (isInFollowUpMode) {
-					// For follow-up mode, we need to be very careful about what we append
-
-					// Calculate just the new content from this chunk
-					// Since the fullText parameter contains ONLY the follow-up content (not including initial text),
-					// we need to calculate what's new since our last update to currentFollowUpText
-					const newContent = fullText.substring(
-						currentFollowUpText.length,
-					);
-
-					// Update our tracking of follow-up content
-					currentFollowUpText = fullText;
-
-					// Now combine with the preserved initial text
-					const combinedText =
-						preservedInitialText + currentFollowUpText;
-					currentText = combinedText;
-
-					logger.info(
-						`Processing follow-up chunk #${sequence}: Preserved ${preservedInitialText.length} chars + follow-up text ${currentFollowUpText.length} chars + new content ${newContent.length} chars`,
-					);
-
-					// The chunk for WebSocket is just the new content
-					if (newContent.length > 0) {
-						// Emit the chunk immediately for responsiveness - only send what's new
-						websocketService.emitStreamChunk(
-							chatId,
-							botMessage.id,
-							newContent, // Just the truly new content
-							combinedText, // The full combined text
-							sequence,
-						);
-
-						// Update database periodically to reduce load
-						if (sequence % 5 === 0 || sequence <= 2) {
-							await updateStreamingMessage(
-								botMessage,
-								combinedText,
-								sequence,
-								isInFollowUpMode,
-								preservedInitialText.length,
-								currentFollowUpText.length,
-							);
-						}
-					}
-				} else {
-					// Original behavior for initial response
-					currentText = fullText;
-
-					// Transition from thinking to streaming on first chunk
-					if (
-						sequence === 1 &&
-						botMessage.status === MessageStatus.THINKING
-					) {
-						botMessage.status = MessageStatus.STREAMING;
-						await botMessage.save();
-
-						websocketService.emitMessageUpdate(
-							chatId,
-							botMessage.id,
-							{
-								status: MessageStatus.STREAMING,
-								text: fullText,
-								sequence,
-							},
-						);
-					}
-
-					// Always emit via WebSocket first for real-time updates
-					const previousText = botMessage.text || '';
-					const newChunk = fullText.substring(previousText.length);
-
-					// Emit immediately for responsiveness
-					websocketService.emitStreamChunk(
-						chatId,
-						botMessage.id,
-						newChunk,
-						fullText,
-						sequence,
-					);
-
-					// Then update database periodically to reduce load
-					if (sequence % 5 === 0 || sequence <= 2) {
-						await updateStreamingMessage(
-							botMessage,
-							fullText,
-							sequence,
-						);
-					}
-				}
-			} catch (error) {
-				logger.error(
-					`Error handling chunk for message ${botMessage.id}:`,
-					error,
-				);
-			}
-		},
-		onToolCall: async (toolCall) => {
-			try {
-				hasToolCalls = true;
-
-				// First transition to tool_starting state
-				botMessage.status = MessageStatus.TOOL_STARTING;
-				await botMessage.save();
-
-				// Emit the status update with tool context
-				websocketService.emitMessageUpdate(chatId, botMessage.id, {
-					status: MessageStatus.TOOL_STARTING,
-					toolName: toolCall.name,
-					toolDescription: websocketService.getToolDescription(
-						toolCall.name,
-						toolCall.input,
-					),
-				});
-
-				// Then update with the actual tool call info
-				await updateMessageWithToolCall(
-					botMessage,
-					toolCall,
-					'starting',
-				);
-			} catch (error) {
-				logger.error(
-					`Error handling tool call start for message ${botMessage.id}:`,
-					error,
-				);
-			}
-		},
-
-		onToolCallUpdate: async (toolCall) => {
-			try {
-				// Transition to tool_running state if not already
-				if (botMessage.status !== MessageStatus.TOOL_RUNNING) {
-					botMessage.status = MessageStatus.TOOL_RUNNING;
-					await botMessage.save();
-
-					// Emit the status update with context
-					websocketService.emitMessageUpdate(chatId, botMessage.id, {
-						status: MessageStatus.TOOL_RUNNING,
-						toolName: toolCall.name,
-						toolAction: getToolAction(toolCall),
-					});
-				}
-
-				await updateMessageWithToolCall(botMessage, toolCall, 'update');
-			} catch (error) {
-				logger.error(
-					`Error handling tool call update for message ${botMessage.id}:`,
-					error,
-				);
-			}
-		},
-
-		onToolCallComplete: async (toolCall) => {
-			try {
-				// Update to tool_complete state
-				botMessage.status = MessageStatus.TOOL_COMPLETE;
-				await botMessage.save();
-
-				// Emit the complete status with context
-				websocketService.emitMessageUpdate(chatId, botMessage.id, {
-					status: MessageStatus.TOOL_COMPLETE,
-					toolName: toolCall.name,
-				});
-
-				await updateMessageWithToolCall(
-					botMessage,
-					toolCall,
-					'complete',
-				);
-			} catch (error) {
-				logger.error(
-					`Error handling tool call complete for message ${botMessage.id}:`,
-					error,
-				);
-			}
-		},
-
-		onComplete: async (fullMessage) => {
-			try {
-				// Signal finishing state before final completion
-				botMessage.status = MessageStatus.FINISHING;
-				await botMessage.save();
-
-				websocketService.emitMessageUpdate(chatId, botMessage.id, {
-					status: MessageStatus.FINISHING,
-				});
-
-				// Add a short delay to show the finishing state
-				await new Promise((resolve) => setTimeout(resolve, 500));
-
-				if (!hasToolCalls) {
-					// If no tool calls, complete the message
-					const processedMessage = processAIMessage(currentText);
-					await completeStreamingMessage(
-						botMessage,
-						processedMessage.text,
-						processedMessage.uiControls,
-					);
-
-					// Update the chat with the new message count
-					await Chat.increment('messageCount', {
-						by: 2,
-						where: { id: chatId },
-					});
-				}
-				// If has tool calls, we'll continue processing
-			} catch (error) {
-				logger.error(
-					`Error handling completion for message ${botMessage.id}:`,
-					error,
-				);
-				await handleMessageError(
-					botMessage,
-					error instanceof Error ? error : new Error(String(error)),
-				);
-			}
-		},
-
-		// Modified onFollowUpStart callback in handleStreamingResponse function
-
-		// Replace the existing onFollowUpStart implementation with this enhanced version
-		onFollowUpStart: async () => {
-			try {
-				// Store the existing text that we want to preserve
-				preservedInitialText = currentText;
-				isInFollowUpMode = true;
-				currentFollowUpText = ''; // Initialize follow-up text as empty
-
-				logger.info(
-					`Follow-up response starting for message ${botMessage.id}, preserving ${preservedInitialText.length} characters of existing content`,
-				);
-
-				// Update status without changing the text content
-				botMessage.status = MessageStatus.STREAMING;
-				await botMessage.save();
-
-				// Emit status update with existing text preserved
-				websocketService.emitMessageUpdate(chatId, botMessage.id, {
-					status: MessageStatus.STREAMING,
-					// Keep current text - don't clear it
-					text: preservedInitialText,
-					sequence: sequence,
-				});
-			} catch (error) {
-				logger.error(
-					`Error handling follow-up start for message ${botMessage.id}:`,
-					error,
-				);
-			}
-		},
-
-		onFollowUpComplete: async (fullMessage) => {
-			try {
-				// Signal finishing before final completion
-				botMessage.status = MessageStatus.FINISHING;
-				await botMessage.save();
-
-				websocketService.emitMessageUpdate(chatId, botMessage.id, {
-					status: MessageStatus.FINISHING,
-				});
-
-				// Short delay to show finishing state
-				await new Promise((resolve) => setTimeout(resolve, 500));
-
-				// Process the final message after tool calls
-				const processedMessage = processAIMessage(currentText);
-
-				await completeStreamingMessage(
-					botMessage,
-					processedMessage.text,
-					processedMessage.uiControls,
-					toolResults,
-				);
-
-				// Update the chat with the new message count
-				await Chat.increment('messageCount', {
-					by: 2,
-					where: { id: chatId },
-				});
-			} catch (error) {
-				logger.error(
-					`Error handling follow-up completion for message ${botMessage.id}:`,
-					error,
-				);
-				await handleMessageError(
-					botMessage,
-					error instanceof Error ? error : new Error(String(error)),
-				);
-			}
-		},
-
-		onError: async (error) => {
-			// Error handling remains similar
-			try {
-				logger.error(
-					`Streaming error for message ${botMessage.id}:`,
-					error,
-				);
-
-				// For connection errors, we may have partial content
-				const fallbackText =
-					currentText ||
-					'I apologize, an error occurred. Please try again.';
-
-				await completeStreamingMessage(
-					botMessage,
-					fallbackText,
-					null,
-					[],
-					MessageStatus.ERROR,
-				);
-
-				// Update the chat with the new message count despite the error
-				await Chat.increment('messageCount', {
-					by: 2,
-					where: { id: chatId },
-				});
-			} catch (catchError) {
-				logger.error(
-					`Error handling streaming error for message ${botMessage.id}:`,
-					catchError,
-				);
-			}
-		},
-	};
-
-	// Helper function to extract the tool action
-	function getToolAction(toolCall: any): string {
-		if (!toolCall || !toolCall.input) return '';
-
-		return toolCall.input.action || Object.keys(toolCall.input)[0] || '';
-	}
-
-	try {
-		// Start the AI response generation with streaming
+		// Send immediate response to client
 		res.json({
 			chatId: chatId,
 			userMessage: userMessage.toJSON(),
@@ -866,26 +417,52 @@ async function handleStreamingResponse(
 			streaming: true,
 		});
 
-		// Send the response immediately, then continue processing
-		await generateAIResponseForChat(
+		// Create streaming callbacks using the service
+		const streamingCallbacks = streamingService.createStreamingCallbacks(
+			botMessage.id,
+			chatId,
+		);
+
+		// Generate AI response with streaming
+		const response = await generateAIResponseForChat(
 			chatId,
 			text,
 			attachments,
 			streamingCallbacks,
 		);
+
+		// Complete the stream with final data
+		if (response && botMessage) {
+			await streamingService.completeStream(
+				botMessage.id,
+				chatId,
+				response.responseText,
+				[],
+				response.uiControlJSON
+					? JSON.parse(response.uiControlJSON)
+					: null,
+			);
+
+			// Update the chat message count
+			await Chat.increment('messageCount', {
+				by: 2, // User message + bot response
+				where: { id: chatId },
+			});
+
+			logger.info(`Completed streaming response for chat ${chatId}`);
+		}
 	} catch (error) {
 		logger.error('Error in handleStreamingResponse:', error);
 
-		// Try to handle errors gracefully
-		try {
-			await handleMessageError(
-				botMessage,
+		// Try to handle errors gracefully via streaming service
+		if (req.body.botMessageId) {
+			await streamingService.handleStreamError(
+				req.body.botMessageId,
+				chatId,
 				error instanceof Error
 					? error
 					: new Error('Unknown streaming error'),
 			);
-		} catch (catchError) {
-			logger.error('Failed to handle message error:', catchError);
 		}
 	}
 }
@@ -936,14 +513,11 @@ const chatController = {
 			// If initial message provided, process it
 			if (initialMessage) {
 				// Create user message
-				const userMessage = await createStreamingMessage(
+				const userMessage = await createUserMessage(
 					chat.id,
-					false,
+					initialMessage,
+					initialAttachments || [],
 				);
-				userMessage.text = initialMessage;
-				userMessage.status = MessageStatus.SENT;
-				userMessage.attachments = initialAttachments || [];
-				await userMessage.save();
 
 				// Handle streaming response
 				await handleStreamingResponse(
@@ -960,6 +534,112 @@ const chatController = {
 		} catch (error) {
 			logger.error('Error creating chat:', error);
 			res.status(500).json({ error: 'Failed to create chat' });
+		}
+	},
+
+	// Add a message to a chat
+	addMessage: async (
+		req: AuthenticatedRequest,
+		res: Response,
+	): Promise<void> => {
+		try {
+			const { chatId } = req.params;
+			const { text, attachments = [] } = req.body;
+			const userId = req.user.userId;
+
+			if (!text || typeof text !== 'string') {
+				res.status(400).json({ error: 'Message text is required' });
+				return;
+			}
+
+			const chat = await Chat.findOne({ where: { id: chatId, userId } });
+			if (!chat) {
+				res.status(404).json({ error: 'Chat not found' });
+				return;
+			}
+
+			// Check if there's already an active streaming
+			if (chat.activeStreamingId) {
+				const activeMessage = await Message.findByPk(
+					chat.activeStreamingId,
+				);
+				if (
+					activeMessage &&
+					[
+						MessageStatus.STREAMING,
+						MessageStatus.THINKING,
+						MessageStatus.TOOL_RUNNING,
+					].includes(activeMessage.status)
+				) {
+					res.status(409).json({
+						error: 'Another message is currently streaming',
+						activeMessageId: chat.activeStreamingId,
+					});
+					return;
+				} else {
+					// Clear stale streaming ID
+					chat.activeStreamingId = undefined;
+					await chat.save();
+				}
+			}
+
+			// Create user message
+			const userMessage = await createUserMessage(
+				chatId,
+				text,
+				attachments,
+			);
+
+			// Handle streaming response
+			await handleStreamingResponse(
+				req,
+				res,
+				chatId,
+				text,
+				attachments,
+				userMessage,
+			);
+		} catch (error) {
+			logger.error('Error adding message:', error);
+			res.status(500).json({ error: 'Failed to add message' });
+		}
+	},
+
+	// Get messages for a chat
+	getMessages: async (
+		req: AuthenticatedRequest,
+		res: Response,
+	): Promise<void> => {
+		try {
+			const { chatId } = req.params;
+			const userId = req.user.userId;
+			const { limit = 50, before } = req.query;
+
+			const chat = await Chat.findOne({ where: { id: chatId, userId } });
+			if (!chat) {
+				res.status(404).json({ error: 'Chat not found' });
+				return;
+			}
+
+			// Build query conditions
+			const queryOptions: any = {
+				where: { chatId },
+				order: [['createdAt', 'DESC']],
+				limit: Number(limit),
+			};
+
+			// Add pagination if 'before' parameter is provided
+			if (before) {
+				queryOptions.where.createdAt = {
+					[Op.lt]: new Date(String(before)),
+				};
+			}
+
+			const messages = await Message.findAll(queryOptions);
+			res.json(messages.reverse()); // Return in chronological order
+		} catch (error) {
+			logger.error('Error fetching messages:', error);
+			res.status(500).json({ error: 'Failed to fetch messages' });
 		}
 	},
 
@@ -1121,119 +801,6 @@ const chatController = {
 		} catch (error) {
 			logger.error('Error deleting chat:', error);
 			res.status(500).json({ error: 'Failed to delete chat' });
-		}
-	},
-
-	// Add a message to a chat
-	addMessage: async (
-		req: AuthenticatedRequest,
-		res: Response,
-	): Promise<void> => {
-		try {
-			const { chatId } = req.params;
-			const { text, attachments = [] } = req.body;
-			const userId = req.user.userId;
-
-			if (!text || typeof text !== 'string') {
-				res.status(400).json({ error: 'Message text is required' });
-				return;
-			}
-
-			const chat = await Chat.findOne({ where: { id: chatId, userId } });
-			if (!chat) {
-				res.status(404).json({ error: 'Chat not found' });
-				return;
-			}
-
-			// Check if there's already an active streaming
-			if (chat.activeStreamingId) {
-				const activeMessage = await Message.findByPk(
-					chat.activeStreamingId,
-				);
-				if (
-					activeMessage &&
-					activeMessage.status === MessageStatus.STREAMING
-				) {
-					res.status(409).json({
-						error: 'Another message is currently streaming',
-						activeMessageId: chat.activeStreamingId,
-					});
-					return;
-				}
-			}
-
-			// Create user message
-			const userMessage = await createStreamingMessage(chat.id, false);
-			userMessage.text = text;
-			userMessage.status = MessageStatus.SENT;
-			userMessage.attachments = attachments;
-			await userMessage.save();
-
-			// Handle streaming response
-			await handleStreamingResponse(
-				req,
-				res,
-				chatId,
-				text,
-				attachments,
-				userMessage,
-			);
-		} catch (error) {
-			logger.error('Error adding message:', error);
-			res.status(500).json({ error: 'Failed to add message' });
-		}
-	},
-
-	// Get messages for a chat
-	getMessages: async (
-		req: AuthenticatedRequest,
-		res: Response,
-	): Promise<void> => {
-		try {
-			const { chatId } = req.params;
-			const userId = req.user.userId;
-			const { limit = 50, before } = req.query;
-
-			const chat = await Chat.findOne({ where: { id: chatId, userId } });
-			if (!chat) {
-				res.status(404).json({ error: 'Chat not found' });
-				return;
-			}
-
-			// Build query conditions
-			const queryOptions: any = {
-				where: { chatId },
-				order: [['createdAt', 'DESC']],
-				limit: Number(limit),
-			};
-
-			// Add pagination if 'before' parameter is provided
-			if (before) {
-				queryOptions.where.createdAt = {
-					[Op.lt]: new Date(String(before)),
-				};
-			}
-
-			const messages = await Message.findAll(queryOptions);
-
-			// Process messages to extract UI controls
-			const processedMessages = messages.map((message) => {
-				const messageJson = message.toJSON();
-
-				// Extract UI controls if present in the JSON structure
-				if (message.isBot && message.uiControls) {
-					return {
-						...messageJson,
-						uiControls: message.uiControls,
-					};
-				}
-				return messageJson;
-			});
-
-			res.json(processedMessages.reverse()); // Return in chronological order
-		} catch (error) {
-			logger.error('Error fetching messages:', error);
-			res.status(500).json({ error: 'Failed to fetch messages' });
 		}
 	},
 

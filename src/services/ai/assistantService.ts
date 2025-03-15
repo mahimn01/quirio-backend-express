@@ -356,585 +356,278 @@ async function processToolResults(
 /**
  * Generate Claude response with comprehensive tool handling
  */
+/**
+ * Generate Claude response with comprehensive tool handling
+ */
+/**
+ * Generate Claude response with comprehensive tool handling
+ * Supports multiple tool call rounds while ensuring reliable persistence
+ */
 async function generateClaudeResponseWithTools(
-	systemMessage: string,
-	messages: any[],
-	attachments: MessageAttachment[] = [],
-	text: string,
-	streamingCallbacks: StreamingOptions = {},
+    systemMessage: string,
+    messages: any[],
+    attachments: MessageAttachment[] = [],
+    text: string,
+    streamingCallbacks: StreamingOptions = {},
 ): Promise<ThreadResponse> {
-	const startTime = Date.now();
-
-	try {
-		logger.info(
-			`Generating Claude response with tools - Start time: ${new Date().toISOString()}`,
-		);
-
-		// Log input details
-		logger.debug(
-			`System message length: ${systemMessage.length} characters`,
-		);
-		logger.debug(
-			`System message preview: ${systemMessage.substring(0, 100)}...`,
-		);
-		logger.debug(`Messages count: ${messages.length}`);
-		logger.debug(`Attachments count: ${attachments.length}`);
-		logger.debug(
-			`User text: ${text.substring(0, 100)}${text.length > 100 ? '...' : ''}`,
-		);
-
-		// Convert all tools to Claude format
-		const allTools = getAllTools();
-		logger.info(`Converting ${allTools.length} tools to Claude format`);
-		const claudeTools = claudeService.convertToolsToClaudeFormat(allTools);
-		logger.info(`Converted to ${claudeTools.length} Claude tools`);
-
-		// Log all available tool names
-		logger.debug(
-			`Available tools: ${claudeTools.map((t) => t.name).join(', ')}`,
-		);
-
-		// Initial API call parameters
-		const apiParams = {
-			model: process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219',
-			max_tokens: parseInt(process.env.CLAUDE_MAX_TOKENS || '2048', 10),
-			messages: messages,
-			system: systemMessage,
-			temperature: 0.7,
-			tools: claudeTools.length > 0 ? claudeTools : undefined,
-		};
-
-		logger.info(
-			`API params prepared: model=${apiParams.model}, max_tokens=${apiParams.max_tokens}, temperature=${apiParams.temperature}`,
-		);
-		logger.info(`Messages prepared: ${apiParams.messages.length} messages`);
-		logger.debug(
-			`Tools included: ${claudeTools.length > 0 ? 'YES' : 'NO'}`,
-		);
-
-		// Stream collection status
-		let initialResponseText = '';
-		let toolCallsFound = false;
-		let toolCalls: ClaudeToolCall[] = [];
-		let uiControlCommands = null;
-		let streamingStarted = false;
-		let currentMessage = '';
-
-		// Create enhanced streaming options
-		const enhancedStreamingOptions: StreamingOptions = {
-			onStart: () => {
-				logger.info('Starting initial Claude API call');
-				streamingStarted = true;
-
-				if (streamingCallbacks.onStart) {
-					streamingCallbacks.onStart();
-				}
-			},
-			onChunk: (chunk, fullText) => {
-				// Only forward text chunks if no tool calls are being processed
-				if (!toolCallsFound && streamingCallbacks.onChunk) {
-					streamingCallbacks.onChunk(chunk, fullText);
-					currentMessage = fullText;
-
-					// Log significant chunks (first chunk, contains brackets or JSON-like patterns)
-					const isSignificantChunk =
-						fullText.length <= chunk.length || // First chunk
-						/[`{}[\]]/g.test(chunk); // Contains brackets or braces
-
-					if (isSignificantChunk) {
-						logger.debug(
-							`Text chunk received: "${chunk.substring(0, 50)}${chunk.length > 50 ? '...' : ''}"`,
-						);
-						logger.debug(
-							`Current message length: ${fullText.length} characters`,
-						);
-					}
-				}
-			},
-			onToolCall: (toolCall) => {
-				// First tool call found - mark status
-				toolCallsFound = true;
-				logger.info(
-					`Tool call detected: ${toolCall.name} (ID: ${toolCall.id})`,
-				);
-				logger.debug(
-					`Tool call initial input: ${safeJsonStringify(toolCall.input)}`,
-				);
-				logger.debug(`Tool call initial status: ${toolCall.status}`);
-
-				if (streamingCallbacks.onToolCall) {
-					streamingCallbacks.onToolCall(toolCall);
-				}
-			},
-			onToolCallUpdate: (toolCall) => {
-				logger.debug(
-					`Tool call update for ${toolCall.name} (ID: ${toolCall.id})`,
-				);
-				logger.debug(
-					`Tool call updated input: ${safeJsonStringify(toolCall.input)}`,
-				);
-				logger.debug(`Tool call updated status: ${toolCall.status}`);
-
-				if (streamingCallbacks.onToolCallUpdate) {
-					streamingCallbacks.onToolCallUpdate(toolCall);
-				}
-			},
-			onToolCallComplete: (toolCall) => {
-				logger.info(
-					`Tool call completed: ${toolCall.name} (ID: ${toolCall.id})`,
-				);
-				logger.info(
-					`COMPLETED TOOL CALL INPUT: ${safeJsonStringify(toolCall.input)}`,
-				);
-				logger.debug(`Tool call final status: ${toolCall.status}`);
-
-				// Important: Make sure tool call is marked as ready
-				if (toolCall.status !== 'ready') {
-					logger.info(
-						`Updating tool call status to ready: ${toolCall.name}`,
-					);
-					toolCall.status = 'ready';
-				}
-
-				if (streamingCallbacks.onToolCallComplete) {
-					streamingCallbacks.onToolCallComplete(toolCall);
-				}
-			},
-			onComplete: async (fullMessage) => {
-				logger.info(
-					`Initial Claude API call completed in ${Date.now() - startTime}ms`,
-				);
-
-				// Log complete message details
-				logger.debug(`Complete message ID: ${fullMessage.id}`);
-				logger.debug(`Complete message model: ${fullMessage.model}`);
-				logger.debug(
-					`Complete message usage: ${JSON.stringify(fullMessage.usage)}`,
-				);
-				logger.debug(
-					`Complete message content blocks: ${fullMessage.content.length}`,
-				);
-
-				// Extract text content and tool calls
-				initialResponseText = claudeService.extractTextContent(
-					fullMessage.content,
-				);
-				logger.info(
-					`Extracted text content: ${initialResponseText.length} characters`,
-				);
-				logger.debug(
-					`Text content preview: ${initialResponseText.substring(0, 100)}${initialResponseText.length > 100 ? '...' : ''}`,
-				);
-
-				// Get all tool calls and ensure they're marked as ready
-				toolCalls = claudeService.extractToolCalls(fullMessage.content);
-
-				// Log extracted tool calls
-				logger.info(
-					`Extracted ${toolCalls.length} tool calls from response`,
-				);
-				if (toolCalls.length > 0) {
-					logToolCallDetails(toolCalls, 'EXTRACTED TOOL CALL');
-				}
-
-				// Fix: Ensure all extracted tool calls have status 'ready'
-				toolCalls = toolCalls.map((tc) => {
-					const wasReady = tc.status === 'ready';
-					// Use type assertion to inform TypeScript that this is a valid status
-					const updatedTc: ClaudeToolCall = {
-						...tc,
-						status: 'ready' as 'starting' | 'in_progress' | 'ready', // Force status to ready to ensure processing
-					};
-					if (!wasReady) {
-						logger.info(
-							`Updated tool call ${tc.id} status from ${tc.status} to ready`,
-						);
-					}
-					return updatedTc;
-				});
-
-				if (toolCalls.length > 0) {
-					logger.info(
-						`All ${toolCalls.length} tool calls marked as ready for processing`,
-					);
-				}
-
-				if (streamingCallbacks.onComplete) {
-					streamingCallbacks.onComplete(fullMessage);
-				}
-			},
-			onError: (error) => {
-				logger.error('Error in Claude API call:', error);
-				logger.error(
-					'Error stack:',
-					error instanceof Error
-						? error.stack
-						: 'No stack trace available',
-				);
-
-				if (streamingCallbacks.onError) {
-					streamingCallbacks.onError(error);
-				}
-			},
-		};
-
-		// Make the initial API call with streaming
-		logger.info(
-			`Making initial Claude API call with ${messages.length} messages and ${claudeTools.length} tools`,
-		);
-
-		// Stream the initial response
-		const response = await claudeService.streamMessage(
-			apiParams,
-			enhancedStreamingOptions,
-		);
-
-		// Check for tool calls in the response
-		if (toolCalls.length > 0) {
-			logger.info(
-				`Claude requested ${toolCalls.length} tool calls - processing now`,
-			);
-
-			// Process the tool calls
-			const toolStartTime = Date.now();
-			logger.info(
-				`Starting tool processing at ${new Date().toISOString()}`,
-			);
-
-			const { toolResults, uiControlCommands: commands } =
-				await processToolResults(
-					toolCalls,
-					attachments,
-					text,
-					streamingCallbacks,
-				);
-
-			uiControlCommands = commands;
-			logger.info(
-				`Tool processing completed in ${Date.now() - toolStartTime}ms with ${toolResults.length} results`,
-			);
-
-			// Log detailed info about tool results
-			logger.info(`Tool results count: ${toolResults.length}`);
-			toolResults.forEach((result, idx) => {
-				logger.info(`Tool result ${idx + 1}/${toolResults.length}:`);
-				logger.info(`  Tool call ID: ${result.tool_call_id}`);
-				logger.info(
-					`  Output length: ${result.output.length} characters`,
-				);
-
-				// Try to parse output as JSON
-				try {
-					const parsed = JSON.parse(result.output);
-					logger.info(
-						`  Parsed output: ${safeJsonStringify(parsed)}`,
-					);
-				} catch (e) {
-					logger.info(
-						`  Raw output preview: ${result.output.substring(0, 100)}${result.output.length > 100 ? '...' : ''}`,
-					);
-				}
-			});
-
-			// Log UI control commands if present
-			if (uiControlCommands) {
-				logger.info(
-					`UI control commands returned: ${safeJsonStringify(uiControlCommands)}`,
-				);
-			} else {
-				logger.info(`No UI control commands returned`);
-			}
-
-			// Check if we need to make a follow-up call
-			if (toolResults.length > 0) {
-				logger.info(
-					`Making follow-up call with ${toolResults.length} tool results`,
-				);
-
-				// Prepare follow-up messages
-				const followUpMessages = [...messages];
-
-				// Add assistant message with the initial response
-				if (
-					initialResponseText &&
-					initialResponseText.trim().length > 0
-				) {
-					followUpMessages.push({
-						role: 'assistant',
-						content: initialResponseText,
-					});
-				} else {
-					// Add a placeholder message if no initial text
-					followUpMessages.push({
-						role: 'assistant',
-						content: 'Processing your request...',
-					});
-				}
-
-				// Add tool results as a single message
-				const toolResultsContent = toolResults
-					.map(
-						(tool) =>
-							`Tool Result for ${tool.tool_call_id}:\n${tool.output}`,
-					)
-					.join('\n\n');
-
-				followUpMessages.push({
-					role: 'user',
-					content:
-						toolResultsContent || 'Processed your tool request',
-				});
-
-				logger.info(
-					`Follow-up messages prepared: ${followUpMessages.length} messages`,
-				);
-				logger.debug(
-					`Tool results message length: ${toolResultsContent.length} characters`,
-				);
-				logger.debug(
-					`Tool results preview: ${toolResultsContent.substring(0, 100)}...`,
-				);
-
-				// Enhance system prompt for follow-up
-				let enhancedSystemPrompt = systemMessage;
-
-				// Add special instructions for client information updates
-				if (
-					toolCalls.some(
-						(t) => t.name === 'manage_client_information',
-					)
-				) {
-					logger.info(
-						`Adding special client information update instructions to system prompt`,
-					);
-
-					enhancedSystemPrompt += `
-\nI notice you've updated client information. In your response:
-1. Explicitly confirm the specific changes that were made (e.g., "I've updated your current stage to Active Search")
-2. Mention each field that was updated and its new value
-3. If notes were added, confirm that they have been recorded
-4. Make sure to provide a complete, helpful response that acknowledges all changes`;
-				} else {
-					logger.info(
-						`Adding general tool result instructions to system prompt`,
-					);
-
-					enhancedSystemPrompt += `
-\nProvide a complete response that incorporates all information from the tool results.
-Make sure your response fully answers the user's original query with the new information.`;
-				}
-
-				logger.debug(
-					`Enhanced system prompt length: ${enhancedSystemPrompt.length} characters`,
-				);
-
-				// Check all messages have non-empty content
-				for (let i = 0; i < followUpMessages.length; i++) {
-					if (
-						!followUpMessages[i].content ||
-						(typeof followUpMessages[i].content === 'string' &&
-							followUpMessages[i].content.trim() === '')
-					) {
-						logger.warn(
-							`Empty content found in message ${i}, setting default content`,
-						);
-						followUpMessages[i].content =
-							'Processing your request...';
-					}
-				}
-
-				// Create follow-up streaming options that forward everything
-				let followUpText = '';
-
-				// Replace the followUpOptions block in generateClaudeResponseWithTools function
-				// Around line 950-985
-
-				const followUpOptions: StreamingOptions = {
-					onStart: () => {
-						logger.info('Starting follow-up response generation');
-						// Reset follow-up text tracking at the start
-						followUpText = '';
-
-						// Trigger follow-up start to ensure initial content is preserved
-						if (streamingCallbacks.onFollowUpStart) {
-							streamingCallbacks.onFollowUpStart();
-						}
-					},
-					onChunk: (chunk, fullText) => {
-						// Important: For follow-up responses, we need precise control over what's new
-
-						// Calculate just the new part that was added in this chunk
-						const newPortion = fullText.substring(
-							followUpText.length,
-						);
-
-						// Now update our tracking of the follow-up text
-						followUpText = fullText;
-
-						// Log detailed chunk information for debugging
-						if (newPortion.length > 0) {
-							logger.info(
-								`Follow-up chunk: ${newPortion.length} new chars, total follow-up now ${followUpText.length} chars`,
-							);
-
-							logger.debug(
-								`Follow-up chunk content: "${newPortion.substring(0, 50)}${newPortion.length > 50 ? '...' : ''}"`,
-							);
-						}
-
-						// Forward ONLY THE NEW PORTION to the client
-						// This is critical - the onChunk handler will append just this new portion
-						if (
-							streamingCallbacks.onChunk &&
-							newPortion.length > 0
-						) {
-							streamingCallbacks.onChunk(
-								newPortion,
-								followUpText,
-							);
-						}
-					},
-					onComplete: (fullMessage) => {
-						const followUpTime = Date.now() - toolStartTime;
-						logger.info(
-							`Follow-up response completed in ${followUpTime}ms`,
-						);
-
-						logger.debug(`Follow-up message ID: ${fullMessage.id}`);
-						logger.debug(
-							`Follow-up message model: ${fullMessage.model}`,
-						);
-						logger.debug(
-							`Follow-up message usage: ${JSON.stringify(fullMessage.usage)}`,
-						);
-						logger.debug(
-							`Follow-up content blocks: ${fullMessage.content.length}`,
-						);
-
-						// Extract full text content
-						const extractedText = claudeService.extractTextContent(
-							fullMessage.content,
-						);
-						logger.info(
-							`Follow-up response text: ${extractedText.length} characters`,
-						);
-						logger.debug(
-							`Response preview: ${extractedText.substring(0, 100)}...`,
-						);
-
-						if (streamingCallbacks.onFollowUpComplete) {
-							streamingCallbacks.onFollowUpComplete(fullMessage);
-						}
-					},
-					onError: (error) => {
-						logger.error('Error in follow-up response:', error);
-						logger.error(
-							'Error stack:',
-							error instanceof Error
-								? error.stack
-								: 'No stack trace available',
-						);
-
-						if (streamingCallbacks.onError) {
-							streamingCallbacks.onError(error);
-						}
-					},
-				};
-
-				// Make the follow-up call
-				logger.info('Making follow-up call with tool results');
-				logger.info(
-					`Follow-up call params: model=${process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219'}, max_tokens=${parseInt(process.env.CLAUDE_MAX_TOKENS || '2048', 10)}`,
-				);
-
-				try {
-					const followUpResponse = await claudeService.streamMessage(
-						{
-							model:
-								process.env.CLAUDE_MODEL ||
-								'claude-3-7-sonnet-20250219',
-							max_tokens: parseInt(
-								process.env.CLAUDE_MAX_TOKENS || '2048',
-								10,
-							),
-							messages: followUpMessages,
-							system: enhancedSystemPrompt,
-							temperature: 0.7,
-						},
-						followUpOptions,
-					);
-
-					// Extract text from follow-up response
-					const followUpResponseText =
-						claudeService.extractTextContent(
-							followUpResponse.content,
-						);
-					logger.info(
-						`Final follow-up response text: ${followUpResponseText.length} characters`,
-					);
-
-					return {
-						responseText: followUpResponseText,
-						uiControlCommands,
-					};
-				} catch (followUpError) {
-					// Handle follow-up errors gracefully
-					logger.error('Error in follow-up response:', followUpError);
-					logger.error(
-						'Error stack:',
-						followUpError instanceof Error
-							? followUpError.stack
-							: 'No stack trace available',
-					);
-
-					// Return a fallback response that includes the tool action results
-					const toolActions = toolResults
-						.map((tool) => {
-							try {
-								const result = JSON.parse(tool.output);
-								if (result.success) {
-									return `✅ Action completed: ${result.message || 'Successfully processed your request'}`;
-								} else {
-									return `❌ Action failed: ${result.error || 'Could not complete the requested action'}`;
-								}
-							} catch (e) {
-								return `Action result: ${tool.output.substring(0, 100)}...`;
-							}
-						})
-						.join('\n');
-
-					const fallbackResponse = `I've processed your request and completed the following actions:\n\n${toolActions}\n\nHowever, I encountered an issue generating a more detailed response. The actions have been applied successfully.`;
-
-					logger.info(
-						`Using fallback response due to follow-up error: ${fallbackResponse.length} characters`,
-					);
-
-					return {
-						responseText: fallbackResponse,
-						uiControlCommands,
-					};
-				}
-			}
-		}
-
-		// If no tool calls or no tool results, return the initial response
-		logger.info(
-			`No tool calls or results to process, returning initial response: ${initialResponseText.length} characters`,
-		);
-
-		return {
-			responseText: initialResponseText,
-			uiControlCommands,
-		};
-	} catch (error) {
-		logger.error('Error generating Claude response with tools:', error);
-		logger.error(
-			'Error stack:',
-			error instanceof Error ? error.stack : 'No stack trace available',
-		);
-		throw error;
-	}
+    const startTime = Date.now();
+    const maxIterations = 5; // Prevent infinite loops
+    let iteration = 0;
+    const conversationHistory = [...messages];
+    let accumulatedText = '';
+    let uiControlCommands: any[] | null = null;
+    let toolCallsFound = false;
+
+    logger.info(`Generating Claude response with tools - Start time: ${new Date().toISOString()}`);
+
+    try {
+        while (iteration < maxIterations) {
+            iteration++;
+            logger.info(`Processing iteration ${iteration} of ${maxIterations}`);
+
+            // Prepare API parameters
+            const allTools = getAllTools();
+            const claudeTools = claudeService.convertToolsToClaudeFormat(allTools);
+            const apiParams = {
+                model: process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219',
+                max_tokens: parseInt(process.env.CLAUDE_MAX_TOKENS || '50000', 10),
+                messages: conversationHistory,
+                system: systemMessage,
+                temperature: 0.7,
+                tools: claudeTools.length > 0 ? claudeTools : undefined,
+            };
+
+            // Stream the response
+            let currentResponseText = '';
+            let currentToolCalls: ClaudeToolCall[] = [];
+            
+            // Create a promise to handle the complete streaming response
+            const streamCompletePromise = new Promise<{text: string, toolCalls: ClaudeToolCall[]}>((resolve, reject) => {
+                // Enhanced callbacks with reliable state tracking
+                const enhancedStreamingOptions: StreamingOptions = {
+                    onStart: () => {
+                        logger.info(`Starting Claude API call for iteration ${iteration}`);
+                        
+                        // Only trigger onStart callback for the first iteration
+                        if (streamingCallbacks.onStart && iteration === 1) {
+                            streamingCallbacks.onStart();
+                        }
+                    },
+                    
+                    onChunk: (chunk: string, fullText: string, isFollowUp?: boolean) => {
+                        currentResponseText = fullText;
+                        
+                        // For follow-up responses (after tools), notify specially
+                        if (iteration > 1 && streamingCallbacks.onChunk) {
+                            // Use true for isFollowUp parameter on iterations > 1
+                            streamingCallbacks.onChunk(chunk, accumulatedText + '\n\n' + fullText, true);
+                        } else if (streamingCallbacks.onChunk) {
+                            streamingCallbacks.onChunk(chunk, fullText);
+                        }
+                    },
+                    
+                    onToolCall: (toolCall) => {
+                        toolCallsFound = true;
+                        currentToolCalls.push({...toolCall});
+                        
+                        logger.info(`Tool call detected: ${toolCall.name} (ID: ${toolCall.id})`);
+                        
+                        if (streamingCallbacks.onToolCall) {
+                            streamingCallbacks.onToolCall(toolCall);
+                        }
+                    },
+                    
+                    onToolCallUpdate: (toolCall) => {
+                        // Update the tool call in our tracked list
+                        const index = currentToolCalls.findIndex(tc => tc.id === toolCall.id);
+                        if (index >= 0) {
+                            currentToolCalls[index] = {...toolCall};
+                        }
+                        
+                        if (streamingCallbacks.onToolCallUpdate) {
+                            streamingCallbacks.onToolCallUpdate(toolCall);
+                        }
+                    },
+                    
+                    onToolCallComplete: (toolCall) => {
+                        // Update the tool call status
+                        const index = currentToolCalls.findIndex(tc => tc.id === toolCall.id);
+                        if (index >= 0) {
+                            currentToolCalls[index] = {...toolCall, status: 'ready'};
+                        } else {
+                            currentToolCalls.push({...toolCall, status: 'ready'});
+                        }
+                        
+                        logger.info(`Tool call completed: ${toolCall.name} (ID: ${toolCall.id})`);
+                        
+                        if (streamingCallbacks.onToolCallComplete) {
+                            streamingCallbacks.onToolCallComplete(toolCall);
+                        }
+                    },
+                    
+                    onComplete: async (fullMessage) => {
+                        // Extract content from the message
+                        const responseText = claudeService.extractTextContent(fullMessage.content);
+                        const toolCalls = claudeService.extractToolCalls(fullMessage.content);
+                        
+                        if (streamingCallbacks.onComplete) {
+                            streamingCallbacks.onComplete(fullMessage);
+                        }
+                        
+                        // Resolve with the extracted content
+                        resolve({
+                            text: responseText,
+                            toolCalls: toolCalls
+                        });
+                    },
+                    
+                    onError: (error) => {
+                        logger.error(`Error in Claude API call (iteration ${iteration}):`, error);
+                        
+                        if (streamingCallbacks.onError) {
+                            streamingCallbacks.onError(error);
+                        }
+                        
+                        reject(error);
+                    },
+                };
+            
+                // Make the actual API call with streaming
+                claudeService.streamMessage(apiParams, enhancedStreamingOptions)
+                    .catch(error => {
+                        logger.error('Error in streamMessage call:', error);
+                        reject(error);
+                    });
+            });
+            
+            // Wait for this round to complete
+            const result = await streamCompletePromise;
+            const responseText = result.text;
+            currentToolCalls = result.toolCalls;
+            
+            // Accumulate text from this iteration (with separator if not first)
+            if (responseText) {
+                accumulatedText += (iteration > 1 ? '\n\n' : '') + responseText;
+            }
+            
+            // Check if we need to process tool calls
+            if (currentToolCalls.length === 0) {
+                logger.info(`No tool calls in iteration ${iteration}; exiting loop`);
+                break;
+            }
+            
+            toolCallsFound = true;
+            logger.info(`Processing ${currentToolCalls.length} tool calls in iteration ${iteration}`);
+            
+            // Process tool calls with enhanced error handling
+            let toolResults;
+            try {
+                const processResult = await processToolResults(
+                    currentToolCalls,
+                    attachments,
+                    text,
+                    iteration === 1 ? streamingCallbacks : {
+                        // For subsequent iterations, we handle follow-up differently to avoid duplicate notifications
+                        onStart: streamingCallbacks.onStart,
+                        onChunk: streamingCallbacks.onChunk ? 
+                            (chunk, fullText) => streamingCallbacks.onChunk!(chunk, fullText, true) : undefined,
+                        onToolCall: streamingCallbacks.onToolCall,
+                        onToolCallUpdate: streamingCallbacks.onToolCallUpdate,
+                        onToolCallComplete: streamingCallbacks.onToolCallComplete,
+                        onError: streamingCallbacks.onError
+                    }
+                );
+                
+                toolResults = processResult.toolResults;
+                
+                // Only capture UI controls from the first iteration
+                if (iteration === 1) {
+                    uiControlCommands = processResult.uiControlCommands;
+                }
+            } catch (error) {
+                logger.error(`Error processing tool calls in iteration ${iteration}:`, error);
+                // Continue with empty tool results rather than failing completely
+                toolResults = currentToolCalls.map(tc => ({
+                    tool_call_id: tc.id,
+                    output: JSON.stringify({
+                        success: false,
+                        error: `Failed to process tool call: ${error instanceof Error ? error.message : String(error)}`
+                    })
+                }));
+            }
+            
+            // Signal that we're starting a follow-up if this isn't the first iteration
+            if (iteration > 1 && streamingCallbacks.onFollowUpStart) {
+                streamingCallbacks.onFollowUpStart();
+            }
+            
+            // Prepare for next iteration by updating conversation history
+            const assistantContent: ({type: string} & Record<string, any>)[] = [
+                { type: 'text', text: responseText }
+            ];
+            
+            if (currentToolCalls.length > 0) {
+                currentToolCalls.forEach(tc => {
+                    assistantContent.push({
+                        type: 'tool_use',
+                        id: tc.id,
+                        name: tc.name,
+                        input: tc.input
+                    });
+                });
+            }
+            
+            // Add assistant message with text and tool calls
+            conversationHistory.push({
+                role: 'assistant',
+                content: assistantContent
+            });
+            
+            // Add tool results as user message
+            if (toolResults && toolResults.length > 0) {
+                const toolResultsMessage = {
+                    role: 'user',
+                    content: toolResults.map((result: any) => ({
+                        type: 'tool_result',
+                        tool_use_id: result.tool_call_id,
+                        content: result.output
+                    }))
+                };
+                
+                conversationHistory.push(toolResultsMessage);
+            }
+        }
+        
+        // If we reached max iterations, add a note to the response
+        if (iteration >= maxIterations) {
+            logger.warn(`Maximum iterations (${maxIterations}) reached`);
+            accumulatedText += "\n\nI've reached the maximum number of tool call iterations. If you need more processing, please follow up with another question.";
+        }
+        
+        // Handle final completion for multi-iteration sequences
+        if (iteration > 1 && streamingCallbacks.onFollowUpComplete) {
+            // Create a final message structure to pass to the callback
+            const finalMessage = {
+                id: 'final-message',
+                content: [{ type: 'text', text: accumulatedText }],
+                role: 'assistant'
+            };
+            
+            streamingCallbacks.onFollowUpComplete(finalMessage as any);
+        }
+        
+        logger.info(`Response generation complete in ${Date.now() - startTime}ms with ${iteration} iterations`);
+        
+        return {
+            responseText: accumulatedText.trim(),
+            uiControlCommands,
+        };
+    } catch (error) {
+        logger.error('Error generating Claude response with tools:', error);
+        throw error;
+    }
 }
+
 
 /**
  * Format messages for Claude API, handling special content types
@@ -1228,9 +921,6 @@ Always provide complete responses that fully address the user's query.`;
 		logger.info(
 			`Response text length: ${result.responseText.length} characters`,
 		);
-		logger.info(
-			`UI control commands: ${result.uiControlCommands ? 'YES' : 'NO'}`,
-		);
 		logger.debug(
 			`Response preview: ${result.responseText.substring(0, 100)}...`,
 		);
@@ -1451,9 +1141,6 @@ export async function generateAIResponseForChat(
 		);
 		logger.info(
 			`Claude response generated: ${result.responseText.length} characters`,
-		);
-		logger.info(
-			`UI control commands: ${result.uiControlCommands ? 'YES' : 'NO'}`,
 		);
 
 		// Process the AI response (adds prefix, extracts UI controls)

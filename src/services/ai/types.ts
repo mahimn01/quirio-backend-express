@@ -29,7 +29,7 @@ export interface ClaudeResponse {
 
 export interface StreamingOptions {
   onStart?: () => void;
-  onChunk?: (chunk: string, currentText: string) => void;
+  onChunk?: (chunk: string, fullText: string, isFollowUp?: boolean) => void;
   onToolCall?: (toolCall: ClaudeToolCall) => void;
   onToolCallUpdate?: (toolCall: ClaudeToolCall) => void;
   onToolCallComplete?: (toolCall: ClaudeToolCall) => void;
