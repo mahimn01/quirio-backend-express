@@ -364,270 +364,331 @@ async function processToolResults(
  * Supports multiple tool call rounds while ensuring reliable persistence
  */
 async function generateClaudeResponseWithTools(
-    systemMessage: string,
-    messages: any[],
-    attachments: MessageAttachment[] = [],
-    text: string,
-    streamingCallbacks: StreamingOptions = {},
+	systemMessage: string,
+	messages: any[],
+	attachments: MessageAttachment[] = [],
+	text: string,
+	streamingCallbacks: StreamingOptions = {},
 ): Promise<ThreadResponse> {
-    const startTime = Date.now();
-    const maxIterations = 5; // Prevent infinite loops
-    let iteration = 0;
-    const conversationHistory = [...messages];
-    let accumulatedText = '';
-    let uiControlCommands: any[] | null = null;
-    let toolCallsFound = false;
+	const startTime = Date.now();
+	const maxIterations = 5; // Prevent infinite loops
+	let iteration = 0;
+	const conversationHistory = [...messages];
+	let accumulatedText = '';
+	let uiControlCommands: any[] | null = null;
+	let toolCallsFound = false;
 
-    logger.info(`Generating Claude response with tools - Start time: ${new Date().toISOString()}`);
+	logger.info(
+		`Generating Claude response with tools - Start time: ${new Date().toISOString()}`,
+	);
 
-    try {
-        while (iteration < maxIterations) {
-            iteration++;
-            logger.info(`Processing iteration ${iteration} of ${maxIterations}`);
+	try {
+		while (iteration < maxIterations) {
+			iteration++;
+			logger.info(
+				`Processing iteration ${iteration} of ${maxIterations}`,
+			);
 
-            // Prepare API parameters
-            const allTools = getAllTools();
-            const claudeTools = claudeService.convertToolsToClaudeFormat(allTools);
-            const apiParams = {
-                model: process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219',
-                max_tokens: parseInt(process.env.CLAUDE_MAX_TOKENS || '50000', 10),
-                messages: conversationHistory,
-                system: systemMessage,
-                temperature: 0.7,
-                tools: claudeTools.length > 0 ? claudeTools : undefined,
-            };
+			// Prepare API parameters
+			const allTools = getAllTools();
+			const claudeTools =
+				claudeService.convertToolsToClaudeFormat(allTools);
+			const apiParams = {
+				model: process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219',
+				max_tokens: parseInt(
+					process.env.CLAUDE_MAX_TOKENS || '50000',
+					10,
+				),
+				messages: conversationHistory,
+				system: systemMessage,
+				temperature: 0.7,
+				tools: claudeTools.length > 0 ? claudeTools : undefined,
+			};
 
-            // Stream the response
-            let currentResponseText = '';
-            let currentToolCalls: ClaudeToolCall[] = [];
-            
-            // Create a promise to handle the complete streaming response
-            const streamCompletePromise = new Promise<{text: string, toolCalls: ClaudeToolCall[]}>((resolve, reject) => {
-                // Enhanced callbacks with reliable state tracking
-                const enhancedStreamingOptions: StreamingOptions = {
-                    onStart: () => {
-                        logger.info(`Starting Claude API call for iteration ${iteration}`);
-                        
-                        // Only trigger onStart callback for the first iteration
-                        if (streamingCallbacks.onStart && iteration === 1) {
-                            streamingCallbacks.onStart();
-                        }
-                    },
-                    
-                    onChunk: (chunk: string, fullText: string, isFollowUp?: boolean) => {
-                        currentResponseText = fullText;
-                        
-                        // For follow-up responses (after tools), notify specially
-                        if (iteration > 1 && streamingCallbacks.onChunk) {
-                            // Use true for isFollowUp parameter on iterations > 1
-                            streamingCallbacks.onChunk(chunk, accumulatedText + '\n\n' + fullText, true);
-                        } else if (streamingCallbacks.onChunk) {
-                            streamingCallbacks.onChunk(chunk, fullText);
-                        }
-                    },
-                    
-                    onToolCall: (toolCall) => {
-                        toolCallsFound = true;
-                        currentToolCalls.push({...toolCall});
-                        
-                        logger.info(`Tool call detected: ${toolCall.name} (ID: ${toolCall.id})`);
-                        
-                        if (streamingCallbacks.onToolCall) {
-                            streamingCallbacks.onToolCall(toolCall);
-                        }
-                    },
-                    
-                    onToolCallUpdate: (toolCall) => {
-                        // Update the tool call in our tracked list
-                        const index = currentToolCalls.findIndex(tc => tc.id === toolCall.id);
-                        if (index >= 0) {
-                            currentToolCalls[index] = {...toolCall};
-                        }
-                        
-                        if (streamingCallbacks.onToolCallUpdate) {
-                            streamingCallbacks.onToolCallUpdate(toolCall);
-                        }
-                    },
-                    
-                    onToolCallComplete: (toolCall) => {
-                        // Update the tool call status
-                        const index = currentToolCalls.findIndex(tc => tc.id === toolCall.id);
-                        if (index >= 0) {
-                            currentToolCalls[index] = {...toolCall, status: 'ready'};
-                        } else {
-                            currentToolCalls.push({...toolCall, status: 'ready'});
-                        }
-                        
-                        logger.info(`Tool call completed: ${toolCall.name} (ID: ${toolCall.id})`);
-                        
-                        if (streamingCallbacks.onToolCallComplete) {
-                            streamingCallbacks.onToolCallComplete(toolCall);
-                        }
-                    },
-                    
-                    onComplete: async (fullMessage) => {
-                        // Extract content from the message
-                        const responseText = claudeService.extractTextContent(fullMessage.content);
-                        const toolCalls = claudeService.extractToolCalls(fullMessage.content);
-                        
-                        if (streamingCallbacks.onComplete) {
-                            streamingCallbacks.onComplete(fullMessage);
-                        }
-                        
-                        // Resolve with the extracted content
-                        resolve({
-                            text: responseText,
-                            toolCalls: toolCalls
-                        });
-                    },
-                    
-                    onError: (error) => {
-                        logger.error(`Error in Claude API call (iteration ${iteration}):`, error);
-                        
-                        if (streamingCallbacks.onError) {
-                            streamingCallbacks.onError(error);
-                        }
-                        
-                        reject(error);
-                    },
-                };
-            
-                // Make the actual API call with streaming
-                claudeService.streamMessage(apiParams, enhancedStreamingOptions)
-                    .catch(error => {
-                        logger.error('Error in streamMessage call:', error);
-                        reject(error);
-                    });
-            });
-            
-            // Wait for this round to complete
-            const result = await streamCompletePromise;
-            const responseText = result.text;
-            currentToolCalls = result.toolCalls;
-            
-            // Accumulate text from this iteration (with separator if not first)
-            if (responseText) {
-                accumulatedText += (iteration > 1 ? '\n\n' : '') + responseText;
-            }
-            
-            // Check if we need to process tool calls
-            if (currentToolCalls.length === 0) {
-                logger.info(`No tool calls in iteration ${iteration}; exiting loop`);
-                break;
-            }
-            
-            toolCallsFound = true;
-            logger.info(`Processing ${currentToolCalls.length} tool calls in iteration ${iteration}`);
-            
-            // Process tool calls with enhanced error handling
-            let toolResults;
-            try {
-                const processResult = await processToolResults(
-                    currentToolCalls,
-                    attachments,
-                    text,
-                    iteration === 1 ? streamingCallbacks : {
-                        // For subsequent iterations, we handle follow-up differently to avoid duplicate notifications
-                        onStart: streamingCallbacks.onStart,
-                        onChunk: streamingCallbacks.onChunk ? 
-                            (chunk, fullText) => streamingCallbacks.onChunk!(chunk, fullText, true) : undefined,
-                        onToolCall: streamingCallbacks.onToolCall,
-                        onToolCallUpdate: streamingCallbacks.onToolCallUpdate,
-                        onToolCallComplete: streamingCallbacks.onToolCallComplete,
-                        onError: streamingCallbacks.onError
-                    }
-                );
-                
-                toolResults = processResult.toolResults;
-                
-                // Only capture UI controls from the first iteration
-                if (iteration === 1) {
-                    uiControlCommands = processResult.uiControlCommands;
-                }
-            } catch (error) {
-                logger.error(`Error processing tool calls in iteration ${iteration}:`, error);
-                // Continue with empty tool results rather than failing completely
-                toolResults = currentToolCalls.map(tc => ({
-                    tool_call_id: tc.id,
-                    output: JSON.stringify({
-                        success: false,
-                        error: `Failed to process tool call: ${error instanceof Error ? error.message : String(error)}`
-                    })
-                }));
-            }
-            
-            // Signal that we're starting a follow-up if this isn't the first iteration
-            if (iteration > 1 && streamingCallbacks.onFollowUpStart) {
-                streamingCallbacks.onFollowUpStart();
-            }
-            
-            // Prepare for next iteration by updating conversation history
-            const assistantContent: ({type: string} & Record<string, any>)[] = [
-                { type: 'text', text: responseText }
-            ];
-            
-            if (currentToolCalls.length > 0) {
-                currentToolCalls.forEach(tc => {
-                    assistantContent.push({
-                        type: 'tool_use',
-                        id: tc.id,
-                        name: tc.name,
-                        input: tc.input
-                    });
-                });
-            }
-            
-            // Add assistant message with text and tool calls
-            conversationHistory.push({
-                role: 'assistant',
-                content: assistantContent
-            });
-            
-            // Add tool results as user message
-            if (toolResults && toolResults.length > 0) {
-                const toolResultsMessage = {
-                    role: 'user',
-                    content: toolResults.map((result: any) => ({
-                        type: 'tool_result',
-                        tool_use_id: result.tool_call_id,
-                        content: result.output
-                    }))
-                };
-                
-                conversationHistory.push(toolResultsMessage);
-            }
-        }
-        
-        // If we reached max iterations, add a note to the response
-        if (iteration >= maxIterations) {
-            logger.warn(`Maximum iterations (${maxIterations}) reached`);
-            accumulatedText += "\n\nI've reached the maximum number of tool call iterations. If you need more processing, please follow up with another question.";
-        }
-        
-        // Handle final completion for multi-iteration sequences
-        if (iteration > 1 && streamingCallbacks.onFollowUpComplete) {
-            // Create a final message structure to pass to the callback
-            const finalMessage = {
-                id: 'final-message',
-                content: [{ type: 'text', text: accumulatedText }],
-                role: 'assistant'
-            };
-            
-            streamingCallbacks.onFollowUpComplete(finalMessage as any);
-        }
-        
-        logger.info(`Response generation complete in ${Date.now() - startTime}ms with ${iteration} iterations`);
-        
-        return {
-            responseText: accumulatedText.trim(),
-            uiControlCommands,
-        };
-    } catch (error) {
-        logger.error('Error generating Claude response with tools:', error);
-        throw error;
-    }
+			// Stream the response
+			let currentResponseText = '';
+			let currentToolCalls: ClaudeToolCall[] = [];
+
+			// Create a promise to handle the complete streaming response
+			const streamCompletePromise = new Promise<{
+				text: string;
+				toolCalls: ClaudeToolCall[];
+			}>((resolve, reject) => {
+				// Enhanced callbacks with reliable state tracking
+				const enhancedStreamingOptions: StreamingOptions = {
+					onStart: () => {
+						logger.info(
+							`Starting Claude API call for iteration ${iteration}`,
+						);
+
+						// Only trigger onStart callback for the first iteration
+						if (streamingCallbacks.onStart && iteration === 1) {
+							streamingCallbacks.onStart();
+						}
+					},
+
+					onChunk: (
+						chunk: string,
+						fullText: string,
+						isFollowUp?: boolean,
+					) => {
+						currentResponseText = fullText;
+
+						// For follow-up responses (after tools), notify specially
+						if (iteration > 1 && streamingCallbacks.onChunk) {
+							// Use true for isFollowUp parameter on iterations > 1
+							streamingCallbacks.onChunk(
+								chunk,
+								accumulatedText + '\n\n' + fullText,
+								true,
+							);
+						} else if (streamingCallbacks.onChunk) {
+							streamingCallbacks.onChunk(chunk, fullText);
+						}
+					},
+
+					onToolCall: (toolCall) => {
+						toolCallsFound = true;
+						currentToolCalls.push({ ...toolCall });
+
+						logger.info(
+							`Tool call detected: ${toolCall.name} (ID: ${toolCall.id})`,
+						);
+
+						if (streamingCallbacks.onToolCall) {
+							streamingCallbacks.onToolCall(toolCall);
+						}
+					},
+
+					onToolCallUpdate: (toolCall) => {
+						// Update the tool call in our tracked list
+						const index = currentToolCalls.findIndex(
+							(tc) => tc.id === toolCall.id,
+						);
+						if (index >= 0) {
+							currentToolCalls[index] = { ...toolCall };
+						}
+
+						if (streamingCallbacks.onToolCallUpdate) {
+							streamingCallbacks.onToolCallUpdate(toolCall);
+						}
+					},
+
+					onToolCallComplete: (toolCall) => {
+						// Update the tool call status
+						const index = currentToolCalls.findIndex(
+							(tc) => tc.id === toolCall.id,
+						);
+						if (index >= 0) {
+							currentToolCalls[index] = {
+								...toolCall,
+								status: 'ready',
+							};
+						} else {
+							currentToolCalls.push({
+								...toolCall,
+								status: 'ready',
+							});
+						}
+
+						logger.info(
+							`Tool call completed: ${toolCall.name} (ID: ${toolCall.id})`,
+						);
+
+						if (streamingCallbacks.onToolCallComplete) {
+							streamingCallbacks.onToolCallComplete(toolCall);
+						}
+					},
+
+					onComplete: async (fullMessage) => {
+						// Extract content from the message
+						const responseText = claudeService.extractTextContent(
+							fullMessage.content,
+						);
+						const toolCalls = claudeService.extractToolCalls(
+							fullMessage.content,
+						);
+
+						if (streamingCallbacks.onComplete) {
+							streamingCallbacks.onComplete(fullMessage);
+						}
+
+						// Resolve with the extracted content
+						resolve({
+							text: responseText,
+							toolCalls: toolCalls,
+						});
+					},
+
+					onError: (error) => {
+						logger.error(
+							`Error in Claude API call (iteration ${iteration}):`,
+							error,
+						);
+
+						if (streamingCallbacks.onError) {
+							streamingCallbacks.onError(error);
+						}
+
+						reject(error);
+					},
+				};
+
+				// Make the actual API call with streaming
+				claudeService
+					.streamMessage(apiParams, enhancedStreamingOptions)
+					.catch((error) => {
+						logger.error('Error in streamMessage call:', error);
+						reject(error);
+					});
+			});
+
+			// Wait for this round to complete
+			const result = await streamCompletePromise;
+			const responseText = result.text;
+			currentToolCalls = result.toolCalls;
+
+			// Accumulate text from this iteration (with separator if not first)
+			if (responseText) {
+				accumulatedText += (iteration > 1 ? '\n\n' : '') + responseText;
+			}
+
+			// Check if we need to process tool calls
+			if (currentToolCalls.length === 0) {
+				logger.info(
+					`No tool calls in iteration ${iteration}; exiting loop`,
+				);
+				break;
+			}
+
+			toolCallsFound = true;
+			logger.info(
+				`Processing ${currentToolCalls.length} tool calls in iteration ${iteration}`,
+			);
+
+			// Process tool calls with enhanced error handling
+			let toolResults;
+			try {
+				const processResult = await processToolResults(
+					currentToolCalls,
+					attachments,
+					text,
+					iteration === 1
+						? streamingCallbacks
+						: {
+								// For subsequent iterations, we handle follow-up differently to avoid duplicate notifications
+								onStart: streamingCallbacks.onStart,
+								onChunk: streamingCallbacks.onChunk
+									? (chunk, fullText) =>
+											streamingCallbacks.onChunk!(
+												chunk,
+												fullText,
+												true,
+											)
+									: undefined,
+								onToolCall: streamingCallbacks.onToolCall,
+								onToolCallUpdate:
+									streamingCallbacks.onToolCallUpdate,
+								onToolCallComplete:
+									streamingCallbacks.onToolCallComplete,
+								onError: streamingCallbacks.onError,
+							},
+				);
+
+				toolResults = processResult.toolResults;
+
+				// Only capture UI controls from the first iteration
+				if (iteration === 1) {
+					uiControlCommands = processResult.uiControlCommands;
+				}
+			} catch (error) {
+				logger.error(
+					`Error processing tool calls in iteration ${iteration}:`,
+					error,
+				);
+				// Continue with empty tool results rather than failing completely
+				toolResults = currentToolCalls.map((tc) => ({
+					tool_call_id: tc.id,
+					output: JSON.stringify({
+						success: false,
+						error: `Failed to process tool call: ${error instanceof Error ? error.message : String(error)}`,
+					}),
+				}));
+			}
+
+			// Signal that we're starting a follow-up if this isn't the first iteration
+			if (iteration > 1 && streamingCallbacks.onFollowUpStart) {
+				streamingCallbacks.onFollowUpStart();
+			}
+
+			// Prepare for next iteration by updating conversation history
+			const assistantContent: ({ type: string } & Record<string, any>)[] =
+				[{ type: 'text', text: responseText }];
+
+			if (currentToolCalls.length > 0) {
+				currentToolCalls.forEach((tc) => {
+					assistantContent.push({
+						type: 'tool_use',
+						id: tc.id,
+						name: tc.name,
+						input: tc.input,
+					});
+				});
+			}
+
+			// Add assistant message with text and tool calls
+			conversationHistory.push({
+				role: 'assistant',
+				content: assistantContent,
+			});
+
+			// Add tool results as user message
+			if (toolResults && toolResults.length > 0) {
+				const toolResultsMessage = {
+					role: 'user',
+					content: toolResults.map((result: any) => ({
+						type: 'tool_result',
+						tool_use_id: result.tool_call_id,
+						content: result.output,
+					})),
+				};
+
+				conversationHistory.push(toolResultsMessage);
+			}
+		}
+
+		// If we reached max iterations, add a note to the response
+		if (iteration >= maxIterations) {
+			logger.warn(`Maximum iterations (${maxIterations}) reached`);
+			accumulatedText +=
+				"\n\nI've reached the maximum number of tool call iterations. If you need more processing, please follow up with another question.";
+		}
+
+		// Handle final completion for multi-iteration sequences
+		if (iteration > 1 && streamingCallbacks.onFollowUpComplete) {
+			// Create a final message structure to pass to the callback
+			const finalMessage = {
+				id: 'final-message',
+				content: [{ type: 'text', text: accumulatedText }],
+				role: 'assistant',
+			};
+
+			streamingCallbacks.onFollowUpComplete(finalMessage as any);
+		}
+
+		logger.info(
+			`Response generation complete in ${Date.now() - startTime}ms with ${iteration} iterations`,
+		);
+
+		return {
+			responseText: accumulatedText.trim(),
+			uiControlCommands,
+		};
+	} catch (error) {
+		logger.error('Error generating Claude response with tools:', error);
+		throw error;
+	}
 }
-
 
 /**
  * Format messages for Claude API, handling special content types
@@ -1145,9 +1206,13 @@ export async function generateAIResponseForChat(
 
 		// Process the AI response (adds prefix, extracts UI controls)
 		logger.info(`Processing AI response`);
+		// In generateAIResponseForChat around line 1151
+		// In generateAIResponseForChat around line 1151
 		const processedResponse = processAIResponse(
 			result.responseText,
 			result.uiControlCommands,
+			undefined, // toolResults parameter
+			result.toolCallPositions, // toolCallPositions parameter
 			attachments,
 			text,
 			intentClassification,
@@ -1308,14 +1373,16 @@ Always provide complete responses that fully address the user's query.`;
 
 		// Process the AI response
 		logger.info(`Processing legacy AI response`);
+		// In generateAIResponse around line 1314
 		const processedResponse = processAIResponse(
 			result.responseText,
 			result.uiControlCommands,
+			undefined, // toolResults parameter
+			result.toolCallPositions, // toolCallPositions parameter
 			attachments,
 			text,
 			intentClassification,
 		);
-
 		const legacyDuration = Date.now() - legacyStartTime;
 		logger.info(
 			`Legacy response generated in ${legacyDuration}ms: ${processedResponse.responseText.length} characters`,

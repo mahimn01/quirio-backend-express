@@ -19,3 +19,4 @@ logs/
 .env
 !.env.example
 **/.DS_Store
+.qodo

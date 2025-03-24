@@ -1,19 +1,30 @@
-// Updated WebSocketService with tool position tracking
+// Enhanced WebSocketService with complete tool position tracking
 
 import { Server as HTTPServer } from 'http';
 import { Server as WebSocketServer } from 'socket.io';
 import auth, { verifyToken } from '../middleware/auth';
 import logger from '../lib/logger';
 
-// Add this new interface for tracking tool positions in messages
+// Enhanced interface for tracking tool positions in messages
 interface MessageToolPositions {
 	// Maps message IDs to arrays of tool positions
 	[messageId: string]: {
 		messageText: string; // Current text content
-		toolPositions: number[]; // Array of positions where tools were called
-		toolCallIds: string[]; // Corresponding tool call IDs
+		toolPositions: {
+			id: string; // Tool call ID
+			name: string; // Tool name
+			position: number; // Position in text
+			placeholder: string; // Placeholder text for this tool
+		}[]; // Array of tool position objects
 		lastSequence: number; // Last sequence number received
 	};
+}
+
+// Interface for tracking tools' sequence and position information
+interface ToolTrackingInfo {
+	lastSequence: number;
+	toolCallSequences: Record<string, number>; // Maps tool call IDs to their sequence numbers
+	toolCallPositions: Record<string, number>; // Maps tool call IDs to their positions in text
 }
 
 class WebSocketService {
@@ -27,8 +38,11 @@ class WebSocketService {
 		Set<string>
 	>();
 
-	// Add this to track tool positions for messages
+	// Enhanced tracking for tool positions
 	private messageToolPositions: MessageToolPositions = {};
+	
+	// Enhanced tracking for tool sequence and position information
+	private trackMessageTools: Record<string, ToolTrackingInfo> = {};
 
 	initialize(server: HTTPServer) {
 		logger.info(`[STREAM] WebSocketService initializing with HTTP server`);
@@ -245,26 +259,40 @@ class WebSocketService {
 		logger.info(`[STREAM] Event ${event} sent to chat ${chatId}`);
 	}
 
-	// ENHANCEMENT: Track when a new message starts for tool positions
+	// Initialize tracking for a new message
 	private initializeMessageTracking(messageId: string) {
 		logger.debug(
-			`[STREAM] Initializing sequence tracking for message ${messageId}`,
+			`[STREAM] Initializing tool tracking for message ${messageId}`,
 		);
-		this.trackMessageChunks[messageId] = {
+		
+		// Initialize sequence and position tracking
+		this.trackMessageTools[messageId] = {
 			lastSequence: 0,
 			toolCallSequences: {},
+			toolCallPositions: {}
 		};
+		
+		// Initialize tool position tracking
+		this.messageToolPositions[messageId] = {
+			messageText: '',
+			toolPositions: [],
+			lastSequence: 0
+		};
+		
+		logger.debug(`[STREAM] Tracking initialized for message ${messageId}`);
 	}
 
-	// ENHANCEMENT: Clean up message tracking when done
+	// Clean up message tracking when done
 	cleanupMessageTracking(messageId: string) {
 		logger.debug(
 			`[STREAM] Cleaning up tool position tracking for message ${messageId}`,
 		);
 		delete this.messageToolPositions[messageId];
+		delete this.trackMessageTools[messageId];
+		logger.debug(`[STREAM] Tracking cleaned up for message ${messageId}`);
 	}
 
-	// Enhanced message update with context - now includes tool markers
+	// Enhanced message update with tool position tracking
 	emitMessageUpdate(chatId: string, messageId: string, update: any) {
 		if (!this.io) {
 			logger.warn(
@@ -289,18 +317,25 @@ class WebSocketService {
 			timestamp: Date.now(),
 		};
 
-		// IMPORTANT: Include sequence information for proper tool call positioning
-		if (this.trackMessageChunks[messageId]) {
+		// Include sequence and position information
+		if (this.trackMessageTools[messageId]) {
 			// Include the latest sequence number
-			enhancedUpdate.lastSequence =
-				this.trackMessageChunks[messageId].lastSequence;
+			enhancedUpdate.lastSequence = this.trackMessageTools[messageId].lastSequence;
 
 			// Include tool call sequences for proper ordering
-			enhancedUpdate.toolCallSequences =
-				this.trackMessageChunks[messageId].toolCallSequences;
+			enhancedUpdate.toolCallSequences = this.trackMessageTools[messageId].toolCallSequences;
+			
+			// Include tool call positions for accurate placement
+			if (this.messageToolPositions[messageId]?.toolPositions.length > 0) {
+				enhancedUpdate.toolCallPositions = this.messageToolPositions[messageId].toolPositions;
+				
+				logger.debug(
+					`[STREAM] Including ${enhancedUpdate.toolCallPositions.length} tool positions in message update`,
+				);
+			}
 
 			logger.debug(
-				`[STREAM] Including sequence info: lastSequence=${enhancedUpdate.lastSequence}, toolCallCount=${Object.keys(enhancedUpdate.toolCallSequences || {}).length}`,
+				`[STREAM] Including sequence/position info: lastSequence=${enhancedUpdate.lastSequence}, toolCallCount=${Object.keys(enhancedUpdate.toolCallSequences || {}).length}, positionCount=${enhancedUpdate.toolCallPositions?.length || 0}`,
 			);
 		}
 
@@ -333,11 +368,11 @@ class WebSocketService {
 		}
 
 		logger.info(
-			`[STREAM] Emitted primary message:update for message ${messageId} in ${Date.now() - startTime}ms`,
+			`[STREAM] Emitted message:update for message ${messageId} in ${Date.now() - startTime}ms`,
 		);
 	}
 
-	// Enhanced tool call update with position tracking
+	// Enhanced tool call update with full position tracking
 	emitToolCallUpdate(chatId: string, messageId: string, toolCall: any) {
 		if (!this.io) {
 			logger.warn(
@@ -357,19 +392,20 @@ class WebSocketService {
 				status: toolCall.status,
 				inputKeys: Object.keys(toolCall.input || {}),
 				inputSize: JSON.stringify(toolCall.input || {}).length,
+				position: toolCall.position, // Log position if available
 			})}`,
 		);
 
+		// Initialize tracking if needed
+		if (!this.trackMessageTools[messageId]) {
+			this.initializeMessageTracking(messageId);
+		}
+
 		// CRITICAL: Track the current sequence number when tool call starts
-		if (
-			toolCall.status === 'starting' &&
-			this.trackMessageChunks[messageId]
-		) {
+		if (toolCall.status === 'starting' && this.trackMessageTools[messageId]) {
 			// Record the current sequence number for this tool call
-			const currentSequence =
-				this.trackMessageChunks[messageId].lastSequence;
-			this.trackMessageChunks[messageId].toolCallSequences[toolCall.id] =
-				currentSequence;
+			const currentSequence = this.trackMessageTools[messageId].lastSequence;
+			this.trackMessageTools[messageId].toolCallSequences[toolCall.id] = currentSequence;
 
 			logger.debug(
 				`[STREAM] Tool call ${toolCall.id} started at sequence ${currentSequence}`,
@@ -377,17 +413,48 @@ class WebSocketService {
 
 			// Enhance the tool call with sequence info
 			toolCall.sequence = currentSequence;
-		} else if (
-			this.trackMessageChunks[messageId]?.toolCallSequences[toolCall.id]
-		) {
+		} else if (this.trackMessageTools[messageId]?.toolCallSequences[toolCall.id]) {
 			// For subsequent updates, preserve the original sequence
-			toolCall.sequence =
-				this.trackMessageChunks[messageId].toolCallSequences[
-					toolCall.id
-				];
+			toolCall.sequence = this.trackMessageTools[messageId].toolCallSequences[toolCall.id];
 
 			logger.debug(
 				`[STREAM] Using recorded sequence ${toolCall.sequence} for tool call ${toolCall.id}`,
+			);
+		}
+
+		// ENHANCED: Track tool call position if provided
+		if (toolCall.position !== undefined) {
+			// Store position in our tracking
+			this.trackMessageTools[messageId].toolCallPositions[toolCall.id] = toolCall.position;
+			
+			// Create structured position information
+			const toolPosition = {
+				id: toolCall.id,
+				name: toolCall.name,
+				position: toolCall.position,
+				placeholder: `[TOOL_CALL:${toolCall.id}]`
+			};
+			
+			// Add to our toolPositions array if not already there
+			if (!this.messageToolPositions[messageId]) {
+				this.initializeMessageTracking(messageId);
+			}
+			
+			// Check if this tool call already has a position entry
+			const existingPosition = this.messageToolPositions[messageId].toolPositions.findIndex(
+				p => p.id === toolCall.id
+			);
+			
+			if (existingPosition >= 0) {
+				// Update existing position
+				this.messageToolPositions[messageId].toolPositions[existingPosition] = toolPosition;
+			} else {
+				// Add new position
+				this.messageToolPositions[messageId].toolPositions.push(toolPosition);
+			}
+			
+			logger.debug(
+				`[STREAM] Tracked tool call ${toolCall.id} at position ${toolCall.position}`,
 			);
 		}
 
@@ -403,12 +470,12 @@ class WebSocketService {
 			// Ensure sequence number is included
 			sequence:
 				toolCall.sequence ||
-				this.trackMessageChunks[messageId]?.lastSequence ||
+				this.trackMessageTools[messageId]?.lastSequence ||
 				0,
 		};
 
 		logger.debug(
-			`[STREAM] Enhanced tool call with sequence ${enhancedToolCall.sequence}`,
+			`[STREAM] Enhanced tool call with sequence ${enhancedToolCall.sequence} and position ${toolCall.position}`,
 		);
 
 		// Check room status before emitting
@@ -417,28 +484,27 @@ class WebSocketService {
 			`[STREAM] Sending message:tool_call to ${connectedSockets} sockets in chat ${chatId}`,
 		);
 
-		// Collect all tool calls with their sequences
-		const allToolCalls = Object.entries(
-			this.trackMessageChunks[messageId]?.toolCallSequences || {},
-		).map(([id, sequence]) => ({ id, sequence }));
+		// ENHANCED: Prepare tool call positions to include in update
+		const toolCallPositions = this.messageToolPositions[messageId]?.toolPositions || [];
 
-		// Send the current tool call with its sequence info
+		// Send the tool call update with position information
 		this.io.to(`chat:${chatId}`).emit('message:tool_call', {
 			chatId,
 			messageId,
 			toolCall: enhancedToolCall,
 			toolCalls: toolCall.toolCalls || [],
 			// Include the latest sequence for context
-			streamSequence: this.trackMessageChunks[messageId]?.lastSequence,
+			streamSequence: this.trackMessageTools[messageId]?.lastSequence,
 			// Include all tool call sequences for proper ordering
-			toolCallSequences:
-				this.trackMessageChunks[messageId]?.toolCallSequences || {},
+			toolCallSequences: this.trackMessageTools[messageId]?.toolCallSequences || {},
+			// Include tool call positions for accurate placement
+			toolCallPositions,
 			status: toolCall.status || 'processing',
 			timestamp: Date.now(),
 		});
 
 		logger.info(
-			`[STREAM] Tool call update for ${toolCall.name} emitted in ${Date.now() - startTime}ms`,
+			`[STREAM] Tool call update for ${toolCall.name} emitted in ${Date.now() - startTime}ms with ${toolCallPositions.length} tool positions`,
 		);
 	}
 
@@ -609,22 +675,14 @@ class WebSocketService {
 		return estimate;
 	}
 
-	private trackMessageChunks: Record<
-		string,
-		{
-			lastSequence: number;
-			toolCallSequences: Record<string, number>; // Maps tool call IDs to their sequence numbers
-		}
-	> = {};
-
-	// ENHANCED: emitStreamChunk now tracks text for tool positioning
-	// Enhanced emitStreamChunk with sequence tracking
+	// Enhanced emitStreamChunk with position tracking
 	emitStreamChunk(
 		chatId: string,
 		messageId: string,
 		chunk: string,
 		fullText: string,
 		sequence: number,
+		position?: number // Added position parameter
 	) {
 		if (!this.io) {
 			logger.warn(
@@ -636,19 +694,25 @@ class WebSocketService {
 		const chunkStartTime = Date.now();
 		const chunkPreview = chunk.substring(0, 30).replace(/\n/g, '\\n');
 		logger.info(
-			`[STREAM] CHUNK: Chat=${chatId}, Message=${messageId}, Sequence=${sequence}, Size=${chunk.length}, Preview="${chunkPreview}${chunk.length > 30 ? '...' : ''}"`,
+			`[STREAM] CHUNK: Chat=${chatId}, Message=${messageId}, Sequence=${sequence}, Position=${position || 'N/A'}, Size=${chunk.length}, Preview="${chunkPreview}${chunk.length > 30 ? '...' : ''}"`,
 		);
 		logger.debug(
 			`[STREAM] Full text length: ${fullText.length}, Latest chunk length: ${chunk.length}`,
 		);
 
-		// Track sequence for this message
-		if (!this.trackMessageChunks[messageId]) {
+		// Initialize tracking if needed
+		if (!this.trackMessageTools[messageId]) {
 			this.initializeMessageTracking(messageId);
 		}
 
 		// Update the sequence tracking
-		this.trackMessageChunks[messageId].lastSequence = sequence;
+		this.trackMessageTools[messageId].lastSequence = sequence;
+		
+		// Update the full text tracking
+		if (this.messageToolPositions[messageId]) {
+			this.messageToolPositions[messageId].messageText = fullText;
+			this.messageToolPositions[messageId].lastSequence = sequence;
+		}
 
 		// Check room status before emitting
 		const connectedSockets = this.chatRooms.get(chatId)?.size || 0;
@@ -662,7 +726,7 @@ class WebSocketService {
 			);
 		}
 
-		// Emit the chunk with the latest sequence
+		// Emit the chunk with sequence and position information
 		this.io.to(`chat:${chatId}`).emit('message:chunk', {
 			chatId,
 			messageId,
@@ -670,7 +734,9 @@ class WebSocketService {
 			fullText,
 			sequence,
 			// Include the last sequence for context
-			lastSequence: this.trackMessageChunks[messageId].lastSequence,
+			lastSequence: this.trackMessageTools[messageId].lastSequence,
+			// Include position information if available
+			position,
 			timestamp: Date.now(),
 		});
 
