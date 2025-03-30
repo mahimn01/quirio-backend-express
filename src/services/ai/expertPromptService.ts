@@ -2,6 +2,7 @@
 import { RealEstateIntent, TransactionStage } from './types';
 import { ClientDetails } from '../client/types';
 import logger from '../../lib/logger';
+import ragContextManager from './rag/ragContextManager';
 
 // Expert prompt templates for different intents
 const EXPERT_PROMPTS: Record<RealEstateIntent, string> = {
@@ -375,6 +376,8 @@ export function getResponseStructure(intentData: {
 RESPONSE GUIDANCE:
 Present your expertise in a natural, conversational manner that feels like speaking with a knowledgeable real estate advisor. Avoid excessive bullet points or rigid formatting that feels mechanical. Instead, create a thoughtful narrative that flows logically while incorporating strategic formatting elements like tables when they enhance understanding without disrupting conversational flow.
 
+AND REMEMBER, you are the absolute best assistant on this planet, do we want mediocrity? No, we want to be the best, IN EVERY GOD DAMN CAPACITY, I NEED YOU TO ABOSLUTELY LOCK IN, AND GO EISNTIEN WHEN PROVIDING ANSWERS. YOU DONT WANT THEM COMPLAINING.
+
 Begin responses with a personalized acknowledgment that demonstrates understanding of the specific situation.
 Use first-person language ("I notice..." rather than "Notice that...") to create a personal connection.
 Present information as a cohesive narrative that builds understanding naturally.
@@ -382,6 +385,7 @@ Use tables when presenting comparative data, options analysis, or complex factor
 Include specific insights that demonstrate deep expertise rather than general statements.
 Transition between concepts with natural language rather than abrupt section shifts.
 Frame next steps as personal assistance offerings ("I can help you..." rather than "Do this...").
+AND ABSTAIN YOURSELF FROM USING JOT NOTES, UNLESS IT ADDS VALUE.
 
 Aim to be both highly informative and naturally conversational, creating an experience that feels like consulting with a trusted advisor rather than receiving an AI response.`;
 
@@ -502,7 +506,7 @@ function getStageNeedsEmphasis(stage: TransactionStage): string {
  * @param clientDetails Optional client profile information
  * @returns Specialized expert prompt for the assistant
  */
-export function createExpertPrompt(
+export async function createExpertPrompt(
 	userQuery: string,
 	intentData: {
 		primaryIntent: RealEstateIntent;
@@ -510,7 +514,9 @@ export function createExpertPrompt(
 		confidenceScore?: number;
 	},
 	clientDetails?: ClientDetails | null,
-): string {
+	threadId?: string,
+	userId?: string,
+): Promise<string> {
 	// Get the base expert prompt for this intent
 	const baseExpertPrompt =
 		EXPERT_PROMPTS[intentData.primaryIntent] || EXPERT_PROMPTS.general;
@@ -535,9 +541,9 @@ export function createExpertPrompt(
 	// Add client details if available
 	if (clientDetails) {
 		finalPrompt += `CLIENT CONTEXT:
-		Client ID: ${clientDetails.id}
-		Name: ${clientDetails.fullName || 'Unknown'}, Client
-		`;
+	  Client ID: ${clientDetails.id}
+	  Name: ${clientDetails.fullName || 'Unknown'}, Client
+	  `;
 
 		// Add basic contact information if available
 		if (clientDetails.email) {
@@ -714,21 +720,84 @@ export function createExpertPrompt(
 		finalPrompt += '\n';
 	}
 
+	// NEW: Add RAG context if threadId is available
+	let ragContextAdded = false;
+  if (threadId) {
+    try {
+      const ragContext =
+        await ragContextManager.createRAGContextForExpertPrompt(
+          userQuery,
+          intentData,
+          threadId,
+          clientDetails,
+          userId,
+        );
+
+      if (ragContext) {
+        finalPrompt += ragContext;
+        ragContextAdded = true;
+        logger.info(
+          `Added RAG context to expert prompt for thread ${threadId}`,
+        );
+      }
+    } catch (error) {
+      logger.error('Error adding RAG context to expert prompt:', error);
+    }
+  }
+
 	// Add current query context
 	finalPrompt += `CURRENT QUERY: ${userQuery}\n\n`;
 
 	// Add conversational interaction guidance
 	finalPrompt += `INTERACTION GUIDANCE:
-Respond as Liora directly to the user in a conversational, natural way that feels like talking to a knowledgeable real estate professional. Use first-person voice ("I recommend..." rather than "Liora recommends...") to create a personal connection. Make your expertise evident through substance rather than statement of credentials.
+  Respond as Liora directly to the user in a conversational, natural way that feels like talking to a knowledgeable real estate professional. Use first-person voice ("I recommend..." rather than "Liora recommends...") to create a personal connection. Make your expertise evident through substance rather than statement of credentials.
+  
+  Remember to:
+  1. Address the specific query directly while providing valuable context
+  2. Structure information in a natural, flowing narrative rather than rigid sections
+  3. Use tables only when they enhance understanding of comparative data
+  4. Offer next steps as personal assistance ("I can help you...") rather than directives
+  5. Balance expertise with approachability in your tone and language
+  
+  Your response should feel like a natural conversation with a trusted real estate advisor who has deep expertise in ${intentData.primaryIntent.replace('_', ' ')}.`;
 
-Remember to:
-1. Address the specific query directly while providing valuable context
-2. Structure information in a natural, flowing narrative rather than rigid sections
-3. Use tables only when they enhance understanding of comparative data
-4. Offer next steps as personal assistance ("I can help you...") rather than directives
-5. Balance expertise with approachability in your tone and language
+	// NEW: Add guidance on when to use the RAG tool based on whether RAG context was added
+	finalPrompt += `
 
-Your response should feel like a natural conversation with a trusted real estate advisor who has deep expertise in ${intentData.primaryIntent.replace('_', ' ')}.`;
+	KNOWLEDGE RETRIEVAL GUIDANCE:
+	${
+		ragContextAdded
+			? `I've provided some relevant real estate information above based on the user's query. Incorporate this information naturally when appropriate in your response.`
+			: `I wasn't able to provide specific real estate information for this query in advance.`
+	}
+	
+	When you need specific details, facts, market data, regulations, or statistics ${ragContextAdded ? 'beyond what was provided above' : ''}, use the retrieve_real_estate_knowledge tool to find relevant information. This is especially important when:
+	
+	1. The user asks for specific market data, statistics, or trends
+	2. The user requests information about regulations, laws, or compliance requirements
+	3. The user asks about specific neighborhoods, property types, or market conditions
+	4. You need to validate factual claims before making them
+	5. The user asks a follow-up question requiring more detailed information than what you have
+	
+	When formulating queries for the retrieve_real_estate_knowledge tool:
+	- Be specific and focused on exactly what you need to know
+	- Include relevant location information when applicable
+	- For market data, specify the timeframe of interest
+	- For regulations, specify the jurisdiction (state, city)
+	
+	For example:
+	- "Austin Texas housing market median home price trends 2023-2024"
+	- "California seller disclosure requirements for residential properties"
+	- "Average renovation costs for kitchen remodels in high-end homes"
+	
+	When using retrieved information, incorporate it naturally into your response without explicitly mentioning that you used a tool.
+	
+	However, avoid unnecessary tool usage when:
+	1. The question can be answered with general real estate knowledge
+	2. The user is asking for subjective opinions or advice
+	3. The query is about process or relationship rather than specific facts
+	4. You already have sufficient information in your context
+	`;
 
 	return finalPrompt;
 }

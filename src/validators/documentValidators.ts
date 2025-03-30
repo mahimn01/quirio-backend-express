@@ -12,6 +12,8 @@ const documentValidators: DocumentValidators = {
 		documentType: Joi.string().required(),
 		clientId: Joi.string().uuid().allow(null),
 		homeId: Joi.string().uuid().allow(null),
+		isRagEnabled: Joi.boolean().default(false),
+		ragMetadata: Joi.object().optional(),
 	}),
 
 	updateDocumentSchema: Joi.object({
@@ -19,6 +21,8 @@ const documentValidators: DocumentValidators = {
 		documentType: Joi.string(),
 		clientId: Joi.string().uuid().allow(null),
 		homeId: Joi.string().uuid().allow(null),
+		isRagEnabled: Joi.boolean(),
+		ragMetadata: Joi.object().optional(),
 	}),
 
 	updatePermissionsSchema: Joi.object({

@@ -872,7 +872,7 @@ class StreamingService {
 			await Message.update(
 				{
 					status: MessageStatus.ERROR,
-					errorMessage: error.message || 'Unknown error',
+					errorMessage: (error.message || 'Unknown error').substring(0, 255),
 					text: fallbackText,
 					streamComplete: true,
 					processingComplete: true,

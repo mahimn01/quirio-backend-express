@@ -1,3 +1,6 @@
+import { retrieveRealEstateKnowledgeTool } from '../rag/ragToolDefinition';
+
+
 /**
  * @file Tool definitions for Claude API
  * Define all tool structures and converters for Claude API
@@ -439,7 +442,8 @@ export const getAllTools = () => [
   UI_CONTROL_TOOL,
   DOCUMENT_TOOL,
   PROPERTY_DATA_TOOL,
-  CLIENT_INFO_TOOL
+  CLIENT_INFO_TOOL,
+  retrieveRealEstateKnowledgeTool
 ];
 
 /**

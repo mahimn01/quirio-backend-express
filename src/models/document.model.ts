@@ -32,6 +32,8 @@ export interface DocumentAttributes {
 	homeId?: string;
 	realtorId: string;
 	accessPermissions: AccessPermissions;
+	isRagEnabled: boolean; // Flag to indicate if document should be used for RAG
+    ragMetadata?: Record<string, any>; // Optional metadata for RAG processing
 }
 
 @Table({
@@ -122,6 +124,20 @@ export class Document extends Model<
 		defaultValue: {},
 	})
 	accessPermissions!: AccessPermissions;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: false,
+		defaultValue: false,
+	})
+	isRagEnabled!: boolean;
+	
+	@Column({
+		type: DataType.JSONB,
+		allowNull: true,
+		defaultValue: {},
+	})
+	ragMetadata?: Record<string, any>;	
 
 	@BelongsTo(() => Client, 'clientId')
 	client?: Client;

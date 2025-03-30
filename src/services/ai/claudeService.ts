@@ -172,14 +172,89 @@ export class ClaudeService {
 		let lastError: Error | null = null;
 
 		// Check for empty messages and fix them (prevent API errors)
+		// Replace the existing message validation section in streamMessage method
+		// with this more comprehensive validation
+
+		// Improved message content validation
 		params.messages = params.messages.map((msg) => {
-			if (msg.content === '') {
+			// Handle string content
+			if (typeof msg.content === 'string') {
+				if (!msg.content || msg.content.trim() === '') {
+					logger.warn(
+						`Found empty string message content, replacing with placeholder`,
+					);
+					return { ...msg, content: 'Processing request...' };
+				}
+				return msg;
+			}
+
+			// Handle array content (structured content blocks)
+			if (Array.isArray(msg.content)) {
+				// If array is empty, replace with a placeholder text block
+				if (msg.content.length === 0) {
+					logger.warn(
+						`Found message with empty content array, replacing with placeholder`,
+					);
+					return {
+						...msg,
+						content: [
+							{ type: 'text', text: 'Processing request...' },
+						],
+					};
+				}
+
+				// Fix or remove empty text blocks
+				const fixedContent = msg.content.filter((block: any) => {
+					// Skip null or undefined blocks
+					if (!block) {
+						logger.warn(
+							`Found null/undefined block in message content, filtering out`,
+						);
+						return false;
+					}
+
+					// Ensure all text blocks have non-empty text
+					if (block.type === 'text') {
+						if (!block.text || block.text.trim() === '') {
+							logger.warn(
+								`Found text block with empty text, filtering out`,
+							);
+							return false;
+						}
+					}
+
+					// Keep the block
+					return true;
+				});
+
+				// If we filtered out all blocks, add a placeholder
+				if (fixedContent.length === 0) {
+					logger.warn(
+						`All content blocks were invalid, adding placeholder block`,
+					);
+					fixedContent.push({
+						type: 'text',
+						text: 'Processing request...',
+					});
+				}
+
+				return { ...msg, content: fixedContent };
+			}
+
+			// Handle null/undefined content
+			if (msg.content === null || msg.content === undefined) {
 				logger.warn(
-					`Found empty message content, replacing with placeholder`,
+					`Found null/undefined message content, replacing with placeholder`,
 				);
 				return { ...msg, content: 'Processing request...' };
 			}
-			return msg;
+
+			// If we get here, content is in an unexpected format
+			// Log it and replace with placeholder to be safe
+			logger.warn(
+				`Found message with unexpected content format: ${typeof msg.content}, replacing with placeholder`,
+			);
+			return { ...msg, content: 'Processing request...' };
 		});
 
 		// Event emitter for tool call coordination
@@ -251,6 +326,72 @@ export class ClaudeService {
 				logger.info(
 					`Starting Claude API stream with model ${params.model}`,
 				);
+
+				// Final pre-flight check for empty content blocks
+				let hasValidationIssues = false;
+				streamParams.messages.forEach((msg, idx) => {
+					if (Array.isArray(msg.content)) {
+						const hasEmptyTextBlock = msg.content.some(
+							(block: any) =>
+								block?.type === 'text' &&
+								(!block.text || block.text.trim() === ''),
+						);
+
+						if (hasEmptyTextBlock || msg.content.length === 0) {
+							hasValidationIssues = true;
+							logger.error(
+								`Message ${idx} has empty content blocks or empty array just before API call`,
+							);
+
+							// Fix the issue directly
+							const validBlocks = msg.content.filter(
+								(block: any) =>
+									!(
+										block?.type === 'text' &&
+										(!block.text ||
+											block.text.trim() === '')
+									),
+							);
+
+							if (validBlocks.length === 0) {
+								streamParams.messages[idx].content = [
+									{
+										type: 'text',
+										text: 'Processing request...',
+									},
+								];
+								logger.info(
+									`Fixed message ${idx} by adding placeholder block`,
+								);
+							} else {
+								streamParams.messages[idx].content =
+									validBlocks;
+								logger.info(
+									`Fixed message ${idx} by filtering invalid blocks`,
+								);
+							}
+						}
+					} else if (
+						typeof msg.content === 'string' &&
+						(!msg.content || msg.content.trim() === '')
+					) {
+						hasValidationIssues = true;
+						logger.error(
+							`Message ${idx} has empty string content just before API call`,
+						);
+						streamParams.messages[idx].content =
+							'Processing request...';
+						logger.info(
+							`Fixed message ${idx} by adding placeholder text`,
+						);
+					}
+				});
+
+				if (hasValidationIssues) {
+					logger.warn(
+						`Fixed validation issues in messages just before API call`,
+					);
+				}
 
 				// Initialize the stream
 				const stream = (await this.anthropic.messages.create(
@@ -489,69 +630,114 @@ export class ClaudeService {
 								 */
 								// Handle input_json_delta events (specific to Claude 3.7 Sonnet)
 								else if (delta.type === 'input_json_delta') {
-                                    try {
-                                        // Get the partial JSON fragment
-                                        const partialJson = delta.partial_json || '';
-                                        logger.info(`JSON DELTA received: index=${indexStr}, content=${partialJson}`);
-                                        
-                                        // First, try to find the tool call by index
-                                        let toolCall = activeToolCalls.get(indexStr);
-                                        
-                                        // If not found by index, try to find any active tool call
-                                        if (!toolCall) {
-                                            logger.info(`No tool call found with index ${indexStr}, searching active tool calls...`);
-                                            for (const [callId, call] of activeToolCalls.entries()) {
-                                                logger.info(`Checking active tool call: ${callId}, status: ${call.status}`);
-                                                // We want an in-progress tool call
-                                                if (call.status !== 'ready') {
-                                                    toolCall = call;
-                                                    logger.info(`Using tool call ${callId} for JSON delta processing`);
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                        
+									try {
+										// Get the partial JSON fragment
+										const partialJson =
+											delta.partial_json || '';
+										logger.info(
+											`JSON DELTA received: index=${indexStr}, content=${partialJson}`,
+										);
+
+										// First, try to find the tool call by index
+										let toolCall =
+											activeToolCalls.get(indexStr);
+
+										// If not found by index, try to find any active tool call
 										if (!toolCall) {
-											logger.warn(`No active tool call found for JSON delta with index ${indexStr}`);
+											logger.info(
+												`No tool call found with index ${indexStr}, searching active tool calls...`,
+											);
+											for (const [
+												callId,
+												call,
+											] of activeToolCalls.entries()) {
+												logger.info(
+													`Checking active tool call: ${callId}, status: ${call.status}`,
+												);
+												// We want an in-progress tool call
+												if (call.status !== 'ready') {
+													toolCall = call;
+													logger.info(
+														`Using tool call ${callId} for JSON delta processing`,
+													);
+													break;
+												}
+											}
+										}
+
+										if (!toolCall) {
+											logger.warn(
+												`No active tool call found for JSON delta with index ${indexStr}`,
+											);
 											continue; // Skip this event but continue processing the stream
 										}
-                                        
-                                        // Use tool call ID as key for accumulator
-                                        const accumulatorKey = toolCall.id;
-                                        
-                                        // Get or create a JSON accumulator for this tool call
-                                        if (!this.jsonAccumulators.has(accumulatorKey)) {
-                                            const accumulator = new JsonAccumulator(`${toolCall.name}-${accumulatorKey.substring(0, 6)}`);
-                                            this.jsonAccumulators.set(accumulatorKey, accumulator);
-                                            logger.info(`Created new JSON accumulator for tool call ${accumulatorKey} (${toolCall.name})`);
-                                        }
-                                        
-										// Add the fragment to the accumulator and log the current state
-										const accumulator = this.jsonAccumulators.get(accumulatorKey);
-										if (accumulator) {
-											logger.info(`Adding JSON fragment to accumulator ${accumulatorKey}: '${partialJson}'`);
-											accumulator.add(partialJson);
-											logger.info(`Current accumulated JSON: ${accumulator.getAccumulated()}`);
-										} else {
-											logger.warn(`JSON accumulator for key ${accumulatorKey} not found`);
+
+										// Use tool call ID as key for accumulator
+										const accumulatorKey = toolCall.id;
+
+										// Get or create a JSON accumulator for this tool call
+										if (
+											!this.jsonAccumulators.has(
+												accumulatorKey,
+											)
+										) {
+											const accumulator =
+												new JsonAccumulator(
+													`${toolCall.name}-${accumulatorKey.substring(0, 6)}`,
+												);
+											this.jsonAccumulators.set(
+												accumulatorKey,
+												accumulator,
+											);
+											logger.info(
+												`Created new JSON accumulator for tool call ${accumulatorKey} (${toolCall.name})`,
+											);
 										}
-                                        
-                                        // Check if we have a valid JSON object
-                                        const result = accumulator?.getResult();
-                                        if (result) {
-                                            // Update the tool call with the parsed JSON
-                                            toolCall.input = result;
-                                            toolCall.status = 'in_progress';
-                                            
-                                            logger.info(`Updated tool input from JSON accumulator: ${JSON.stringify(toolCall.input)}`);
-                                            onToolCallUpdate(toolCall);
-                                        }
-                                    } catch (deltaError) {
-                                        logger.error('Error processing JSON delta:', deltaError);
-                                        logger.error('Error stack:', deltaError instanceof Error ? deltaError.stack : 'No stack trace');
-                                    }
-                                }
-                                
+
+										// Add the fragment to the accumulator and log the current state
+										const accumulator =
+											this.jsonAccumulators.get(
+												accumulatorKey,
+											);
+										if (accumulator) {
+											logger.info(
+												`Adding JSON fragment to accumulator ${accumulatorKey}: '${partialJson}'`,
+											);
+											accumulator.add(partialJson);
+											logger.info(
+												`Current accumulated JSON: ${accumulator.getAccumulated()}`,
+											);
+										} else {
+											logger.warn(
+												`JSON accumulator for key ${accumulatorKey} not found`,
+											);
+										}
+
+										// Check if we have a valid JSON object
+										const result = accumulator?.getResult();
+										if (result) {
+											// Update the tool call with the parsed JSON
+											toolCall.input = result;
+											toolCall.status = 'in_progress';
+
+											logger.info(
+												`Updated tool input from JSON accumulator: ${JSON.stringify(toolCall.input)}`,
+											);
+											onToolCallUpdate(toolCall);
+										}
+									} catch (deltaError) {
+										logger.error(
+											'Error processing JSON delta:',
+											deltaError,
+										);
+										logger.error(
+											'Error stack:',
+											deltaError instanceof Error
+												? deltaError.stack
+												: 'No stack trace',
+										);
+									}
+								}
 
 								// Handle regular input deltas or other types
 								else if (activeToolCalls.has(indexStr)) {
@@ -679,58 +865,108 @@ export class ClaudeService {
 										activeToolCalls.get(blockIndexStr);
 									if (toolCall) {
 										// Check if we have valid input
-                                        const hasInput = toolCall.input && Object.keys(toolCall.input).length > 0;
-            
-                                        // If we don't have valid input yet, do one final parse
-                                        if (!hasInput) {
-                                            logger.info(`Final parsing attempt for tool call ${blockIndexStr}`);
-                                            
-                                            // Get the accumulator if it exists
-                                            const accumulator = this.jsonAccumulators.get(blockIndexStr);
-                                            if (accumulator) {
-                                                // Log the current state of the accumulator
-                                                logger.info(`Final accumulated JSON: ${accumulator.getAccumulated()}`);
-                                                
-                                                // Try final parsing with more aggressive cleaning
-                                                const result = accumulator.finalParse();
-                                                // Log the result of final parse
-                                                logger.info(`Final parse result: ${result ? JSON.stringify(result) : 'null'}`);
-                                                
-                                                if (result && Object.keys(result).length > 0) {
-                                                    toolCall.input = result;
-                                                    logger.info(`Final parse successful: ${JSON.stringify(toolCall.input)}`);
-                                                } else {
-                                                    // Use minimal defaults based on tool type
-                                                    toolCall.input = this.getMinimalDefaults(toolCall.name);
-                                                    logger.warn(`Final parse failed, using minimal defaults for ${toolCall.name}`);
-                                                }
-                                            } else {
-                                                // Check if there's an accumulator with the tool call ID
-                                                const toolAccumulator = this.jsonAccumulators.get(toolCall.id);
-                                                if (toolAccumulator) {
-                                                    logger.info(`Found accumulator by tool call ID: ${toolCall.id}`);
-                                                    logger.info(`Final accumulated JSON: ${toolAccumulator.getAccumulated()}`);
-                                                    
-                                                    // Try final parsing with more aggressive cleaning
-                                                    const result = toolAccumulator.finalParse();
-                                                    // Log the result of final parse
-                                                    logger.info(`Final parse result: ${result ? JSON.stringify(result) : 'null'}`);
-                                                    
-                                                    if (result && Object.keys(result).length > 0) {
-                                                        toolCall.input = result;
-                                                        logger.info(`Final parse successful: ${JSON.stringify(toolCall.input)}`);
-                                                    } else {
-                                                        // Use minimal defaults based on tool type
-                                                        toolCall.input = this.getMinimalDefaults(toolCall.name);
-                                                        logger.warn(`Final parse failed, using minimal defaults for ${toolCall.name}`);
-                                                    }
-                                                } else {
-                                                    // No accumulator, use minimal defaults
-                                                    toolCall.input = this.getMinimalDefaults(toolCall.name);
-                                                    logger.warn(`No JSON accumulator found for tool call ${blockIndexStr}, using minimal defaults`);
-                                                }
-                                            }
-                                        }
+										const hasInput =
+											toolCall.input &&
+											Object.keys(toolCall.input).length >
+												0;
+
+										// If we don't have valid input yet, do one final parse
+										if (!hasInput) {
+											logger.info(
+												`Final parsing attempt for tool call ${blockIndexStr}`,
+											);
+
+											// Get the accumulator if it exists
+											const accumulator =
+												this.jsonAccumulators.get(
+													blockIndexStr,
+												);
+											if (accumulator) {
+												// Log the current state of the accumulator
+												logger.info(
+													`Final accumulated JSON: ${accumulator.getAccumulated()}`,
+												);
+
+												// Try final parsing with more aggressive cleaning
+												const result =
+													accumulator.finalParse();
+												// Log the result of final parse
+												logger.info(
+													`Final parse result: ${result ? JSON.stringify(result) : 'null'}`,
+												);
+
+												if (
+													result &&
+													Object.keys(result).length >
+														0
+												) {
+													toolCall.input = result;
+													logger.info(
+														`Final parse successful: ${JSON.stringify(toolCall.input)}`,
+													);
+												} else {
+													// Use minimal defaults based on tool type
+													toolCall.input =
+														this.getMinimalDefaults(
+															toolCall.name,
+														);
+													logger.warn(
+														`Final parse failed, using minimal defaults for ${toolCall.name}`,
+													);
+												}
+											} else {
+												// Check if there's an accumulator with the tool call ID
+												const toolAccumulator =
+													this.jsonAccumulators.get(
+														toolCall.id,
+													);
+												if (toolAccumulator) {
+													logger.info(
+														`Found accumulator by tool call ID: ${toolCall.id}`,
+													);
+													logger.info(
+														`Final accumulated JSON: ${toolAccumulator.getAccumulated()}`,
+													);
+
+													// Try final parsing with more aggressive cleaning
+													const result =
+														toolAccumulator.finalParse();
+													// Log the result of final parse
+													logger.info(
+														`Final parse result: ${result ? JSON.stringify(result) : 'null'}`,
+													);
+
+													if (
+														result &&
+														Object.keys(result)
+															.length > 0
+													) {
+														toolCall.input = result;
+														logger.info(
+															`Final parse successful: ${JSON.stringify(toolCall.input)}`,
+														);
+													} else {
+														// Use minimal defaults based on tool type
+														toolCall.input =
+															this.getMinimalDefaults(
+																toolCall.name,
+															);
+														logger.warn(
+															`Final parse failed, using minimal defaults for ${toolCall.name}`,
+														);
+													}
+												} else {
+													// No accumulator, use minimal defaults
+													toolCall.input =
+														this.getMinimalDefaults(
+															toolCall.name,
+														);
+													logger.warn(
+														`No JSON accumulator found for tool call ${blockIndexStr}, using minimal defaults`,
+													);
+												}
+											}
+										}
 
 										// Clean up the accumulator
 										this.jsonAccumulators.delete(
@@ -786,7 +1022,12 @@ export class ClaudeService {
 
 							case 'message_delta': {
 								// Update usage stats
-								const delta = event.delta as { usage?: { input_tokens: number; output_tokens: number } };
+								const delta = event.delta as {
+									usage?: {
+										input_tokens: number;
+										output_tokens: number;
+									};
+								};
 								if (delta?.usage) {
 									fullMessage.usage = delta.usage;
 									logger.debug(
@@ -797,10 +1038,10 @@ export class ClaudeService {
 							}
 
 							case 'message_stop':
-                                logger.info('Message stop event received');
-  
-                                // Clean up all JSON accumulators
-                                this.jsonAccumulators.clear();
+								logger.info('Message stop event received');
+
+								// Clean up all JSON accumulators
+								this.jsonAccumulators.clear();
 
 								// Finalize any active tool calls that haven't been completed
 								for (const [

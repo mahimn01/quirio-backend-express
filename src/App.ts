@@ -20,7 +20,9 @@ import { Model } from 'sequelize-typescript';
 import { QueryTypes } from 'sequelize';
 import environment from './config/environment';
 import { Server as SocketIOServer, Socket } from 'socket.io';
+import logger from './config/logger';
 import websocketService from './services/websocketService';
+import defaultDocumentsService from './services/defaultDocumentsService';
 
 export default class App {
 	public express!: express.Application;
@@ -61,34 +63,58 @@ export default class App {
 
 		// Sync the models with the database
 		await this.syncAllModels();
+
+		// Check if we're in development/test mode
+		const isDevelopment = ['development', 'test', 'dev'].includes(
+			environment.NODE_ENV || '',
+		);
+		const shouldForceInit = process.env.FORCE_DEFAULT_DOCS_INIT === 'true';
+
+		// Initialize default documents for RAG system
+		// In production, only run if specifically enabled and forced
+		if (!isDevelopment && !shouldForceInit) {
+			logger.info(
+				'Default documents initialization skipped in production (without FORCE_DEFAULT_DOCS_INIT=true)',
+			);
+			return;
+		}
+
+		const startTime = Date.now();
+		await defaultDocumentsService.initializeDefaultDocuments();
+		const duration = Date.now() - startTime;
+
+		logger.info(
+			`Default documents initialization completed in ${duration}ms`,
+		);
 	}
-	
+
 	async syncAllModels() {
-        try {
+		try {
 			const isProduction = environment.NODE_ENV === 'production';
-			const shouldResetDB = environment.FORCE_DB_SYNC === 'true' && !isProduction;
-	
+			const shouldResetDB =
+				environment.FORCE_DB_SYNC === 'true' && !isProduction;
+
 			console.log(`Starting database sync. Reset mode: ${shouldResetDB}`);
-	
-            type ModelKey = Exclude<keyof DbType, 'sequelize' | 'Sequelize'>;
-            type ModelValue = DbType[ModelKey];
 
-            const modelEntries = Object.entries(db).filter(
-                (entry): entry is [ModelKey, ModelValue] => {
-                    const [key, value] = entry;
-                    return (
-                        key !== 'sequelize' &&
-                        key !== 'Sequelize' &&
-                        typeof value === 'function' &&
-                        value.prototype instanceof Model
-                    );
-                }
-            );
+			type ModelKey = Exclude<keyof DbType, 'sequelize' | 'Sequelize'>;
+			type ModelValue = DbType[ModelKey];
 
-            const modelNames = modelEntries.map(([name]) => name);
-            console.log('Models to synchronize:', modelNames);
+			const modelEntries = Object.entries(db).filter(
+				(entry): entry is [ModelKey, ModelValue] => {
+					const [key, value] = entry;
+					return (
+						key !== 'sequelize' &&
+						key !== 'Sequelize' &&
+						typeof value === 'function' &&
+						value.prototype instanceof Model
+					);
+				},
+			);
 
-            if (shouldResetDB) {
+			const modelNames = modelEntries.map(([name]) => name);
+			console.log('Models to synchronize:', modelNames);
+
+			if (shouldResetDB) {
 				// Only use force: true when explicitly resetting the database
 				await db.sequelize.sync({ force: true });
 				console.log('Database reset and synchronized.');
@@ -96,53 +122,115 @@ export default class App {
 				// First, sync without strict validation to allow column addition
 				await db.sequelize.sync({ alter: true, hooks: false });
 				console.log('Initial database sync complete.');
-				
+
 				// If needed, you can run a migration to fill missing values here
 				try {
 					// Example: Update any null userId values to a default user
 					await db.sequelize.query(
-						"UPDATE chats SET \"userId\" = 'default-user-id' WHERE \"userId\" IS NULL"
+						'UPDATE chats SET "userId" = \'default-user-id\' WHERE "userId" IS NULL',
 					);
 					console.log('Applied data fixes for new columns');
 				} catch (migrationError) {
 					console.error('Migration error:', migrationError);
 				}
-				
+
 				// Finally, sync again with validation
 				await db.sequelize.sync({ alter: true });
-				console.log('Final database synchronization with validation complete.');
+				console.log(
+					'Final database synchronization with validation complete.',
+				);
 			}
 
-            console.log('Synchronized models:');
-            modelNames.forEach((modelName) => {
-                console.log(`- ${modelName} synchronized`);
-            });
+			console.log('Synchronized models:');
+			modelNames.forEach((modelName) => {
+				console.log(`- ${modelName} synchronized`);
+			});
 
-            const results = await db.sequelize.query<{ table_name: string }>(
-                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE';",
-                {
-                    type: QueryTypes.SELECT,
-                    raw: true,
-                }
-            );
+			const results = await db.sequelize.query<{ table_name: string }>(
+				"SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE';",
+				{
+					type: QueryTypes.SELECT,
+					raw: true,
+				},
+			);
 
-            console.log(
-                'Tables in database after sync:',
-                results.map((r: { table_name: string }) => r.table_name)
-            );
-        } catch (error: any) {
-            console.error('Error synchronizing models:', error);
+			console.log(
+				'Tables in database after sync:',
+				results.map((r: { table_name: string }) => r.table_name),
+			);
+		} catch (error: any) {
+			console.error('Error synchronizing models:', error);
 			if (error.parent) {
 				console.error('Database error details:', {
 					code: error.parent.code,
 					sql: error.sql,
 					table: error.parent.table,
-					column: error.parent.column
+					column: error.parent.column,
 				});
 			}
-	
-        }
-    }
+		}
+	}
+
+	private async initializeDefaultDocuments(): Promise<void> {
+		try {
+			logger.info('Initializing default documents for RAG system');
+
+			// Check environment variables for configuration
+			const defaultDocsEnabled =
+				process.env.DEFAULT_DOCUMENTS_ENABLED === 'true';
+
+			if (!defaultDocsEnabled) {
+				logger.info(
+					'Default documents initialization skipped (DEFAULT_DOCUMENTS_ENABLED is not true)',
+				);
+				return;
+			}
+
+			// Check if we're in development/test mode
+			const isDevelopment = ['development', 'test', 'dev'].includes(
+				environment.NODE_ENV || '',
+			);
+			const shouldForceInit =
+				process.env.FORCE_DEFAULT_DOCS_INIT === 'true';
+
+			// In production, only run if specifically enabled and forced
+			if (!isDevelopment && !shouldForceInit) {
+				logger.info(
+					'Default documents initialization skipped in production (without FORCE_DEFAULT_DOCS_INIT=true)',
+				);
+				return;
+			}
+
+			const startTime = Date.now();
+
+			try {
+				await defaultDocumentsService.initializeDefaultDocuments();
+				const duration = Date.now() - startTime;
+				logger.info(
+					`Default documents initialization completed in ${duration}ms`,
+				);
+			} catch (serviceError) {
+				logger.error(
+					`Default documents service error: ${serviceError instanceof Error ? serviceError.message : String(serviceError)}`,
+				);
+				logger.error(
+					`Stack trace: ${serviceError instanceof Error ? serviceError.stack : 'No stack trace available'}`,
+				);
+				logger.info(
+					'Application will continue despite default documents initialization failure',
+				);
+			}
+		} catch (error) {
+			logger.error('Error in initializeDefaultDocuments method:', error);
+			logger.error(
+				`Stack trace: ${error instanceof Error ? error.stack : 'No stack trace available'}`,
+			);
+			// Allow application to continue even with errors
+			logger.info(
+				'Application will continue despite default documents initialization failure',
+			);
+		}
+	}
 
 	/**
 	 * here register your all routes

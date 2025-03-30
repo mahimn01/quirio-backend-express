@@ -178,6 +178,14 @@ export default function registerRoutes(): Router {
 			'/user/:userId',
 			documentController.getDocumentsForUser,
 		);
+		router.put('/documents/:documentId/mark-system', documentController.markDocumentAsSystemDocument);
+
+		// RAG-specific routes
+		documentRouter.get('/rag', documentController.getRagDocuments);
+		documentRouter.post('/rag/:documentId/enable', documentController.enableRagForDocument);
+		documentRouter.post('/rag/:documentId/disable', documentController.disableRagForDocument);
+		documentRouter.get('/rag/status/:documentId', documentController.getRagStatus);
+		
 		router.use('/v1/documents', documentRouter);
 
 		// Register home routes

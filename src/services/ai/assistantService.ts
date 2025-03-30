@@ -777,7 +777,48 @@ function formatMessagesWithAttachments(
 
 	logger.info(`Formatted ${claudeMessages.length} messages for Claude API`);
 
-	return claudeMessages;
+	return claudeMessages.map((msg) => {
+		// For structured content (arrays)
+		if (Array.isArray(msg.content)) {
+			// Validate and fix each block
+			const validContent = msg.content.filter((block) => {
+				if (!block) return false;
+				if (
+					block.type === 'text' &&
+					(!block.text || block.text.trim() === '')
+				)
+					return false;
+				return true;
+			});
+
+			// If all blocks were filtered out, add a placeholder
+			if (validContent.length === 0) {
+				logger.warn(
+					`Message had all invalid content blocks, adding placeholder`,
+				);
+				return {
+					...msg,
+					content: [{ type: 'text', text: 'Processing request...' }],
+				};
+			}
+
+			return { ...msg, content: validContent };
+		}
+
+		// For string content
+		if (
+			typeof msg.content === 'string' &&
+			(!msg.content || msg.content.trim() === '')
+		) {
+			logger.warn(
+				`Final validation found empty string content, replacing with placeholder`,
+			);
+			return { ...msg, content: 'Processing request...' };
+		}
+
+		// Otherwise, keep as is
+		return msg;
+	});
 }
 
 /**
@@ -1083,6 +1124,7 @@ export async function generateAIResponseForChat(
 	text: string,
 	attachments: MessageAttachment[] = [],
 	streamingCallbacks: StreamingOptions = {},
+	userId?: string, // Add userId parameter
 ): Promise<AIResponse> {
 	const startTime = Date.now();
 
@@ -1159,11 +1201,14 @@ export async function generateAIResponseForChat(
 		logger.info(
 			`Creating expert prompt based on intent and client context`,
 		);
-		const expertPrompt = createExpertPrompt(
+		const expertPromptPromise = createExpertPrompt(
 			text,
 			intentClassification,
 			clientDetails,
+			threadId,
+			userId, // Pass the userId from the request
 		);
+		const expertPrompt = await expertPromptPromise;
 		logger.info(`Expert prompt created: ${expertPrompt.length} characters`);
 		logger.debug(
 			`Expert prompt preview: ${expertPrompt.substring(0, 100)}...`,
@@ -1206,7 +1251,6 @@ export async function generateAIResponseForChat(
 
 		// Process the AI response (adds prefix, extracts UI controls)
 		logger.info(`Processing AI response`);
-		// In generateAIResponseForChat around line 1151
 		// In generateAIResponseForChat around line 1151
 		const processedResponse = processAIResponse(
 			result.responseText,
@@ -1285,11 +1329,14 @@ export async function generateAIResponse(
 
 		// Create expert prompt
 		logger.info(`Creating expert prompt for legacy call`);
-		const expertPrompt = createExpertPrompt(text, intentClassification);
+		const expertPromptPromise = createExpertPrompt(
+			text,
+			intentClassification,
+		);
+		const expertPrompt = await expertPromptPromise;
 		logger.debug(
 			`Legacy expert prompt: ${expertPrompt.substring(0, 100)}...`,
 		);
-
 		// Format the user message with attachment details
 		logger.info(`Formatting user message for legacy call`);
 		const formattedUserMessage = formatUserMessage(text, attachments);

@@ -5,6 +5,8 @@ import { Optional } from 'sequelize';
 import {Settings} from './settings.model';
 
 export interface UserAttributes {
+	role?: string;
+	isAdmin?: boolean;
 	id: string;
 	fullName: string;
 	email: string;
@@ -36,6 +38,20 @@ export type UserCreationAttributes = Optional<
 	underscored: true,
 })
 export class User extends Model<UserAttributes, UserCreationAttributes> {
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,  // Makes it optional in input JSON
+		defaultValue: 'user'
+	})
+	role!: string;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,  // Makes it optional in input JSON
+		defaultValue: false
+	})
+	isAdmin!: boolean;
+	
 	@Column({
 		type: DataType.UUID,
 		defaultValue: DataType.UUIDV4,

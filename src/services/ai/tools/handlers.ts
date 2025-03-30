@@ -17,7 +17,7 @@ import {
 	MessageAttachment,
 	ToolResult,
 } from '../types';
-
+import retrievalService from '../rag/retrievalService';
 import { ExtendedToolResult } from '../claudeService';
 
 /**
@@ -187,18 +187,31 @@ async function handleToolCalls(
 						);
 						break;
 
+					case 'retrieve_real_estate_knowledge': {
+						// Call the retrieveRelevantContent method on the service
+						const output =
+							await retrievalService.retrieveRelevantContent(
+								input.query || '',
+								input.intent || 'general',
+								{
+									limit: input.limit || 10,
+									filterByIntent:
+										input.filterByIntent !== false,
+									filterParams: input.filterParams || {},
+									rerank: input.rerank !== false,
+								},
+							);
+						result = {
+							tool_call_id: toolCall.id,
+							output: JSON.stringify(output),
+						};
+						break;
+					}
+
 					default:
 						throw new Error(`Unknown tool: ${toolCall.name}`);
 				}
-
-				// Ensure result has required ToolResult properties
-				if (!('tool_call_id' in result)) {
-					result = {
-						tool_call_id: toolCall.id,
-						output: JSON.stringify(result),
-					};
-				}
-
+				// Handle result processing for all tools through standard flow
 				// Notify of tool call completion
 				if (streamingCallbacks.onToolCallComplete) {
 					streamingCallbacks.onToolCallComplete(toolCall);

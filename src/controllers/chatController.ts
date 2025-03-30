@@ -429,6 +429,7 @@ async function handleStreamingResponse(
 			text,
 			attachments,
 			streamingCallbacks,
+			req.user.userId,
 		);
 
 		// Complete the stream with final data

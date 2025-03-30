@@ -9,6 +9,7 @@ import {
 	AccessPermissions,
 } from '../models/document.model';
 import { Op, QueryTypes } from 'sequelize';
+import documentRagIntegrationService from '../services/ai/rag/documentRagIntegrationService';
 
 // Extended document interface for processed results
 interface ProcessedDocument extends DocumentAttributes {
@@ -21,6 +22,20 @@ interface AuthenticatedRequest extends Request {
 		userId: string;
 	};
 	file?: Express.Multer.File;
+}
+
+// Helper function to check if a user is an admin
+async function isUserAdmin(userId: string): Promise<boolean> {
+	try {
+		const user = await db.User.findOne({
+			where: { id: userId },
+		});
+
+		return user?.role === 'admin' || user?.isAdmin === true;
+	} catch (error) {
+		console.error('Error checking admin status:', error);
+		return false;
+	}
 }
 
 const documentController = {
@@ -39,11 +54,22 @@ const documentController = {
 			console.log('Request file:', req.file);
 			console.log('Request headers:', req.headers);
 
-			const { name, documentType, clientId, homeId } = req.body as {
+			const {
+				name,
+				documentType,
+				clientId,
+				homeId,
+				isRagEnabled,
+				isRagEnabledFlag, // Added to support explicit boolean conversion
+				ragMetadata,
+			} = req.body as {
 				name: string;
 				documentType: string;
 				clientId?: string;
 				homeId?: string;
+				isRagEnabled?: string | boolean;
+				isRagEnabledFlag?: string; // Added field
+				ragMetadata?: string | Record<string, any>;
 			};
 
 			console.log('Parsed fields:', {
@@ -51,6 +77,8 @@ const documentController = {
 				documentType,
 				clientId,
 				homeId,
+				isRagEnabled,
+				isRagEnabledFlag,
 			});
 
 			if (!req.file) {
@@ -66,7 +94,32 @@ const documentController = {
 			}
 
 			const fileInfo = await fileStorage.saveFile(req.file);
-			console.log('Saved file info:', fileInfo); // Debug file info
+			console.log('Saved file info:', fileInfo);
+
+			// Properly parse isRagEnabled value from various possible formats
+			let parsedIsRagEnabled = false;
+
+			if (
+				isRagEnabled === true ||
+				isRagEnabled === 'true' ||
+				isRagEnabledFlag === '1'
+			) {
+				parsedIsRagEnabled = true;
+			}
+
+			console.log('Parsed isRagEnabled:', parsedIsRagEnabled);
+
+			// Parse ragMetadata if it's a string
+			let parsedRagMetadata = {};
+			if (typeof ragMetadata === 'string') {
+				try {
+					parsedRagMetadata = JSON.parse(ragMetadata);
+				} catch (e) {
+					console.warn('Failed to parse ragMetadata JSON:', e);
+				}
+			} else if (ragMetadata) {
+				parsedRagMetadata = ragMetadata;
+			}
 
 			console.log('Creating document with:', {
 				name,
@@ -74,15 +127,17 @@ const documentController = {
 				clientId,
 				homeId,
 				realtorId: req.user.userId,
-				size: fileInfo.size, // Include size from fileInfo
+				size: fileInfo.size,
+				isRagEnabled: parsedIsRagEnabled,
+				ragMetadata: parsedRagMetadata,
 			});
 
 			const documentData: Omit<DocumentAttributes, 'id'> = {
 				name,
 				documentType,
 				fileReference: fileInfo.filename,
-				size: fileInfo.size, // Store the file size
-				mimetype: fileInfo.mimetype, // Store the mimetype
+				size: fileInfo.size,
+				mimetype: fileInfo.mimetype,
 				clientId: clientId || undefined,
 				homeId: homeId || undefined,
 				realtorId: req.user.userId,
@@ -93,19 +148,33 @@ const documentController = {
 					write: [req.user.userId],
 					delete: [req.user.userId],
 				},
+				isRagEnabled: parsedIsRagEnabled,
+				ragMetadata: parsedRagMetadata,
 			};
 
 			const newDocument = await Document.create(documentData);
-			console.log('Created document:', newDocument.toJSON());
 
-			// Immediately check if the document can be retrieved
-			const checkDocument = await Document.findOne({
-				where: { id: newDocument.id },
-			});
-			console.log(
-				'Immediate document check:',
-				checkDocument ? checkDocument.toJSON() : 'Not found',
-			);
+			// INTEGRATION POINT 1
+			// Queue document for RAG processing if enabled
+			if (newDocument.isRagEnabled) {
+				// Queue document for RAG processing without blocking the response
+				try {
+					await documentRagIntegrationService.queueDocumentForRagProcessing(
+						newDocument.id,
+					);
+					console.log(
+						`Queued document ${newDocument.id} for RAG processing`,
+					);
+				} catch (ragError) {
+					console.warn(
+						`Error queuing document ${newDocument.id} for RAG processing:`,
+						ragError,
+					);
+					// Don't fail the upload if RAG processing fails
+				}
+			}
+
+			console.log('Created document:', newDocument.toJSON());
 
 			res.status(201).json({
 				message: 'Document uploaded successfully',
@@ -282,11 +351,20 @@ const documentController = {
 				return;
 			}
 
-			const { name, documentType, clientId, homeId } = req.body as {
+			const {
+				name,
+				documentType,
+				clientId,
+				homeId,
+				isRagEnabled,
+				ragMetadata,
+			} = req.body as {
 				name?: string;
 				documentType?: string;
 				clientId?: string;
 				homeId?: string;
+				isRagEnabled?: boolean;
+				ragMetadata?: Record<string, any>;
 			};
 
 			const document = await Document.findOne({
@@ -313,9 +391,46 @@ const documentController = {
 				updateFields.documentType = documentType;
 			if (clientId !== undefined) updateFields.clientId = clientId;
 			if (homeId !== undefined) updateFields.homeId = homeId;
+			if (isRagEnabled !== undefined)
+				updateFields.isRagEnabled = isRagEnabled;
+			if (ragMetadata !== undefined)
+				updateFields.ragMetadata = ragMetadata;
 			updateFields.lastModifiedDate = new Date();
 
 			await document.update(updateFields);
+
+			// INTEGRATION POINT 2
+			// Handle RAG integration after document update
+			if (
+				isRagEnabled !== undefined &&
+				document.isRagEnabled !== isRagEnabled
+			) {
+				try {
+					if (isRagEnabled) {
+						// Document was enabled for RAG, queue it for processing
+						await documentRagIntegrationService.queueDocumentForRagProcessing(
+							document.id,
+						);
+						console.log(
+							`Queued document ${document.id} for RAG processing after update`,
+						);
+					} else {
+						// Document was disabled for RAG, queue it for removal
+						await documentRagIntegrationService.queueDocumentForRagRemoval(
+							document.id,
+						);
+						console.log(
+							`Queued document ${document.id} for RAG removal after update`,
+						);
+					}
+				} catch (ragError) {
+					console.warn(
+						`Error handling RAG integration after document update:`,
+						ragError,
+					);
+					// Don't fail the update if RAG processing fails
+				}
+			}
 
 			res.json({
 				message: 'Document updated successfully',
@@ -369,6 +484,26 @@ const documentController = {
 					`Could not delete file ${document.fileReference}:`,
 					fileError instanceof Error ? fileError.message : fileError,
 				);
+			}
+
+			// INTEGRATION POINT 3
+			// Remove document from RAG system before deleting the record
+			if (document.isRagEnabled) {
+				try {
+					// Remove document from RAG system before deleting the record
+					await documentRagIntegrationService.removeDocumentFromRag(
+						document,
+					);
+					console.log(
+						`Removed document ${document.id} from RAG before deletion`,
+					);
+				} catch (ragError) {
+					console.warn(
+						`Error removing document ${document.id} from RAG before deletion:`,
+						ragError,
+					);
+					// Continue with deletion even if RAG removal fails
+				}
 			}
 
 			// Delete the document record
@@ -668,99 +803,426 @@ const documentController = {
 
 	// In your documentController.ts
 
-async viewDocumentFile(
-  req: AuthenticatedRequest,
-  res: Response,
-): Promise<void> {
-  try {
-    if (!req.user) {
-      res.status(401).json({ error: 'Unauthorized' });
-      return;
-    }
+	async viewDocumentFile(
+		req: AuthenticatedRequest,
+		res: Response,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
 
-    console.log(`Processing view request for document: ${req.params.documentId}`);
-    
-    // Use raw query to bypass UUID validation
-    const document = await Document.findOne({
-      where: {
-        id: {
-          [Op.eq]: req.params.documentId.toString()
-        }
-      },
-      // Use literal to cast the comparison
-      type: QueryTypes.SELECT
-    });
-    
-    if (!document) {
-      console.error(`Document not found: ${req.params.documentId}`);
-      res.status(404).json({ error: 'Document not found' });
-      return;
-    }
-    
-    // Check if the user has read permission
-    if (!document.accessPermissions.read.includes(req.user.userId)) {
-      console.error(`User ${req.user.userId} does not have permission to access document ${document.id}`);
-      res.status(403).json({
-        error: 'You do not have permission to access this file',
-      });
-      return;
-    }
+			console.log(
+				`Processing view request for document: ${req.params.documentId}`,
+			);
 
-    // Get the file path
-    const uploadDir = await fileStorage.getUploadDirectory();
-    const filePath = path.join(uploadDir, document.fileReference);
-    console.log(`Attempting to serve file: ${filePath}`);
-    
-    // Check if file exists on disk
-    try {
-      await fs.promises.access(filePath, fs.constants.F_OK);
-    } catch (error) {
-      console.error(`File not found on disk: ${filePath}`);
-      res.status(404).json({ error: 'File not found on server' });
-      return;
-    }
-    
-    // Set content type
-    const contentType = document.mimetype || 'application/octet-stream';
-    res.setHeader('Content-Type', contentType);
-    
-    // Set content disposition based on file type
-    if (contentType === 'application/pdf' || contentType.startsWith('image/')) {
-      res.setHeader('Content-Disposition', 'inline');
-    } else {
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="${encodeURIComponent(document.name)}"`
-      );
-    }
-    
-    // Set caching headers
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    
-    // Get file stats for content length
-    const stats = await fs.promises.stat(filePath);
-    res.setHeader('Content-Length', stats.size);
-    
-    // Stream the file
-    const fileStream = fs.createReadStream(filePath);
-    
-    fileStream.on('error', (err) => {
-      console.error(`Error streaming file ${document.fileReference}:`, err);
-      if (!res.headersSent) {
-        res.status(500).json({ error: 'Error reading file from storage' });
-      }
-    });
-    
-    fileStream.pipe(res);
-    
-  } catch (error) {
-    console.error('Error processing file view:', error);
-    res.status(500).json({
-      error: 'An error occurred while processing view request',
-    });
-  }
-}
+			// Use raw query to bypass UUID validation
+			const document = await Document.findOne({
+				where: {
+					id: {
+						[Op.eq]: req.params.documentId.toString(),
+					},
+				},
+				// Use literal to cast the comparison
+				type: QueryTypes.SELECT,
+			});
+
+			if (!document) {
+				console.error(`Document not found: ${req.params.documentId}`);
+				res.status(404).json({ error: 'Document not found' });
+				return;
+			}
+
+			// Check if the user has read permission
+			if (!document.accessPermissions.read.includes(req.user.userId)) {
+				console.error(
+					`User ${req.user.userId} does not have permission to access document ${document.id}`,
+				);
+				res.status(403).json({
+					error: 'You do not have permission to access this file',
+				});
+				return;
+			}
+
+			// Get the file path
+			const uploadDir = await fileStorage.getUploadDirectory();
+			const filePath = path.join(uploadDir, document.fileReference);
+			console.log(`Attempting to serve file: ${filePath}`);
+
+			// Check if file exists on disk
+			try {
+				await fs.promises.access(filePath, fs.constants.F_OK);
+			} catch (error) {
+				console.error(`File not found on disk: ${filePath}`);
+				res.status(404).json({ error: 'File not found on server' });
+				return;
+			}
+
+			// Set content type
+			const contentType = document.mimetype || 'application/octet-stream';
+			res.setHeader('Content-Type', contentType);
+
+			// Set content disposition based on file type
+			if (
+				contentType === 'application/pdf' ||
+				contentType.startsWith('image/')
+			) {
+				res.setHeader('Content-Disposition', 'inline');
+			} else {
+				res.setHeader(
+					'Content-Disposition',
+					`attachment; filename="${encodeURIComponent(document.name)}"`,
+				);
+			}
+
+			// Set caching headers
+			res.setHeader('Cache-Control', 'public, max-age=3600');
+			res.setHeader('X-Content-Type-Options', 'nosniff');
+
+			// Get file stats for content length
+			const stats = await fs.promises.stat(filePath);
+			res.setHeader('Content-Length', stats.size);
+
+			// Stream the file
+			const fileStream = fs.createReadStream(filePath);
+
+			fileStream.on('error', (err) => {
+				console.error(
+					`Error streaming file ${document.fileReference}:`,
+					err,
+				);
+				if (!res.headersSent) {
+					res.status(500).json({
+						error: 'Error reading file from storage',
+					});
+				}
+			});
+
+			fileStream.pipe(res);
+		} catch (error) {
+			console.error('Error processing file view:', error);
+			res.status(500).json({
+				error: 'An error occurred while processing view request',
+			});
+		}
+	},
+
+	// Get all RAG-enabled documents
+	async getRagDocuments(
+		req: AuthenticatedRequest,
+		res: Response,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			const documents = await Document.findAll({
+				where: {
+					realtorId: req.user.userId,
+					isRagEnabled: true,
+				},
+				include: [
+					{
+						model: db.Client,
+						as: 'client',
+						attributes: ['id', 'fullName'],
+					},
+					{
+						model: db.Home,
+						as: 'home',
+						attributes: ['id', 'street', 'city', 'state'],
+					},
+				],
+			});
+
+			// Process documents to add URLs and verify files exist
+			const processedDocuments: ProcessedDocument[] = await Promise.all(
+				documents.map(async (document) => {
+					const docJson = document.toJSON() as ProcessedDocument;
+
+					// Add file URL
+					docJson.fileUrl = await fileStorage.getFileUrl(
+						document.fileReference,
+					);
+
+					// Verify file exists
+					try {
+						// Get upload directory from fileStorage safely
+						const uploadDir =
+							await fileStorage.getUploadDirectory();
+						const filePath = path.join(
+							uploadDir,
+							document.fileReference,
+						);
+
+						await fs.promises.access(filePath, fs.constants.F_OK);
+						docJson.fileExists = true;
+					} catch (error) {
+						console.warn(
+							`File not found for document ${document.id}: ${document.fileReference}`,
+						);
+						docJson.fileExists = false;
+					}
+
+					return docJson;
+				}),
+			);
+
+			res.json(processedDocuments);
+		} catch (error) {
+			console.error('Error fetching RAG documents:', error);
+			res.status(500).json({
+				error: 'An error occurred while fetching RAG documents',
+			});
+		}
+	},
+
+	// Enable RAG for a specific document
+	async enableRagForDocument(
+		req: AuthenticatedRequest,
+		res: Response,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			const { ragMetadata } = req.body as {
+				ragMetadata?: Record<string, any>;
+			};
+
+			const document = await Document.findOne({
+				where: { id: req.params.documentId },
+			});
+
+			if (!document) {
+				res.status(404).json({ error: 'Document not found' });
+				return;
+			}
+
+			// Check if the user has write permission
+			if (!document.accessPermissions.write.includes(req.user.userId)) {
+				res.status(403).json({
+					error: 'You do not have permission to update this document',
+				});
+				return;
+			}
+
+			// Update RAG fields
+			await document.update({
+				isRagEnabled: true,
+				ragMetadata: ragMetadata || {},
+				lastModifiedDate: new Date(),
+			});
+
+			// INTEGRATION POINT 4
+			// Queue document for RAG processing
+			try {
+				// Process document for RAG
+				await documentRagIntegrationService.queueDocumentForRagProcessing(
+					document.id,
+				);
+				console.log(
+					`Queued document ${document.id} for RAG processing after enablement`,
+				);
+			} catch (ragError) {
+				console.warn(
+					`Error queuing document ${document.id} for RAG processing after enablement:`,
+					ragError,
+				);
+				// Don't fail the operation if RAG processing fails
+			}
+
+			res.json({
+				message: 'Document enabled for RAG successfully',
+				document,
+			});
+		} catch (error) {
+			console.error('Error enabling RAG for document:', error);
+			res.status(500).json({
+				error: 'An error occurred while enabling RAG for the document',
+			});
+		}
+	},
+
+	// Disable RAG for a specific document
+	async disableRagForDocument(
+		req: AuthenticatedRequest,
+		res: Response,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			const document = await Document.findOne({
+				where: { id: req.params.documentId },
+			});
+
+			if (!document) {
+				res.status(404).json({ error: 'Document not found' });
+				return;
+			}
+
+			// Check if the user has write permission
+			if (!document.accessPermissions.write.includes(req.user.userId)) {
+				res.status(403).json({
+					error: 'You do not have permission to update this document',
+				});
+				return;
+			}
+
+			// Update RAG fields
+			await document.update({
+				isRagEnabled: false,
+				lastModifiedDate: new Date(),
+			});
+
+			// INTEGRATION POINT 5
+			// Remove document from RAG system
+			try {
+				// Remove document from RAG system
+				await documentRagIntegrationService.queueDocumentForRagRemoval(
+					document.id,
+				);
+				console.log(
+					`Queued document ${document.id} for RAG removal after disablement`,
+				);
+			} catch (ragError) {
+				console.warn(
+					`Error queuing document ${document.id} for RAG removal after disablement:`,
+					ragError,
+				);
+				// Don't fail the operation if RAG removal fails
+			}
+
+			res.json({
+				message: 'Document disabled for RAG successfully',
+				document,
+			});
+		} catch (error) {
+			console.error('Error disabling RAG for document:', error);
+			res.status(500).json({
+				error: 'An error occurred while disabling RAG for the document',
+			});
+		}
+	},
+
+	// Get RAG status for a specific document
+	async getRagStatus(
+		req: AuthenticatedRequest,
+		res: Response,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			const document = await Document.findOne({
+				where: { id: req.params.documentId },
+			});
+
+			if (!document) {
+				res.status(404).json({ error: 'Document not found' });
+				return;
+			}
+
+			// Check if the user has read permission
+			if (!document.accessPermissions.read.includes(req.user.userId)) {
+				res.status(403).json({
+					error: 'You do not have permission to view this document',
+				});
+				return;
+			}
+
+			res.json({
+				isRagEnabled: document.isRagEnabled,
+				ragMetadata: document.ragMetadata || {},
+				documentId: document.id,
+				documentName: document.name,
+			});
+		} catch (error) {
+			console.error('Error getting RAG status:', error);
+			res.status(500).json({
+				error: 'An error occurred while getting RAG status',
+			});
+		}
+	},
+
+	/**
+	 * Mark a document as a system document (accessible to all users in RAG)
+	 */
+	async markDocumentAsSystemDocument(
+		req: AuthenticatedRequest,
+		res: Response,
+	): Promise<void> {
+		try {
+			if (!req.user) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			// Only allow admins to mark documents as system documents
+			const isAdmin = await isUserAdmin(req.user.userId);
+			if (!isAdmin) {
+				res.status(403).json({
+					error: 'Only administrators can mark documents as system documents',
+				});
+				return;
+			}
+
+			const document = await Document.findOne({
+				where: { id: req.params.documentId },
+			});
+
+			if (!document) {
+				res.status(404).json({ error: 'Document not found' });
+				return;
+			}
+
+			// Update document to mark it as a system document
+			await document.update({
+				ragMetadata: {
+					...(document.ragMetadata || {}),
+					isSystemDocument: true,
+				},
+				lastModifiedDate: new Date(),
+			});
+
+			// Re-process for RAG if enabled
+			if (document.isRagEnabled) {
+				try {
+					await documentRagIntegrationService.queueDocumentForRagProcessing(
+						document.id,
+					);
+					console.log(
+						`Queued system document ${document.id} for RAG processing`,
+					);
+				} catch (ragError) {
+					console.warn(
+						`Error queuing system document ${document.id} for RAG processing:`,
+						ragError,
+					);
+				}
+			}
+
+			res.json({
+				message: 'Document marked as system document successfully',
+				document,
+			});
+		} catch (error) {
+			console.error('Error marking document as system document:', error);
+			res.status(500).json({
+				error: 'An error occurred while marking document as system document',
+			});
+		}
+	},
 };
 
 export default documentController;
