@@ -19,9 +19,17 @@ import {
 import { JsonAccumulator } from './jsonAccumulator';
 
 import { ToolResult } from './types';
+import { Message } from '../../models/message.model';
 
 export interface ExtendedToolResult extends ToolResult {
 	ui_controls?: any[] | null;
+}
+
+declare module './types' {
+	interface StreamingOptions {
+		knowledgePhase?: boolean;
+		messageId?: string;
+	}
 }
 
 // Type for text blocks in Claude response
@@ -143,8 +151,8 @@ export class ClaudeService {
 	}
 
 	/**
-	 * Stream a message from Claude API with robust error handling
-	 * and proper tool call management
+	 * Stream a message from Claude API with enhanced support for knowledge phases
+	 * and improved error handling for complex tool calls
 	 */
 	async streamMessage(
 		params: {
@@ -166,16 +174,35 @@ export class ClaudeService {
 			onToolCallComplete = () => {},
 			onComplete = () => {},
 			onError = () => {},
+			knowledgePhase = false, // New option to indicate knowledge gathering phase
+			messageId = '', // Track message ID for knowledge updates
 		} = options;
 
 		let retries = 0;
 		let lastError: Error | null = null;
 
 		// Check for empty messages and fix them (prevent API errors)
-		// Replace the existing message validation section in streamMessage method
-		// with this more comprehensive validation
+		// The Claude API expects system content as a top-level parameter
+		let systemContent = params.system || '';
+		params.messages = params.messages.filter((msg) => {
+			if (msg.role === 'system') {
+				// Append system message content to the existing system parameter
+				if (typeof msg.content === 'string' && msg.content.trim()) {
+					systemContent = systemContent
+						? `${systemContent}\n\n${msg.content}`
+						: msg.content;
+				}
+				// Filter this message out of the array
+				return false;
+			}
+			return true;
+		});
 
-		// Improved message content validation
+		// Set the combined system content as the top-level system parameter
+		if (systemContent) {
+			params.system = systemContent;
+		}
+
 		params.messages = params.messages.map((msg) => {
 			// Handle string content
 			if (typeof msg.content === 'string') {
@@ -183,7 +210,10 @@ export class ClaudeService {
 					logger.warn(
 						`Found empty string message content, replacing with placeholder`,
 					);
-					return { ...msg, content: 'Processing request...' };
+					return {
+						...msg,
+						content: 'Help me with real estate information.',
+					};
 				}
 				return msg;
 			}
@@ -198,7 +228,10 @@ export class ClaudeService {
 					return {
 						...msg,
 						content: [
-							{ type: 'text', text: 'Processing request...' },
+							{
+								type: 'text',
+								text: 'Help me with real estate information.',
+							},
 						],
 					};
 				}
@@ -234,36 +267,47 @@ export class ClaudeService {
 					);
 					fixedContent.push({
 						type: 'text',
-						text: 'Processing request...',
+						text: 'Help me with real estate information.',
 					});
 				}
 
 				return { ...msg, content: fixedContent };
 			}
 
-			// Handle null/undefined content
+			// Handle null/undefined content with more meaningful placeholder
 			if (msg.content === null || msg.content === undefined) {
 				logger.warn(
 					`Found null/undefined message content, replacing with placeholder`,
 				);
-				return { ...msg, content: 'Processing request...' };
+				return { ...msg, content: 'Help me with real estate information.' };
 			}
 
 			// If we get here, content is in an unexpected format
-			// Log it and replace with placeholder to be safe
 			logger.warn(
 				`Found message with unexpected content format: ${typeof msg.content}, replacing with placeholder`,
 			);
-			return { ...msg, content: 'Processing request...' };
+			return { ...msg, content: 'Help me with real estate information.' };
 		});
 
 		// Event emitter for tool call coordination
 		const toolEvents = new EventEmitter();
 
-		// Enhanced logging of request parameters
-		logger.info(
-			`Claude API request to ${params.model} with ${params.max_tokens} max tokens`,
-		);
+		// Enhanced logging for knowledge phases
+		if (knowledgePhase) {
+			logger.info(
+				`Claude API request for KNOWLEDGE PHASE with ${params.max_tokens} max tokens, model: ${params.model}`,
+			);
+			if (messageId) {
+				logger.info(
+					`Knowledge phase linked to message ID: ${messageId}`,
+				);
+			}
+		} else {
+			logger.info(
+				`Claude API request to ${params.model} with ${params.max_tokens} max tokens (standard phase)`,
+			);
+		}
+
 		logger.debug(`Message count: ${params.messages.length}`);
 
 		// Check if we're using Claude 3.7 Sonnet, which might have different behavior
@@ -276,28 +320,69 @@ export class ClaudeService {
 			logger.debug(
 				`System message (first 100 chars): ${params.system.substring(0, 100)}...`,
 			);
+
+			// Log knowledge phase specific information
+			if (knowledgePhase) {
+				// Check what type of knowledge phase this is
+				if (params.system.includes('INITIAL EXPLORATION')) {
+					logger.info(`Knowledge Phase: Initial Exploration`);
+				} else if (
+					params.system.includes('DEEP KNOWLEDGE EXPLORATION')
+				) {
+					logger.info(`Knowledge Phase: Deep Exploration`);
+				} else if (params.system.includes('KNOWLEDGE SYNTHESIS')) {
+					logger.info(`Knowledge Phase: Synthesis`);
+				} else {
+					logger.info(`Knowledge Phase: Generic Knowledge Gathering`);
+				}
+
+				// Log tools being used
+				if (params.tools) {
+					logger.info(
+						`Knowledge gathering with ${params.tools.length} available tools`,
+					);
+				}
+			}
 		}
 
-		// Log if tools are included
+		// Enhanced tools logging
 		if (params.tools) {
 			logger.info(`Request includes ${params.tools.length} tools:`);
+			const toolsByCategory = {
+				knowledge: params.tools.filter(
+					(tool) =>
+						tool.name === 'retrieve_real_estate_knowledge' ||
+						tool.name === 'lookup_property_data' ||
+						tool.name === 'retrieve_document_content',
+				),
+				action: params.tools.filter(
+					(tool) =>
+						tool.name === 'generate_ui_controls' ||
+						tool.name === 'manage_client_information',
+				),
+				other: params.tools.filter(
+					(tool) =>
+						![
+							'retrieve_real_estate_knowledge',
+							'lookup_property_data',
+							'retrieve_document_content',
+							'generate_ui_controls',
+							'manage_client_information',
+						].includes(tool.name),
+				),
+			};
+
+			logger.info(
+				`Tool breakdown: ${toolsByCategory.knowledge.length} knowledge tools, ` +
+					`${toolsByCategory.action.length} action tools, ` +
+					`${toolsByCategory.other.length} other tools`,
+			);
+
 			params.tools.forEach((tool, idx) => {
 				logger.debug(
 					`Tool ${idx + 1}: ${tool.name} - ${tool.description?.substring(0, 50) || '[no description]'}...`,
 				);
 			});
-
-			// Log detailed tool schemas
-			logger.debug(
-				`Tool schemas: ${safeJsonStringify(
-					params.tools.map((t) => ({
-						name: t.name,
-						schema_properties: Object.keys(
-							t.input_schema?.properties || {},
-						),
-					})),
-				)}`,
-			);
 		}
 
 		while (retries <= this.maxRetries) {
@@ -324,7 +409,7 @@ export class ClaudeService {
 				onStart();
 
 				logger.info(
-					`Starting Claude API stream with model ${params.model}`,
+					`Starting Claude API stream with model ${params.model}${knowledgePhase ? ' for knowledge phase' : ''}`,
 				);
 
 				// Final pre-flight check for empty content blocks
@@ -393,9 +478,12 @@ export class ClaudeService {
 					);
 				}
 
-				// Initialize the stream
+				// Initialize the stream with increased timeout for knowledge phases
 				const stream = (await this.anthropic.messages.create(
 					streamParams,
+					{
+						timeout: knowledgePhase ? 180000 : 120000, // 3 minutes for knowledge, 2 minutes for standard
+					},
 				)) as unknown as AsyncIterable<MessageStreamEvent>;
 
 				// Track the full message as it's built from stream events
@@ -417,17 +505,32 @@ export class ClaudeService {
 					Record<string, unknown>[]
 				>();
 
-				// NEW: Track JSON deltas for tool calls
+				// Track JSON deltas for tool calls
 				const pendingJsonDeltas = new Map<string, string>();
 
+				// Enhanced tracking for knowledge phase
+				let processedToolCalls = 0;
+				let totalKnowledgeGathered = 0;
+
 				// Process the stream with timeout protection
-				const streamTimeout = setTimeout(() => {
-					logger.warn('Claude API stream timeout reached');
-					onError(new Error('Stream timeout reached'));
-				}, this.streamTimeout);
+				const streamTimeout = setTimeout(
+					() => {
+						logger.warn(
+							`Claude API stream timeout reached${knowledgePhase ? ' in knowledge phase' : ''}`,
+						);
+						onError(
+							new Error(
+								`Stream timeout reached${knowledgePhase ? ' during knowledge gathering' : ''}`,
+							),
+						);
+					},
+					knowledgePhase
+						? this.streamTimeout * 1.5
+						: this.streamTimeout,
+				); // Extended timeout for knowledge phases
 
 				logger.info(
-					`Stream started with ${this.streamTimeout}ms timeout`,
+					`Stream started with ${knowledgePhase ? 'extended' : 'standard'} timeout`,
 				);
 
 				try {
@@ -448,7 +551,9 @@ export class ClaudeService {
 						input_json_delta_events: 0,
 					};
 
-					logger.info(`Beginning stream event processing`);
+					logger.info(
+						`Beginning stream event processing${knowledgePhase ? ' for knowledge phase' : ''}`,
+					);
 
 					for await (const event of stream) {
 						eventCount++;
@@ -480,7 +585,7 @@ export class ClaudeService {
 							case 'message_start':
 								fullMessage.id = event.message.id;
 								logger.info(
-									`Message started: ${event.message.id}`,
+									`Message started: ${event.message.id}${knowledgePhase ? ' (knowledge phase)' : ''}`,
 								);
 
 								// Log more details about the message
@@ -508,7 +613,7 @@ export class ClaudeService {
 								if (event.content_block.type === 'tool_use') {
 									const blockId = event.content_block.id;
 									logger.info(
-										`Tool use block started: ${event.content_block.name} (${blockId})`,
+										`Tool use block started: ${event.content_block.name} (${blockId})${knowledgePhase ? ' in knowledge phase' : ''}`,
 									);
 
 									// Log detailed information about the tool use block
@@ -545,6 +650,46 @@ export class ClaudeService {
 										`Tool call created and tracked: ${newToolCall.name} (${blockId})`,
 									);
 
+									// Increment processed tool calls in knowledge phase
+									if (knowledgePhase) {
+										processedToolCalls++;
+
+										// Update message if we have an ID
+										if (messageId) {
+											try {
+												// Update knowledge progress based on tools processed
+												// This is an approximation
+												const estimatedProgress =
+													Math.min(
+														Math.floor(
+															(processedToolCalls /
+																5) *
+																100,
+														), // Assuming ~5 tool calls per phase
+														95, // Cap at 95% until complete
+													);
+
+												// Update progress in database
+												Message.update(
+													{
+														knowledgeProgress:
+															estimatedProgress,
+														knowledgeSummary: `Gathering information (${processedToolCalls} sources)...`,
+													},
+													{
+														where: {
+															id: messageId,
+														},
+													},
+												);
+											} catch (dbError) {
+												logger.error(
+													`Error updating knowledge progress: ${dbError}`,
+												);
+											}
+										}
+									}
+
 									// Notify listeners
 									onToolCall(newToolCall);
 								} else if (
@@ -575,11 +720,6 @@ export class ClaudeService {
 									any
 								>;
 
-								// Log EVERY delta event for debugging
-								logger.info(
-									`RAW DELTA EVENT: index=${indexStr}, type=${delta.type || 'unknown'}, data=${JSON.stringify(delta)}`,
-								);
-
 								// Update event summary for different delta types
 								if (delta.type === 'input_json_delta') {
 									eventSummary.input_json_delta_events++;
@@ -607,27 +747,56 @@ export class ClaudeService {
 									// Update the text
 									textBlock.text += delta.text;
 
-									// Log significant chunks (first chunk, every 100th, or contains special chars)
-									const isSignificantChunk =
-										textBlock.text.length <=
-											delta.text.length || // First chunk
-										eventCount % 100 === 0 || // Every 100th event
-										/[`{}[\]]/g.test(delta.text); // Contains brackets or braces
+									// Track total knowledge gathered in knowledge phase
+									if (knowledgePhase) {
+										totalKnowledgeGathered +=
+											delta.text.length;
 
-									if (isSignificantChunk) {
-										logger.debug(
-											`Text delta for block ${indexStr}: "${delta.text.substring(0, 50)}${delta.text.length > 50 ? '...' : ''}"`,
-										);
+										// Every 500 characters, update the knowledge summary if we have a message ID
+										if (
+											messageId &&
+											totalKnowledgeGathered % 500 <
+												delta.text.length
+										) {
+											try {
+												// Extract a snippet of the current knowledge
+												const knowledgeSnippet =
+													textBlock.text.length > 150
+														? textBlock.text.substring(
+																textBlock.text
+																	.length -
+																	150,
+															)
+														: textBlock.text;
+
+												// Update the message with latest knowledge snippet
+												Message.update(
+													{
+														gatheredKnowledge:
+															textBlock.text.substring(
+																0,
+																1000,
+															), // Store partial knowledge
+														knowledgeSummary: `Gathering information: "${knowledgeSnippet.trim()}..."`,
+													},
+													{
+														where: {
+															id: messageId,
+														},
+													},
+												);
+											} catch (dbError) {
+												logger.error(
+													`Error updating knowledge snippet: ${dbError}`,
+												);
+											}
+										}
 									}
 
 									// Call onChunk callback with updates
 									onChunk(delta.text, textBlock.text);
 								}
 
-								/**
-								 * Updated content_block_delta case handler for input_json_delta events
-								 * Replace the existing input_json_delta handling block completely
-								 */
 								// Handle input_json_delta events (specific to Claude 3.7 Sonnet)
 								else if (delta.type === 'input_json_delta') {
 									try {
@@ -853,10 +1022,6 @@ export class ClaudeService {
 								break;
 							}
 
-							/**
-							 * Updated content_block_stop case handler
-							 * Replace the entire content_block_stop case
-							 */
 							case 'content_block_stop': {
 								const blockIndexStr = String(event.index);
 
@@ -1015,6 +1180,32 @@ export class ClaudeService {
 
 										fullContent.push(textBlock);
 										activeTextBlocks.delete(blockIndexStr);
+
+										// In knowledge phase, update database if we have a message ID
+										if (
+											knowledgePhase &&
+											messageId &&
+											textBlock.text.length > 0
+										) {
+											try {
+												// Update the knowledge content
+												Message.update(
+													{
+														gatheredKnowledge:
+															textBlock.text,
+													},
+													{
+														where: {
+															id: messageId,
+														},
+													},
+												);
+											} catch (dbError) {
+												logger.error(
+													`Error updating knowledge content: ${dbError}`,
+												);
+											}
+										}
 									}
 								}
 								break;
@@ -1292,7 +1483,8 @@ export class ClaudeService {
 									}
 								}
 
-								// Add any remaining text blocks to the content
+								// IMPROVED: Save and retain all text blocks with higher priority
+								// This ensures knowledge content isn't lost when transitioning to response phase
 								for (const [
 									blockId,
 									textBlock,
@@ -1308,15 +1500,170 @@ export class ClaudeService {
 										logger.debug(
 											`Added remaining text block to final content: ${blockId}`,
 										);
+
+										// Log text content length for debugging
+										if (
+											textBlock.text &&
+											textBlock.text.length > 0
+										) {
+											logger.info(
+												`Text block ${blockId} has ${textBlock.text.length} chars: "${textBlock.text.substring(0, 50)}${textBlock.text.length > 50 ? '...' : ''}"`,
+											);
+										}
+									}
+
+									// In knowledge phase, update database with final text if we have a message ID
+									if (
+										knowledgePhase &&
+										messageId &&
+										textBlock.text &&
+										textBlock.text.length > 0
+									) {
+										try {
+											// Ensure text is meaningful (not just "Processing request...")
+											if (
+												textBlock.text !==
+													'Processing request...' &&
+												textBlock.text.length > 25
+											) {
+												// Update the final knowledge content with higher priority
+												logger.info(
+													`Updating message ${messageId} with ${textBlock.text.length} chars of knowledge content`,
+												);
+
+												// Use update instead of raw query for better type safety and error handling
+												await Message.update(
+													{
+														gatheredKnowledge:
+															textBlock.text,
+														knowledgeProgress: 100,
+														knowledgeSummary:
+															textBlock.text.substring(
+																0,
+																150,
+															) + '...',
+													},
+													{
+														where: {
+															id: messageId,
+														},
+													},
+												);
+
+												logger.info(
+													`Successfully updated knowledge content for message ${messageId}`,
+												);
+											} else {
+												logger.warn(
+													`Text block for message ${messageId} contains only placeholder text, not updating`,
+												);
+											}
+										} catch (dbError) {
+											logger.error(
+												`Error updating final knowledge content: ${dbError}`,
+											);
+										}
 									}
 								}
+
+								// If this is a knowledge phase, update the message with 100% progress
+								if (knowledgePhase && messageId) {
+									try {
+										// Get current message to check content before updating
+										const currentMessage =
+											await Message.findByPk(messageId);
+										if (currentMessage) {
+											// Only update if we have meaningful knowledge
+											const hasKnowledge =
+												currentMessage.gatheredKnowledge &&
+												currentMessage.gatheredKnowledge
+													.length > 25 &&
+												currentMessage.gatheredKnowledge !==
+													'Processing request...';
+
+											if (hasKnowledge) {
+												logger.info(
+													`Message ${messageId} has valid knowledge content, marking as complete`,
+												);
+												await Message.update(
+													{
+														knowledgeProgress: 100,
+														knowledgeSummary:
+															currentMessage.knowledgeSummary ||
+															currentMessage.gatheredKnowledge?.substring(
+																0,
+																150,
+															) + '...' ||
+															'Knowledge gathering complete',
+													},
+													{
+														where: {
+															id: messageId,
+														},
+													},
+												);
+											} else {
+												// Try to extract knowledge from text blocks before giving up
+												const allTextContent =
+													Array.from(
+														activeTextBlocks.values(),
+													)
+														.map(
+															(block) =>
+																block.text,
+														)
+														.filter(
+															(text) =>
+																text &&
+																text.length >
+																	25 &&
+																text !==
+																	'Processing request...',
+														)
+														.join('\n\n');
+
+												if (allTextContent.length > 0) {
+													logger.info(
+														`Extracted ${allTextContent.length} chars of knowledge from text blocks for message ${messageId}`,
+													);
+													await Message.update(
+														{
+															gatheredKnowledge:
+																allTextContent,
+															knowledgeProgress: 100,
+															knowledgeSummary:
+																allTextContent.substring(
+																	0,
+																	150,
+																) + '...',
+														},
+														{
+															where: {
+																id: messageId,
+															},
+														},
+													);
+												} else {
+													logger.warn(
+														`No valid knowledge content found for message ${messageId}`,
+													);
+												}
+											}
+										}
+									} catch (dbError) {
+										logger.error(
+											`Error updating final knowledge progress: ${dbError}`,
+										);
+									}
+								}
+
 								break;
 						}
 					}
 
 					// Log event summary with added JSON delta count
 					logger.info(
-						`Stream completed with ${eventCount} total events`,
+						`Stream completed with ${eventCount} total events${knowledgePhase ? ' in knowledge phase' : ''}`,
 					);
 					logger.info(
 						`Event summary: ${JSON.stringify(eventSummary)}`,
@@ -1360,7 +1707,9 @@ export class ClaudeService {
 				// Call onComplete callback with the full message
 				onComplete(fullMessage);
 
-				logger.info('Claude stream completed successfully');
+				logger.info(
+					`Claude stream completed successfully${knowledgePhase ? ' for knowledge phase' : ''}`,
+				);
 
 				return fullMessage;
 			} catch (error: any) {
@@ -1379,6 +1728,7 @@ export class ClaudeService {
 					type: error.error?.error?.type,
 					retry: retries + 1,
 					model: this.model,
+					phase: knowledgePhase ? 'knowledge' : 'standard',
 				});
 
 				// Call error callback
@@ -1558,23 +1908,68 @@ export class ClaudeService {
 	}
 
 	/**
-	 * Convert standard tool definitions to Claude format
+	 * Convert tools to Claude format with enhanced categorization
+	 *
+	 * @param tools Array of tool definitions
+	 * @param toolType Optional filter for specific tool types ('knowledge' or 'action')
+	 * @returns Formatted Claude tool definitions
 	 */
-	convertToolsToClaudeFormat(tools: any[]): ClaudeToolDefinition[] {
+	convertToolsToClaudeFormat(
+		tools: any[],
+		toolType?: string,
+	): ClaudeToolDefinition[] {
 		try {
 			if (!Array.isArray(tools) || tools.length === 0) {
 				logger.debug('No tools to convert to Claude format');
 				return [];
 			}
 
-			logger.info(`Converting ${tools.length} tools to Claude format`);
+			// Filter by tool type if specified
+			let filteredTools = tools;
+			if (toolType) {
+				filteredTools = tools.filter(
+					(tool) => tool.toolType === toolType,
+				);
+				logger.info(
+					`Filtered tools by type '${toolType}': ${filteredTools.length} of ${tools.length} tools selected`,
+				);
+			}
 
-			// Log all tool names for debugging
-			logger.debug(
-				`Tool names: ${JSON.stringify(tools.map((t) => t?.function?.name || '[unnamed]'))}`,
+			// Enhanced logging for knowledge vs action tools
+			const toolCategories = {
+				knowledge: filteredTools.filter(
+					(tool) =>
+						tool?.function?.name ===
+							'retrieve_real_estate_knowledge' ||
+						tool?.function?.name === 'lookup_property_data' ||
+						tool?.function?.name === 'retrieve_document_content',
+				),
+				action: filteredTools.filter(
+					(tool) =>
+						tool?.function?.name === 'generate_ui_controls' ||
+						tool?.function?.name === 'manage_client_information',
+				),
+				other: filteredTools.filter(
+					(tool) =>
+						tool?.function?.name &&
+						![
+							'retrieve_real_estate_knowledge',
+							'lookup_property_data',
+							'retrieve_document_content',
+							'generate_ui_controls',
+							'manage_client_information',
+						].includes(tool?.function?.name),
+				),
+			};
+
+			logger.info(
+				`Converting tools to Claude format: ${toolCategories.knowledge.length} knowledge tools, ` +
+					`${toolCategories.action.length} action tools, ` +
+					`${toolCategories.other.length} other tools`,
 			);
 
-			const claudeTools = tools
+			// Convert filtered tools to Claude format
+			const claudeTools = filteredTools
 				.filter(
 					(tool) =>
 						tool?.function?.name && tool?.function?.parameters,
@@ -1582,13 +1977,14 @@ export class ClaudeService {
 				.map((tool) => {
 					const { name, description, parameters } = tool.function;
 
-					// Log detailed information about each tool's schema
-					logger.debug(
-						`Converting tool "${name}": ${description || '[no description]'}`,
-					);
-					logger.debug(
-						`Tool "${name}" parameters: ${safeJsonStringify(parameters)}`,
-					);
+					// Enhance description for knowledge tools to encourage specificity
+					let enhancedDescription = description || `Tool for ${name}`;
+
+					if (name === 'retrieve_real_estate_knowledge') {
+						enhancedDescription = `${description || 'Retrieve real estate knowledge'} - BE SPECIFIC in your query to get precise information. For example, use "median home prices in Austin TX 2024 Q1" instead of "housing prices".`;
+					} else if (name === 'lookup_property_data') {
+						enhancedDescription = `${description || 'Look up property data'} - Include SPECIFIC parameters like location, property type, price range, etc. to get relevant results.`;
+					}
 
 					// Ensure parameters.type is 'object' as required by Claude
 					const input_schema = {
@@ -1596,41 +1992,16 @@ export class ClaudeService {
 						type: 'object', // Explicitly required by Claude
 					};
 
-					// Log any schema modifications
-					if (parameters.type !== 'object') {
-						logger.debug(
-							`Modified schema type for "${name}" from "${parameters.type}" to "object" as required by Claude`,
-						);
-					}
-
-					const claudeTool = {
+					return {
 						name,
-						description: description || `Tool for ${name}`,
+						description: enhancedDescription,
 						input_schema,
 					};
-
-					logger.debug(`Converted tool "${name}" to Claude format`);
-
-					return claudeTool;
 				});
 
 			logger.info(
 				`Successfully converted ${claudeTools.length} tools to Claude format`,
 			);
-
-			// Log a summary of all converted tools
-			logger.debug(
-				`Claude tool conversion summary: ${safeJsonStringify(
-					claudeTools.map((t) => ({
-						name: t.name,
-						description_length: t.description.length,
-						schema_properties: Object.keys(
-							t.input_schema.properties || {},
-						),
-					})),
-				)}`,
-			);
-
 			return claudeTools;
 		} catch (error) {
 			logger.error('Error converting tools to Claude format:', error);

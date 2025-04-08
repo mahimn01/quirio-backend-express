@@ -1,29 +1,34 @@
 // models/message.model.ts
 import { Model, DataTypes, Sequelize } from 'sequelize';
 
-// Message status enum
+// Message status enum - enhanced with additional gathering phases
 export enum MessageStatus {
-	// User message states
-	CREATING = 'creating', // Initial state when creating message
-	SENDING = 'sending', // User message being sent
-	SENT = 'sent', // Successfully delivered
-
-	// AI response states
-	THINKING = 'thinking', // AI is preparing response (initial state)
-	STREAMING = 'streaming', // AI is actively generating text
-
-	// Tool usage states
-	TOOL_STARTING = 'tool_starting', // AI is initiating a tool
-	TOOL_RUNNING = 'tool_running', // AI is executing a tool
-	TOOL_COMPLETE = 'tool_complete', // Tool execution completed
-
-	// Final phases
-	FINISHING = 'finishing', // Wrapping up the response
-	PROCESSING = 'processing', // Processing general operations (backward compatibility)
-	COMPLETE = 'complete', // Fully completed
-	ERROR = 'error', // Error occurred
+	CREATING = 'creating',
+	THINKING = 'thinking',
+	GATHERING = 'gathering', // Initial knowledge gathering
+	GATHERING_DEEP = 'gathering_deep', // Added for deep knowledge dives
+	SYNTHESIZING = 'synthesizing', // Added for knowledge synthesis
+	FORMING = 'forming', // Transition to response phase
+	STREAMING = 'streaming',
+	PROCESSING = 'processing',
+	TOOL_STARTING = 'tool_starting',
+	TOOL_RUNNING = 'tool_running',
+	TOOL_COMPLETE = 'tool_complete',
+	FINISHING = 'finishing',
+	SENT = 'sent',
+	ERROR = 'error',
 }
 
+// Message phases for clearer frontend representation
+export enum MessagePhase {
+	THINKING = 'thinking',
+	KNOWLEDGE = 'knowledge',
+	KNOWLEDGE_DEEP = 'knowledge_deep', // Added for deeper knowledge exploration
+	RESPONSE = 'response',
+	COMPLETE = 'complete',
+}
+
+// Message attachment interface
 // Message attachment interface
 export interface MessageAttachment {
 	id: string;
@@ -36,7 +41,17 @@ export interface MessageAttachment {
 	[key: string]: any; // Allow for additional properties
 }
 
-// Custom JSONB getter/setter functions
+// Enhanced knowledge source interface
+export interface KnowledgeSource {
+	id: string;
+	type: string; // e.g., 'market_data', 'property_listing', 'document'
+	title: string;
+	content: string;
+	confidence: number;
+	timestamp: Date;
+	metadata?: Record<string, any>;
+}
+
 function getJsonGetter(field: string) {
 	return function (this: any) {
 		const value = this.getDataValue(field);
@@ -78,6 +93,7 @@ export class Message extends Model {
 	public text!: string;
 	public isBot!: boolean;
 	public status!: MessageStatus;
+	public phase!: MessagePhase; // Added explicit phase tracking
 	public attachments?: any[];
 	public toolCalls?: any[];
 	public toolResults?: any[];
@@ -90,6 +106,13 @@ export class Message extends Model {
 	public streamComplete!: boolean;
 	public processingComplete!: boolean;
 	public errorMessage?: string;
+
+	// New fields for enhanced knowledge gathering
+	public gatheredKnowledge?: string; // Structured knowledge gathered during knowledge phase
+	public knowledgeSources?: KnowledgeSource[]; // Sources of knowledge with confidence scores
+	public knowledgeToolResults?: any[]; // Results from knowledge gathering tools
+	public knowledgeProgress?: number; // Progress percentage for frontend display
+	public knowledgeSummary?: string; // Concise summary of gathered knowledge
 
 	// Enhanced toJSON method to ensure proper serialization
 	toJSON(): any {
@@ -104,7 +127,13 @@ export class Message extends Model {
 		}
 
 		// Ensure other JSON fields are properly serialized
-		['attachments', 'toolResults', 'uiControls'].forEach((field) => {
+		[
+			'attachments',
+			'toolResults',
+			'uiControls',
+			'knowledgeSources',
+			'knowledgeToolResults',
+		].forEach((field) => {
 			if (values[field] && typeof values[field] === 'string') {
 				try {
 					values[field] = JSON.parse(values[field]);
@@ -142,6 +171,11 @@ export function initMessageModel(sequelize: Sequelize): void {
 				type: DataTypes.ENUM(...Object.values(MessageStatus)),
 				defaultValue: MessageStatus.CREATING,
 			},
+			phase: {
+				type: DataTypes.ENUM(...Object.values(MessagePhase)),
+				defaultValue: MessagePhase.THINKING,
+				allowNull: false,
+			},
 			attachments: {
 				type: DataTypes.JSONB,
 				defaultValue: [],
@@ -166,6 +200,31 @@ export function initMessageModel(sequelize: Sequelize): void {
 				get: getJsonGetter('uiControls'),
 				set: getJsonSetter('uiControls'),
 			},
+			// New fields for enhanced knowledge gathering
+			gatheredKnowledge: {
+				type: DataTypes.TEXT,
+				allowNull: true,
+			},
+			knowledgeSources: {
+				type: DataTypes.JSONB,
+				defaultValue: [],
+				get: getJsonGetter('knowledgeSources'),
+				set: getJsonSetter('knowledgeSources'),
+			},
+			knowledgeToolResults: {
+				type: DataTypes.JSONB,
+				defaultValue: [],
+				get: getJsonGetter('knowledgeToolResults'),
+				set: getJsonSetter('knowledgeToolResults'),
+			},
+			knowledgeProgress: {
+				type: DataTypes.INTEGER,
+				defaultValue: 0,
+			},
+			knowledgeSummary: {
+				type: DataTypes.TEXT,
+				allowNull: true,
+			},
 			streamSequence: {
 				type: DataTypes.INTEGER,
 				defaultValue: 0,
@@ -186,7 +245,11 @@ export function initMessageModel(sequelize: Sequelize): void {
 		{
 			sequelize,
 			tableName: 'messages',
-			indexes: [{ fields: ['chatId'] }, { fields: ['status'] }],
+			indexes: [
+                { fields: ['chatId'] }, 
+                { fields: ['status'] },
+                { fields: ['phase'] } // Added index for phase queries
+            ],
 		},
 	);
 }

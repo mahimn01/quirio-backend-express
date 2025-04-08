@@ -1,121 +1,135 @@
 /**
- * @file AssistantService.ts
- * Beautifully architected implementation for AI assistant capabilities
- *
- * This service orchestrates Claude's capabilities to deliver
- * a sophisticated AI assistant experience with tools, threading,
- * and context management.
+ * @file EnhancedAssistantService.ts
+ * Fixed implementation ensuring knowledge gathering results are properly used in responses
  */
 
 import logger from '../../lib/logger';
 import threadManager from './threadManagerService';
 import {
-	classifyIntent,
-	IntentClassification,
+  classifyIntent,
+  IntentClassification,
 } from './intentClassificationService';
 import { createExpertPrompt } from './expertPromptService';
 import clientContextService from '../client/clientContextService';
 import { claudeService } from './claudeService';
+import { ClientDetails } from '../client/types';
+import { getKnowledgeTools, getActionTools } from './tools/definitions';
 
 import {
-	formatUserMessage,
-	formatMessageWithContentBlocks,
+  formatUserMessage,
+  formatMessageWithContentBlocks,
+  formatMessagesWithAttachments,
 } from './formatters/messageFormatter';
 import {
-	processAIResponse,
-	extractTextContent,
+  extractTextContent,
 } from './formatters/responseFormatter';
 import { getAllTools } from './tools/definitions';
 import handleToolCalls from './tools/handlers';
 import { convertAttachmentsToClaudeFormat } from './utils/attachmentHandler';
+import streamingService from '../streamingService';
 
-// Import types from types.ts
+// Import types
 import {
-	MessageAttachment,
-	AIResponse,
-	ThreadResponse,
-	ChatCompletionMessageParam,
-	StreamingOptions,
-	ClaudeToolCall,
+  MessageAttachment,
+  AIResponse,
+  ThreadResponse,
+  ChatCompletionMessageParam,
+  StreamingOptions,
+  ClaudeToolCall,
+  ToolCallPosition,
 } from './types';
+
+import {
+  Message,
+  KnowledgeSource,
+  MessageStatus,
+  MessagePhase,
+} from '../../models/message.model';
+import websocketService from '../websocketService';
+
+// Update ThreadResponse interface to include the additional properties
+interface ExtendedThreadResponse extends ThreadResponse {
+  knowledgeGathered?: boolean;
+  knowledgeToolResults?: number;
+}
 
 /**
  * Safely stringify objects for logging with size limits
  */
 function safeJsonStringify(obj: any, maxLength = 2000): string {
-	try {
-		const stringified = JSON.stringify(obj, null, 2);
-		if (stringified.length <= maxLength) {
-			return stringified;
-		}
-		// Truncate and indicate truncation
-		return (
-			stringified.substring(0, maxLength) +
-			`... [truncated, total length: ${stringified.length}]`
-		);
-	} catch (error) {
-		return `[Error stringifying object: ${error}]`;
-	}
+  try {
+    const stringified = JSON.stringify(obj, null, 2);
+    if (stringified.length <= maxLength) {
+      return stringified;
+    }
+    // Truncate and indicate truncation
+    return (
+      stringified.substring(0, maxLength) +
+      `... [truncated, total length: ${stringified.length}]`
+    );
+  } catch (error) {
+    return `[Error stringifying object: ${error}]`;
+  }
 }
 
 /**
  * Log deep inspection of tool calls for debugging
  */
 function logToolCallDetails(
-	toolCalls: ClaudeToolCall[],
-	prefix = 'TOOL CALL',
+  toolCalls: ClaudeToolCall[],
+  prefix = 'TOOL CALL',
 ): void {
-	if (!toolCalls || toolCalls.length === 0) {
-		logger.info(`${prefix}: No tool calls found`);
-		return;
-	}
+  if (!toolCalls || toolCalls.length === 0) {
+    logger.info(`${prefix}: No tool calls found`);
+    return;
+  }
 
-	logger.info(`${prefix}: Found ${toolCalls.length} tool calls`);
+  logger.info(`${prefix}: Found ${toolCalls.length} tool calls`);
 
-	toolCalls.forEach((toolCall, index) => {
-		logger.info(
-			`${prefix} #${index + 1}/${toolCalls.length}: ${toolCall.name} (ID: ${toolCall.id})`,
-		);
+  toolCalls.forEach((toolCall, index) => {
+    logger.info(
+      `${prefix} #${index + 1}/${toolCalls.length}: ${toolCall.name} (ID: ${toolCall.id})`,
+    );
 
-		// Log tool call input with detailed inspection
-		try {
-			logger.info(
-				`${prefix} #${index + 1} COMPLETE INPUT: ${safeJsonStringify(toolCall.input)}`,
-			);
+    // Log tool call input with detailed inspection
+    try {
+      logger.info(
+        `${prefix} #${index + 1} COMPLETE INPUT: ${safeJsonStringify(toolCall.input)}`,
+      );
 
-			// Log keys and value types for additional debugging
-			const inputKeys = Object.keys(toolCall.input || {});
-			if (inputKeys.length > 0) {
-				const keyValueInfo = inputKeys.map((key) => {
-					const value = (toolCall.input as any)[key];
-					const valueType = typeof value;
-					const valuePreview =
-						value === null
-							? 'null'
-							: valueType === 'object'
-								? Array.isArray(value)
-									? `array[${value.length}]`
-									: `object{${Object.keys(value).join(',')}}`
-								: String(value).substring(0, 50);
+      // Log keys and value types for additional debugging
+      const inputKeys = Object.keys(toolCall.input || {});
+      if (inputKeys.length > 0) {
+        const keyValueInfo = inputKeys.map((key) => {
+          const value = (toolCall.input as any)[key];
+          const valueType = typeof value;
+          const valuePreview =
+            value === null
+              ? 'null'
+              : valueType === 'object'
+                ? Array.isArray(value)
+                  ? `array[${value.length}]`
+                  : `object{${Object.keys(value).join(',')}}`
+                : String(value).substring(0, 50);
 
-					return `${key}: (${valueType}) ${valuePreview}${valueType === 'string' && String(value).length > 50 ? '...' : ''}`;
-				});
+          return `${key}: (${valueType}) ${valuePreview}${valueType === 'string' && String(value).length > 50 ? '...' : ''}`;
+        });
 
-				logger.info(
-					`${prefix} #${index + 1} INPUT DETAILS:\n  - ${keyValueInfo.join('\n  - ')}`,
-				);
-			} else {
-				logger.warn(`${prefix} #${index + 1} has empty input object`);
-			}
-		} catch (error) {
-			logger.error(`Error inspecting tool call #${index + 1}:`, error);
-		}
+        logger.info(
+          `${prefix} #${index + 1} INPUT DETAILS:\n  - ${keyValueInfo.join('\n  - ')}`,
+        );
+      } else {
+        logger.warn(`${prefix} #${index + 1} has empty input object`);
+      }
+    } catch (error) {
+      logger.error(`Error inspecting tool call #${index + 1}:`, error);
+    }
 
-		// Log status info
-		logger.info(
-			`${prefix} #${index + 1} status: ${toolCall.status || 'unknown'}`,
-		);
-	});
+    // Log status info
+    logger.info(
+      `${prefix} #${index + 1} status: ${toolCall.status || 'unknown'}`,
+    );
+  });
 }
 
 /**
@@ -128,1325 +142,2110 @@ function logToolCallDetails(
  * @param streamingCallbacks - Callbacks for streaming updates
  * @returns Object with processed tool results and UI control commands
  */
-async function processToolResults(
-	toolCalls: ClaudeToolCall[],
-	attachments: MessageAttachment[] = [],
-	text: string,
-	streamingCallbacks: StreamingOptions = {},
+export async function processToolResults(
+  toolCalls: ClaudeToolCall[],
+  attachments: MessageAttachment[] = [],
+  text: string,
+  streamingCallbacks: StreamingOptions = {},
 ): Promise<{ toolResults: any[]; uiControlCommands: any[] | null }> {
-	const functionStartTime = Date.now();
+  const functionStartTime = Date.now();
 
-	try {
-		logger.info(
-			`Processing ${toolCalls.length} tool calls - Start time: ${new Date().toISOString()}`,
-		);
+  try {
+    logger.info(
+      `Processing ${toolCalls.length} tool calls - Start time: ${new Date().toISOString()}`,
+    );
 
-		// Super detailed logging of tool calls!
-		logger.info(`========== DETAILED TOOL CALLS INSPECTION ==========`);
-		logToolCallDetails(toolCalls, 'CLAUDE TOOL CALL');
-		logger.info(`====================================================`);
+    // Super detailed logging of tool calls!
+    logger.info(`========== DETAILED TOOL CALLS INSPECTION ==========`);
+    logToolCallDetails(toolCalls, 'CLAUDE TOOL CALL');
+    logger.info(`====================================================`);
 
-		// Log all arguments that are passed to this function
-		logger.info('Tool calls processing arguments:', {
-			toolCallsCount: toolCalls.length,
-			toolCalls: toolCalls.map((tc) => ({
-				id: tc.id,
-				name: tc.name,
-				inputKeyCount: Object.keys(tc.input || {}).length,
-				inputKeys: Object.keys(tc.input || {}),
-				status: tc.status,
-			})),
-			hasAttachments: attachments.length > 0,
-			attachmentsCount: attachments.length,
-			attachmentTypes: attachments.map((a) => a.type),
-			textLength: text ? text.length : 0,
-			textPreview: text
-				? `${text.substring(0, 50)}${text.length > 50 ? '...' : ''}`
-				: '',
-			hasStreamingCallbacks: Object.keys(streamingCallbacks).length > 0,
-			streamingCallbackTypes: Object.keys(streamingCallbacks),
-		});
+    // Log all arguments that are passed to this function
+    logger.info('Tool calls processing arguments:', {
+      toolCallsCount: toolCalls.length,
+      toolCalls: toolCalls.map((tc) => ({
+        id: tc.id,
+        name: tc.name,
+        inputKeyCount: Object.keys(tc.input || {}).length,
+        inputKeys: Object.keys(tc.input || {}),
+        status: tc.status,
+      })),
+      hasAttachments: attachments.length > 0,
+      attachmentsCount: attachments.length,
+      attachmentTypes: attachments.map((a) => a.type),
+      textLength: text ? text.length : 0,
+      textPreview: text
+        ? `${text.substring(0, 50)}${text.length > 50 ? '...' : ''}`
+        : '',
+      hasStreamingCallbacks: Object.keys(streamingCallbacks).length > 0,
+      streamingCallbackTypes: Object.keys(streamingCallbacks),
+    });
 
-		// Log each tool call's input in full detail
-		toolCalls.forEach((tc, idx) => {
-			logger.info(`Tool call ${idx + 1} [${tc.name}] input details:`);
-			logger.info(safeJsonStringify(tc.input));
+    // Log each tool call's input in full detail
+    toolCalls.forEach((tc, idx) => {
+      logger.info(`Tool call ${idx + 1} [${tc.name}] input details:`);
+      logger.info(safeJsonStringify(tc.input));
 
-			// For specific tools, log even more detailed info
-			if (tc.name === 'manage_client_information') {
-				logger.info(
-					`CLIENT INFO UPDATE DETAILS: ${safeJsonStringify(tc.input)}`,
-				);
-			} else if (tc.name === 'lookup_property_data') {
-				logger.info(
-					`PROPERTY LOOKUP DETAILS: ${safeJsonStringify(tc.input)}`,
-				);
-			} else if (tc.name === 'generate_ui_controls') {
-				logger.info(
-					`UI CONTROLS GENERATION DETAILS: ${safeJsonStringify(tc.input)}`,
-				);
-			}
-		});
+      // For specific tools, log even more detailed info
+      if (tc.name === 'manage_client_information') {
+        logger.info(
+          `CLIENT INFO UPDATE DETAILS: ${safeJsonStringify(tc.input)}`,
+        );
+      } else if (tc.name === 'lookup_property_data') {
+        logger.info(
+          `PROPERTY LOOKUP DETAILS: ${safeJsonStringify(tc.input)}`,
+        );
+      } else if (tc.name === 'generate_ui_controls') {
+        logger.info(
+          `UI CONTROLS GENERATION DETAILS: ${safeJsonStringify(tc.input)}`,
+        );
+      }
+    });
 
-		// Process each tool call and wait for results
-		logger.info(
-			`Calling handleToolCalls to process ${toolCalls.length} tool calls`,
-		);
-		const handlerStartTime = Date.now();
-		const result = await handleToolCalls(
-			toolCalls,
-			attachments,
-			text,
-			streamingCallbacks,
-		);
-		logger.info(
-			`handleToolCalls completed in ${Date.now() - handlerStartTime}ms`,
-		);
+    // Process each tool call and wait for results
+    logger.info(
+      `Calling handleToolCalls to process ${toolCalls.length} tool calls`,
+    );
+    const handlerStartTime = Date.now();
+    const result = await handleToolCalls(
+      toolCalls,
+      attachments,
+      text,
+      streamingCallbacks,
+    );
+    logger.info(
+      `handleToolCalls completed in ${Date.now() - handlerStartTime}ms`,
+    );
 
-		// Log detailed results
-		logger.info(
-			`Tool processing results: ${result.toolResults.length} results returned`,
-		);
-		logger.info(
-			`UI control commands: ${result.uiControlCommands ? 'YES' : 'NO'}`,
-		);
+    // Log detailed results
+    logger.info(
+      `Tool processing results: ${result.toolResults.length} results returned`,
+    );
+    logger.info(
+      `UI control commands: ${result.uiControlCommands ? 'YES' : 'NO'}`,
+    );
 
-		// Log each tool result in great detail
-		result.toolResults.forEach((tr, idx) => {
-			logger.info(
-				`Tool result ${idx + 1}/${result.toolResults.length} for call ID: ${tr.tool_call_id}`,
-			);
+    // Log each tool result in great detail
+    result.toolResults.forEach((tr, idx) => {
+      logger.info(
+        `Tool result ${idx + 1}/${result.toolResults.length} for call ID: ${tr.tool_call_id}`,
+      );
 
-			// Try to parse output if it's JSON
-			try {
-				const output = JSON.parse(tr.output);
-				logger.info(
-					`Tool result ${idx + 1} parsed output: ${safeJsonStringify(output)}`,
-				);
+      // Try to parse output if it's JSON
+      try {
+        const output = JSON.parse(tr.output);
+        logger.info(
+          `Tool result ${idx + 1} parsed output: ${safeJsonStringify(output)}`,
+        );
 
-				// Log success status
-				if (output.success !== undefined) {
-					logger.info(
-						`Tool result ${idx + 1} success: ${output.success}`,
-					);
-				}
+        // Log success status
+        if (output.success !== undefined) {
+          logger.info(
+            `Tool result ${idx + 1} success: ${output.success}`,
+          );
+        }
 
-				// Log error message if present
-				if (output.error) {
-					logger.warn(
-						`Tool result ${idx + 1} error: ${output.error}`,
-					);
-				}
+        // Log error message if present
+        if (output.error) {
+          logger.warn(
+            `Tool result ${idx + 1} error: ${output.error}`,
+          );
+        }
 
-				// Log message if present
-				if (output.message) {
-					logger.info(
-						`Tool result ${idx + 1} message: ${output.message}`,
-					);
-				}
-			} catch (e) {
-				// If not JSON, log as string
-				logger.info(
-					`Tool result ${idx + 1} raw output: ${tr.output.substring(0, 500)}${tr.output.length > 500 ? '...' : ''}`,
-				);
-			}
-		});
+        // Log message if present
+        if (output.message) {
+          logger.info(
+            `Tool result ${idx + 1} message: ${output.message}`,
+          );
+        }
+      } catch (e) {
+        // If not JSON, log as string
+        logger.info(
+          `Tool result ${idx + 1} raw output: ${tr.output.substring(0, 500)}${tr.output.length > 500 ? '...' : ''}`,
+        );
+      }
+    });
 
-		// If UI controls were returned, log them
-		if (result.uiControlCommands) {
-			logger.info(
-				`UI control commands: ${safeJsonStringify(result.uiControlCommands)}`,
-			);
-		}
+    // If UI controls were returned, log them
+    if (result.uiControlCommands) {
+      logger.info(
+        `UI control commands: ${safeJsonStringify(result.uiControlCommands)}`,
+      );
+    }
 
-		// Check if any tool call was for client information updates
-		const hasClientUpdate = toolCalls.some(
-			(tc) => tc.name === 'manage_client_information',
-		);
+    // Check if any tool call was for client information updates
+    const hasClientUpdate = toolCalls.some(
+      (tc) => tc.name === 'manage_client_information',
+    );
 
-		// If client information was updated, refresh context in all chats using that client
-		if (hasClientUpdate && result.toolResults.length > 0) {
-			try {
-				logger.info(
-					`Client information update detected, processing context refresh`,
-				);
+    // If client information was updated, refresh context in all chats using that client
+    if (hasClientUpdate && result.toolResults.length > 0) {
+      try {
+        logger.info(
+          `Client information update detected, processing context refresh`,
+        );
 
-				// Try to extract client ID from successful client updates
-				for (const toolResult of result.toolResults) {
-					try {
-						logger.debug(
-							`Processing tool result for client update: ${toolResult.tool_call_id}`,
-						);
-						const output = JSON.parse(toolResult.output);
+        // Try to extract client ID from successful client updates
+        for (const toolResult of result.toolResults) {
+          try {
+            logger.debug(
+              `Processing tool result for client update: ${toolResult.tool_call_id}`,
+            );
+            const output = JSON.parse(toolResult.output);
 
-						logger.debug(
-							`Parsed output: ${safeJsonStringify(output)}`,
-						);
+            logger.debug(
+              `Parsed output: ${safeJsonStringify(output)}`,
+            );
 
-						if (output.success && output.updatedValues?.clientId) {
-							logger.info(
-								`Client update success detected for client ${output.updatedValues.clientId}`,
-							);
+            if (output.success && output.updatedValues?.clientId) {
+              logger.info(
+                `Client update success detected for client ${output.updatedValues.clientId}`,
+              );
 
-							// Log what fields were updated
-							if (output.updatedValues) {
-								const updatedFields = Object.keys(
-									output.updatedValues,
-								).filter((k) => k !== 'clientId');
-								logger.info(
-									`Updated fields for client ${output.updatedValues.clientId}: ${updatedFields.join(', ')}`,
-								);
-							}
+              // Log what fields were updated
+              if (output.updatedValues) {
+                const updatedFields = Object.keys(
+                  output.updatedValues,
+                ).filter((k) => k !== 'clientId');
+                logger.info(
+                  `Updated fields for client ${output.updatedValues.clientId}: ${updatedFields.join(', ')}`,
+                );
+              }
 
-							// Force refresh for this client
-							await threadManager.invalidateClientContextCache(
-								output.updatedValues.clientId,
-							);
-							logger.info(
-								`Invalidated context for client ${output.updatedValues.clientId} after update`,
-							);
-						} else {
-							logger.debug(
-								`No valid client update in tool result: ${safeJsonStringify(output)}`,
-							);
-						}
-					} catch (e) {
-						// Skip any parsing errors
-						logger.warn(
-							`Error processing client update result: ${e}`,
-						);
-					}
-				}
-			} catch (refreshError) {
-				logger.warn(
-					'Error refreshing client context after tool call:',
-					refreshError,
-				);
-			}
-		}
+              // Force refresh for this client
+              await threadManager.invalidateClientContextCache(
+                output.updatedValues.clientId,
+              );
+              logger.info(
+                `Invalidated context for client ${output.updatedValues.clientId} after update`,
+              );
+            } else {
+              logger.debug(
+                `No valid client update in tool result: ${safeJsonStringify(output)}`,
+              );
+            }
+          } catch (e) {
+            // Skip any parsing errors
+            logger.warn(
+              `Error processing client update result: ${e}`,
+            );
+          }
+        }
+      } catch (refreshError) {
+        logger.warn(
+          'Error refreshing client context after tool call:',
+          refreshError,
+        );
+      }
+    }
 
-		const totalProcessingTime = Date.now() - functionStartTime;
-		logger.info(
-			`Total tool results processing time: ${totalProcessingTime}ms`,
-		);
+    const totalProcessingTime = Date.now() - functionStartTime;
+    logger.info(
+      `Total tool results processing time: ${totalProcessingTime}ms`,
+    );
 
-		return result;
-	} catch (error) {
-		// Log the overall error but don't fail completely
-		logger.error('Error in processToolResults:', error);
-		logger.error(
-			'Error stack:',
-			error instanceof Error ? error.stack : 'No stack trace available',
-		);
+    return result;
+  } catch (error) {
+    // Log the overall error but don't fail completely
+    logger.error('Error in processToolResults:', error);
+    logger.error(
+      'Error stack:',
+      error instanceof Error ? error.stack : 'No stack trace available',
+    );
 
-		// Return minimal results to allow the conversation to continue
-		return {
-			toolResults: toolCalls.map((tc) => ({
-				tool_call_id: tc.id,
-				output: JSON.stringify({
-					success: false,
-					error: 'Failed to process tool calls due to a system error',
-				}),
-			})),
-			uiControlCommands: null,
-		};
-	}
+    // Return minimal results to allow the conversation to continue
+    return {
+      toolResults: toolCalls.map((tc) => ({
+        tool_call_id: tc.id,
+        output: JSON.stringify({
+          success: false,
+          error: 'Failed to process tool calls due to a system error',
+        }),
+      })),
+      uiControlCommands: null,
+    };
+  }
 }
 
 /**
- * Generate Claude response with comprehensive tool handling
+ * Enhanced knowledge gathering function with multi-round iteration and deep exploration
+ * Performs a thorough gathering of knowledge in multiple rounds to ensure comprehensive results
  */
+export async function gatherKnowledgeForQuery(
+  userQuery: string,
+  intentData: IntentClassification,
+  attachments: MessageAttachment[] = [],
+  chatId: string,
+  threadId: string,
+  messageId: string, // Added to track message for updates
+  clientDetails?: ClientDetails | null,
+): Promise<{
+  gatheredKnowledge: string;
+  knowledgeSources: KnowledgeSource[];
+  toolResults: any[];
+  knowledgeSummary: string;
+}> {
+  const startTime = Date.now();
+  logger.info(
+    `Starting enhanced knowledge gathering phase for query: ${userQuery.substring(0, 50)}...`,
+  );
+
+  try {
+    // Get knowledge tools
+    const knowledgeTools = getKnowledgeTools();
+    logger.info(
+      `Using ${knowledgeTools.length} knowledge tools for background gathering`,
+    );
+
+    // Initialize knowledge tracking
+    let gatheredKnowledge = '';
+    let knowledgeSources: KnowledgeSource[] = [];
+    const toolResults: any[] = [];
+    let knowledgeSummary = '';
+
+    // Get conversation history
+    const conversationHistory =
+      await threadManager.getConversationHistory(threadId);
+
+    // Define iteration phases for sophisticated gathering
+    const gatheringPhases = [
+      {
+        name: 'Initial Exploration',
+        prompt: `You are an expert real estate AI assistant working in knowledge gathering mode.
+Your task is to GATHER ESSENTIAL FACTS AND INFORMATION needed to provide a comprehensive response to the user's query.
+USE ONLY THE AVAILABLE TOOLS TO GATHER INFORMATION - DO NOT GENERATE A RESPONSE YET.
+
+The user's query is: "${userQuery}"
+
+The user's intent has been classified as: ${intentData.primaryIntent}
+Transaction stage: ${intentData.transactionStage || 'not_applicable'}
+
+FOCUS ON GATHERING:
+- Key market data and statistics relevant to the query
+- Essential property information that addresses core needs
+- Critical regulatory or legal details that impact the situation
+- Foundational knowledge required to answer the query
+
+USE PRECISION IN YOUR TOOL QUERIES. For example:
+- When using retrieve_real_estate_knowledge, specify exact data points needed
+- For lookup_property_data, include specific parameters like location, price range, etc.
+- For retrieve_document_content, identify precisely what content is most relevant
+
+STRUCTURE YOUR FINDINGS under clear headings like "MARKET DATA:", "PROPERTY INFORMATION:", etc.
+DO NOT include opinions, advice, or conclusions - focus ONLY on factual information.`,
+        maxTools: 3,
+        maxTokens: 6000,
+        temperature: 0.3,
+      },
+      {
+        name: 'Deep Knowledge Exploration',
+        prompt: `You are an expert real estate AI assistant working in DEEP knowledge gathering mode.
+Your task is to build upon initial findings and EXPLORE MORE SPECIFIC, DETAILED INFORMATION needed for a comprehensive response.
+USE ONLY THE AVAILABLE TOOLS TO GATHER INFORMATION - DO NOT GENERATE A RESPONSE YET.
+
+The user's query is: "${userQuery}"
+
+The user's intent has been classified as: ${intentData.primaryIntent}
+Transaction stage: ${intentData.transactionStage || 'not_applicable'}
+
+INITIAL KNOWLEDGE GATHERED:
+${gatheredKnowledge}
+
+NOW FOCUS ON FILLING KNOWLEDGE GAPS AND EXPLORING DEEPER:
+- Identify what specific information is still missing from the initial exploration
+- Look for nuanced market trends or comparative data points
+- Gather more granular property details or specifications
+- Find supporting evidence for potential recommendations
+- Address any contradictions or inconsistencies in gathered information
+
+USE HIGHLY SPECIFIC TOOL QUERIES FOR DEEPER EXPLORATION. For example:
+- "Year-over-year appreciation rates for 3-bedroom homes in [specific neighborhood]"
+- "Detailed zoning restrictions for mixed-use development in [specific area]"
+- "Historical sales data for properties with similar characteristics"
+
+CLEARLY LABEL NEW INFORMATION as "ADDITIONAL FINDINGS:" and organize by category.
+FOCUS EXCLUSIVELY on gathering facts and data - avoid drawing conclusions or providing guidance.`,
+        maxTools: 5,
+        maxTokens: 10000,
+        temperature: 0.3,
+      },
+      // In the gatheringPhases array, update the Knowledge Synthesis phase
+      {
+        name: 'Knowledge Synthesis',
+        prompt: `You are an expert real estate AI assistant working in knowledge synthesis mode.
+Your task is to SYNTHESIZE and ORGANIZE all gathered information into a structured knowledge base SPECIFICALLY TAILORED to answer this exact query.
+DO NOT formulate a general response - focus ONLY on creating a structured knowledge repository that directly addresses the specific question.
+
+The user's query is: "${userQuery}"
+
+The user's intent has been classified as: ${intentData.primaryIntent}
+Transaction stage: ${intentData.transactionStage || 'not_applicable'}
+
+ALL GATHERED KNOWLEDGE:
+${gatheredKnowledge}
+
+SYNTHESIS INSTRUCTIONS:
+1. ORGANIZE the information SPECIFICALLY relevant to the user's query
+2. IDENTIFY the most relevant and important data points that directly answer or inform the query
+3. FILL any remaining critical knowledge gaps with focused tool use
+4. ELIMINATE information that isn't directly related to the specific query
+5. FLAG the confidence level of each information point (High/Medium/Low)
+6. CREATE a concise executive summary focused ONLY on answering the query (150-300 words)
+
+STRUCTURE THE KNOWLEDGE focusing only on what's needed to answer the specific question asked.
+Do not include general information that doesn't directly help answer the query.
+
+FORMAT YOUR OUTPUT WITH THESE SECTIONS:
+- SPECIFIC ANSWER: Direct response to the user's query based on gathered knowledge
+- SUPPORTING DETAILS: Specific information from gathered knowledge that directly supports the answer
+- CONFIDENCE ASSESSMENT: Evaluation of information reliability specific to this query
+
+This synthesis will be used to craft the final response, so ensure it is LASER-FOCUSED on the specific question asked.`,
+        maxTools: 2,
+        maxTokens: 50000,
+        temperature: 0.7,
+      },
+    ];
+
+    // Process each gathering phase
+    for (
+      let phaseIndex = 0;
+      phaseIndex < gatheringPhases.length;
+      phaseIndex++
+    ) {
+      const phase = gatheringPhases[phaseIndex];
+
+      // Update message in database with current phase and progress
+      const phaseProgress = Math.floor(
+        (phaseIndex / gatheringPhases.length) * 100,
+      );
+      await updateKnowledgeProgress(messageId, phaseProgress, phase.name);
+
+      logger.info(
+        `Starting knowledge gathering phase: ${phase.name} (${phaseIndex + 1}/${gatheringPhases.length})`,
+      );
+
+      // Get updated phase prompt (for phases after the first, include previously gathered knowledge)
+      let phasePrompt = phase.prompt;
+      if (phaseIndex > 0 && gatheredKnowledge) {
+        // Replace placeholder with actual gathered knowledge if it exists in the prompt
+        phasePrompt = phasePrompt.replace(
+          '${gatheredKnowledge}',
+          gatheredKnowledge,
+        );
+      }
+
+      // Add client context if available
+      if (clientDetails) {
+        phasePrompt += `\n\nCLIENT CONTEXT:
+Client ID: ${clientDetails.id}
+Name: ${clientDetails.fullName || 'Unknown'}
+Type: ${clientDetails.clientType || 'Unknown'}
+Budget Range: ${clientDetails.budgetMin || 'Unknown'} - ${clientDetails.budgetMax || 'Unknown'}
+Preferred Locations: ${clientDetails.preferredLocations?.join(', ') || 'Unknown'}
+Property Type Interest: ${clientDetails.desiredPropertyType || 'Unknown'}
+Bedrooms: ${clientDetails.desiredBedrooms || 'Unknown'}
+Bathrooms: ${clientDetails.desiredBathrooms || 'Unknown'}`;
+      }
+
+      // Prepare messages for this phase
+      const phaseMessages = [
+        ...conversationHistory,
+        {
+          role: 'system', // Change from "user" to "system"
+          content: `You are in the ${phase.name.toLowerCase()} gathering phase. 
+      Your task is to use knowledge tools to gather information about: "${userQuery}"
+      DO NOT formulate a final response in this phase.`,
+        },
+        {
+          role: 'user',
+          content: `Please gather detailed information about: ${userQuery}`,
+        },
+      ];
+
+      // Process attachments for additional context
+      let attachmentBlocks: any[] = [];
+      if (attachments && attachments.length > 0) {
+        try {
+          attachmentBlocks =
+            await convertAttachmentsToClaudeFormat(attachments);
+        } catch (error) {
+          logger.error(
+            `Error processing attachments for knowledge gathering phase ${phase.name}:`,
+            error,
+          );
+        }
+      }
+
+      // Format messages with attachments
+      const claudeMessages = formatMessagesWithAttachments(
+        phaseMessages as ChatCompletionMessageParam[],
+        attachmentBlocks,
+      );
+
+      // Convert knowledge tools to Claude format
+      const claudeTools =
+        claudeService.convertToolsToClaudeFormat(knowledgeTools);
+
+      // API parameters for this knowledge gathering phase
+      const apiParams = {
+        model: process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219',
+        max_tokens: phase.maxTokens,
+        messages: claudeMessages,
+        system: phasePrompt,
+        temperature: phase.temperature,
+        tools: claudeTools.length > 0 ? claudeTools : undefined,
+      };
+
+      // Set up tracking for gathered knowledge in this phase
+      let phaseKnowledge = '';
+      const phaseToolResults: any[] = [];
+      const phaseStartTime = Date.now();
+
+      // Silent streaming options that don't emit to the frontend
+      const silentStreamingOptions: StreamingOptions = {
+        onStart: () => {
+          logger.info(
+            `Starting knowledge gathering phase: ${phase.name}`,
+          );
+
+          // Update message status in database
+          const phaseStatus =
+            phaseIndex === 2
+              ? MessageStatus.SYNTHESIZING
+              : phaseIndex === 1
+                ? MessageStatus.GATHERING_DEEP
+                : MessageStatus.GATHERING;
+
+          updateMessageStatus(messageId, chatId, phaseStatus);
+        },
+        onChunk: (chunk: string, fullText: string) => {
+          // Just accumulate text without notifying frontend
+          phaseKnowledge = fullText;
+
+          // Periodically update the database with partial knowledge
+          if (phaseIndex === gatheringPhases.length - 1) {
+            // Only store intermediate results during synthesis phase
+            updateGatheredKnowledge(messageId, phaseKnowledge);
+          }
+        },
+        onToolCall: (toolCall) => {
+          logger.info(
+            `Knowledge gathering tool call initiated in phase ${phase.name}: ${toolCall.name} (${toolCall.id})`,
+          );
+
+          // Update message with tool usage
+          updateMessageWithKnowledgeTool(messageId, chatId, toolCall);
+        },
+        onToolCallUpdate: (toolCall) => {
+          // No frontend notification but track progress
+          const phaseDuration = Date.now() - phaseStartTime;
+          logger.debug(
+            `Knowledge tool running for ${phaseDuration}ms: ${toolCall.name}`,
+          );
+        },
+        onToolCallComplete: (toolCall) => {
+          logger.info(
+            `Knowledge gathering tool call completed in phase ${phase.name}: ${toolCall.name} (${toolCall.id})`,
+          );
+
+          // Update message with tool completion
+          updateMessageWithKnowledgeTool(
+            messageId,
+            chatId,
+            toolCall,
+            true,
+          );
+        },
+        onComplete: async (fullMessage) => {
+          // Extract content from the message
+          phaseKnowledge = claudeService.extractTextContent(
+            fullMessage.content,
+          );
+          const toolCalls = claudeService.extractToolCalls(
+            fullMessage.content,
+          );
+
+          logger.info(
+            `Phase ${phase.name} completed with ${toolCalls.length} tool calls and ${phaseKnowledge.length} characters of information`,
+          );
+
+          // Process tool calls to get results
+          if (toolCalls.length > 0) {
+            try {
+              const processResult = await processToolResults(
+                toolCalls,
+                attachments,
+                userQuery,
+                silentStreamingOptions,
+              );
+              phaseToolResults.push(...processResult.toolResults);
+
+              // Update knowledgeToolResults in database
+              updateKnowledgeToolResults(
+                messageId,
+                phaseToolResults,
+              );
+            } catch (error) {
+              logger.error(
+                `Error processing knowledge gathering tool calls in phase ${phase.name}:`,
+                error,
+              );
+            }
+          }
+
+          // Extract knowledge sources and add phase information
+          const newSources = extractKnowledgeSources(
+            phaseKnowledge,
+            phaseToolResults,
+            phase.name,
+          );
+          knowledgeSources = [...knowledgeSources, ...newSources];
+
+          // Update message with gathered knowledge
+          await updateGatheredKnowledge(
+            messageId,
+            phaseKnowledge,
+            newSources,
+          );
+
+          // For the synthesis phase, extract the summary
+          if (phaseIndex === gatheringPhases.length - 1) {
+            knowledgeSummary =
+              extractKnowledgeSummary(phaseKnowledge);
+            await updateKnowledgeSummary(
+              messageId,
+              knowledgeSummary,
+            );
+          }
+        },
+        onError: (error) => {
+          logger.error(
+            `Error in knowledge gathering phase ${phase.name}:`,
+            error,
+          );
+        },
+      };
+
+      // Make the API call with silent streaming
+      await claudeService.streamMessage(
+        apiParams,
+        silentStreamingOptions,
+      );
+
+      // Accumulate knowledge and tool results
+      gatheredKnowledge +=
+        (gatheredKnowledge ? '\n\n' : '') +
+        `=== ${phase.name.toUpperCase()} ===\n${phaseKnowledge}`;
+
+      toolResults.push(...phaseToolResults);
+
+      const phaseDuration = Date.now() - phaseStartTime;
+      logger.info(
+        `Knowledge gathering phase ${phase.name} completed in ${phaseDuration}ms with ${phaseToolResults.length} tool results`,
+      );
+    }
+
+    // Final update with 100% progress
+    await updateKnowledgeProgress(messageId, 100, 'Complete');
+
+    const duration = Date.now() - startTime;
+    logger.info(
+      `Total knowledge gathering completed in ${duration}ms with ${toolResults.length} tool results and ${knowledgeSources.length} knowledge sources`,
+    );
+
+    return {
+      gatheredKnowledge: processGatheredKnowledge(
+        gatheredKnowledge,
+        toolResults,
+        userQuery
+      ),
+      knowledgeSources,
+      toolResults,
+      knowledgeSummary,
+    };
+  } catch (error) {
+    logger.error('Error in enhanced knowledge gathering:', error);
+    // Return empty results on error, allowing the flow to continue
+    return {
+      gatheredKnowledge: '',
+      knowledgeSources: [],
+      toolResults: [],
+      knowledgeSummary: '',
+    };
+  }
+}
+
 /**
- * Generate Claude response with comprehensive tool handling
+ * Update gathered knowledge in the database
  */
+async function updateGatheredKnowledge(
+  messageId: string,
+  knowledge: string,
+  knowledgeSources?: KnowledgeSource[],
+): Promise<void> {
+  try {
+    const updateData: any = { gatheredKnowledge: knowledge };
+
+    if (knowledgeSources && knowledgeSources.length > 0) {
+      // Get current message to merge knowledge sources
+      const message = await Message.findByPk(messageId);
+      if (message) {
+        const currentSources = message.knowledgeSources || [];
+        updateData.knowledgeSources = [
+          ...currentSources,
+          ...knowledgeSources,
+        ];
+      } else {
+        updateData.knowledgeSources = knowledgeSources;
+      }
+    }
+
+    await Message.update(updateData, { where: { id: messageId } });
+
+    logger.debug(
+      `Updated gathered knowledge for message ${messageId}: ${knowledge.length} characters`,
+    );
+  } catch (error) {
+    logger.error(
+      `Error updating gathered knowledge for message ${messageId}:`,
+      error,
+    );
+  }
+}
+
 /**
- * Generate Claude response with comprehensive tool handling
- * Supports multiple tool call rounds while ensuring reliable persistence
+ * Update knowledge summary in the database
  */
-async function generateClaudeResponseWithTools(
-	systemMessage: string,
-	messages: any[],
-	attachments: MessageAttachment[] = [],
-	text: string,
-	streamingCallbacks: StreamingOptions = {},
-): Promise<ThreadResponse> {
-	const startTime = Date.now();
-	const maxIterations = 5; // Prevent infinite loops
-	let iteration = 0;
-	const conversationHistory = [...messages];
-	let accumulatedText = '';
-	let uiControlCommands: any[] | null = null;
-	let toolCallsFound = false;
+async function updateKnowledgeSummary(
+  messageId: string,
+  summary: string,
+): Promise<void> {
+  try {
+    await Message.update(
+      { knowledgeSummary: summary },
+      { where: { id: messageId } },
+    );
+
+    logger.debug(
+      `Updated knowledge summary for message ${messageId}: ${summary.length} characters`,
+    );
+  } catch (error) {
+    logger.error(
+      `Error updating knowledge summary for message ${messageId}:`,
+      error,
+    );
+  }
+}
+
+/**
+ * Update the knowledge tool results in the database
+ */
+async function updateKnowledgeToolResults(
+  messageId: string,
+  toolResults: any[],
+): Promise<void> {
+  try {
+    await Message.update(
+      { knowledgeToolResults: toolResults },
+      { where: { id: messageId } },
+    );
+
+    logger.debug(
+      `Updated knowledge tool results for message ${messageId}: ${toolResults.length} results`,
+    );
+  } catch (error) {
+    logger.error(
+      `Error updating knowledge tool results for message ${messageId}:`,
+      error,
+    );
+  }
+}
+
+/**
+ * Update the knowledge progress in the database
+ */
+async function updateKnowledgeProgress(
+  messageId: string,
+  progress: number,
+  progressLabel?: string,
+): Promise<void> {
+  try {
+    await Message.update(
+      {
+        knowledgeProgress: progress,
+        knowledgeSummary: progressLabel
+          ? `${progressLabel}: ${progress}% complete`
+          : undefined,
+      },
+      { where: { id: messageId } },
+    );
+
+    logger.debug(
+      `Updated knowledge progress for message ${messageId}: ${progress}%`,
+    );
+  } catch (error) {
+    logger.error(
+      `Error updating knowledge progress for message ${messageId}:`,
+      error,
+    );
+  }
+}
+
+/**
+ * Update message with knowledge tool usage
+ */
+async function updateMessageWithKnowledgeTool(
+  messageId: string,
+  chatId: string,
+  toolCall: ClaudeToolCall,
+  isComplete = false,
+): Promise<void> {
+  try {
+    const message = await Message.findByPk(messageId);
+    if (!message) return;
+
+    // Initialize knowledgeToolResults if it doesn't exist
+    if (!message.knowledgeToolResults) {
+      message.knowledgeToolResults = [];
+    }
+
+    // Create or update the tool call
+    const toolCallIndex = message.knowledgeToolResults.findIndex(
+      (t: any) => t.id === toolCall.id,
+    );
+
+    const enhancedToolCall = {
+      id: toolCall.id,
+      name: toolCall.name,
+      input: toolCall.input,
+      status: isComplete ? 'complete' : 'in_progress',
+      timestamp: new Date().toISOString(),
+    };
+
+    if (toolCallIndex >= 0) {
+      message.knowledgeToolResults[toolCallIndex] = enhancedToolCall;
+    } else {
+      message.knowledgeToolResults.push(enhancedToolCall);
+    }
+
+    await message.save();
+
+    // Optionally emit socket update for knowledge tool progress
+    websocketService.emitMessageUpdate(chatId, messageId, {
+      knowledgeToolCount: message.knowledgeToolResults.length,
+      status: isComplete
+        ? MessageStatus.TOOL_COMPLETE
+        : MessageStatus.TOOL_RUNNING,
+      knowledgePhase: true,
+    });
+
+    logger.debug(
+      `Updated message ${messageId} with knowledge tool ${toolCall.name} (${isComplete ? 'complete' : 'in progress'})`,
+    );
+  } catch (error) {
+    logger.error(
+      `Error updating message with knowledge tool for ${messageId}:`,
+      error,
+    );
+  }
+}
+
+/**
+ * Update the message status for knowledge gathering phases
+ */
+async function updateMessageStatus(
+  messageId: string,
+  chatId: string,
+  status: MessageStatus,
+): Promise<void> {
+  try {
+    await Message.update({ status }, { where: { id: messageId } });
+
+    // Emit status update via WebSocket
+    websocketService.emitMessageUpdate(chatId, messageId, {
+      status,
+      knowledgePhase: true,
+    });
+
+    logger.debug(`Updated message ${messageId} status to ${status}`);
+  } catch (error) {
+    logger.error(`Error updating message status for ${messageId}:`, error);
+  }
+}
+
+/**
+ * Extract structured knowledge sources from gathered knowledge and tool results
+ * Handles both array-format results and legacy format with improved robustness
+ */
+export function extractKnowledgeSources(
+  knowledge: string,
+  toolResults: any[],
+  phaseName: string,
+): KnowledgeSource[] {
+  const sources: KnowledgeSource[] = [];
+  const now = new Date();
+
+  try {
+    // Extract knowledge chunks by headings (common patterns in gathered knowledge)
+    const headingPatterns = [
+      /#{1,3}\s+([A-Z][A-Z\s,\-:]+):/g, // Markdown headings with all caps
+      /\*\*([A-Z][A-Z\s,\-:]+):\*\*/g, // Bold text headings with all caps
+      /([A-Z][A-Z\s,\-:]{3,}):/g, // All caps followed by colon
+      /\n([A-Z][A-Z\s\-,]{3,}):\n/g, // All caps surrounded by newlines
+    ];
+
+    // Function to extract chunks based on heading patterns
+    const extractChunks = (
+      text: string,
+      pattern: RegExp,
+    ): KnowledgeSource[] => {
+      const chunks: KnowledgeSource[] = [];
+      const matches = [...text.matchAll(pattern)];
+
+      if (matches.length > 0) {
+        matches.forEach((match, index) => {
+          const title = match[1].trim();
+          const startPos = match.index! + match[0].length;
+          const endPos =
+            index < matches.length - 1
+              ? matches[index + 1].index!
+              : text.length;
+
+          if (startPos < endPos) {
+            const content = text.substring(startPos, endPos).trim();
+            if (content.length > 10) {
+              // Minimum content length
+              chunks.push({
+                id: `${phaseName.toLowerCase().replace(/\s+/g, '-')}-${title.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}`,
+                type: 'structured_knowledge',
+                title: title,
+                content: content,
+                confidence: 0.85, // Reasonable default
+                timestamp: now,
+                metadata: {
+                  phase: phaseName,
+                  extractionMethod: 'heading_pattern',
+                  patternType: pattern.toString(),
+                },
+              });
+            }
+          }
+        });
+      }
+
+      return chunks;
+    };
+
+    // Try each heading pattern
+    for (const pattern of headingPatterns) {
+      const chunks = extractChunks(knowledge, pattern);
+      if (chunks.length > 0) {
+        sources.push(...chunks);
+        break; // Use the first pattern that works
+      }
+    }
+
+    // If no chunks found via headings, try to split by double newlines
+    if (sources.length === 0 && knowledge.length > 0) {
+      const paragraphs = knowledge
+        .split('\n\n')
+        .filter((p) => p.trim().length > 100);
+      paragraphs.forEach((paragraph, index) => {
+        // Try to extract a title from the first line
+        const lines = paragraph.split('\n');
+        const title =
+          lines[0].length < 100
+            ? lines[0].trim()
+            : `Knowledge Section ${index + 1}`;
+        const content =
+          lines[0].length < 100
+            ? lines.slice(1).join('\n').trim()
+            : paragraph;
+
+        if (content.length > 50) {
+          sources.push({
+            id: `${phaseName.toLowerCase().replace(/\s+/g, '-')}-para-${index}-${Date.now()}`,
+            type: 'paragraph_knowledge',
+            title: title,
+            content: content,
+            confidence: 0.7, // Lower confidence for paragraph extraction
+            timestamp: now,
+            metadata: {
+              phase: phaseName,
+              extractionMethod: 'paragraph_split',
+              index: index,
+            },
+          });
+        }
+      });
+    }
+
+    // Extract knowledge from tool results with improved format handling
+    if (toolResults && toolResults.length > 0) {
+      logger.info(
+        `Processing ${toolResults.length} tool results for knowledge extraction`,
+      );
+
+      toolResults.forEach((result, index) => {
+        try {
+          // Skip empty results
+          if (!result.output || result.output.trim() === '') {
+            logger.debug(
+              `Empty tool result at index ${index}, skipping`,
+            );
+            return;
+          }
+
+          const parsedOutput = JSON.parse(result.output);
+          logger.debug(`Successfully parsed tool result ${index}`);
+
+          // Handle the array format (actual format being returned by API)
+          if (Array.isArray(parsedOutput)) {
+            logger.info(
+              `Processing array-format tool result with ${parsedOutput.length} items`,
+            );
+
+            parsedOutput.forEach((item, itemIndex) => {
+              if (
+                item &&
+                item.content &&
+                item.content.length > 0
+              ) {
+                // Extract title from metadata if available
+                const title =
+                  item.metadata?.title ||
+                  item.title ||
+                  `Tool Result ${index + 1}-${itemIndex}`;
+
+                // Extract source info if available
+                const source =
+                  item.metadata?.source ||
+                  item.metadata?.documentId ||
+                  'tool_call';
+
+                // Create knowledge source
+                sources.push({
+                  id: `tool-${result.tool_call_id || `call-${index}`}-${itemIndex}-${Date.now()}`,
+                  type: 'tool_result',
+                  title: title,
+                  content: item.content,
+                  confidence: 0.9, // Default high confidence for direct API results
+                  timestamp: now,
+                  metadata: {
+                    phase: phaseName,
+                    toolName:
+                      result.name ||
+                      result.tool_call_id ||
+                      'unknown_tool',
+                    toolCallId:
+                      result.tool_call_id ||
+                      `call-${index}`,
+                    source: source,
+                    extractionMethod:
+                      'array_format_parsing',
+                    documentType:
+                      item.metadata?.documentType ||
+                      'unknown',
+                  },
+                });
+
+                logger.debug(
+                  `Added knowledge source from array item ${itemIndex}: "${title}" (${item.content.length} chars)`,
+                );
+              }
+            });
+          }
+          // Handle the legacy format with success/results pattern
+          else if (parsedOutput.success && parsedOutput.results) {
+            logger.info(
+              `Processing legacy success/results format with ${parsedOutput.results.length} results`,
+            );
+
+            parsedOutput.results.forEach(
+              (resultItem: any, resultIndex: number) => {
+                if (
+                  resultItem &&
+                  resultItem.content &&
+                  resultItem.content.length > 0
+                ) {
+                  sources.push({
+                    id: `legacy-${result.tool_call_id || `call-${index}`}-${resultIndex}-${Date.now()}`,
+                    type: 'legacy_tool_result',
+                    title:
+                      resultItem.title ||
+                      `Result ${index + 1}-${resultIndex}`,
+                    content: resultItem.content,
+                    confidence: 0.85, // Slightly lower confidence for legacy format
+                    timestamp: now,
+                    metadata: {
+                      phase: phaseName,
+                      toolName:
+                        result.name ||
+                        result.tool_call_id ||
+                        'unknown_tool',
+                      toolCallId:
+                        result.tool_call_id ||
+                        `call-${index}`,
+                      source:
+                        resultItem.source ||
+                        'legacy_tool_call',
+                      extractionMethod:
+                        'legacy_format_parsing',
+                    },
+                  });
+
+                  logger.debug(
+                    `Added knowledge source from legacy result ${resultIndex}: "${resultItem.title}" (${resultItem.content.length} chars)`,
+                  );
+                }
+              },
+            );
+          }
+          // Handle object format with direct content
+          else if (
+            parsedOutput.content &&
+            typeof parsedOutput.content === 'string' &&
+            parsedOutput.content.length > 0
+          ) {
+            logger.info(
+              `Processing object with direct content (${parsedOutput.content.length} chars)`,
+            );
+
+            sources.push({
+              id: `direct-${result.tool_call_id || `call-${index}`}-${Date.now()}`,
+              type: 'direct_content',
+              title:
+                parsedOutput.title ||
+                `Tool Result ${index + 1}`,
+              content: parsedOutput.content,
+              confidence: 0.8,
+              timestamp: now,
+              metadata: {
+                phase: phaseName,
+                toolName:
+                  result.name ||
+                  result.tool_call_id ||
+                  'unknown_tool',
+                toolCallId:
+                  result.tool_call_id || `call-${index}`,
+                source: parsedOutput.source || 'direct_content',
+                extractionMethod: 'direct_content_parsing',
+              },
+            });
+
+            logger.debug(
+              `Added knowledge source from direct content: "${parsedOutput.title || 'Untitled'}" (${parsedOutput.content.length} chars)`,
+            );
+          }
+          // Final fallback - try to extract useful text from any other format
+          else if (typeof parsedOutput === 'object') {
+            // Look for potential content fields using common naming patterns
+            const contentFields = [
+              'content',
+              'text',
+              'information',
+              'data',
+              'body',
+              'description',
+            ];
+            const titleFields = [
+              'title',
+              'name',
+              'heading',
+              'subject',
+              'topic',
+            ];
+
+            // Try to find content in any of the common field names
+            for (const field of contentFields) {
+              if (
+                parsedOutput[field] &&
+                typeof parsedOutput[field] === 'string' &&
+                parsedOutput[field].length > 50
+              ) {
+                // Look for a title in common title fields
+                let title = `Tool Result ${index + 1}`;
+                for (const titleField of titleFields) {
+                  if (
+                    parsedOutput[titleField] &&
+                    typeof parsedOutput[titleField] ===
+                      'string'
+                  ) {
+                    title = parsedOutput[titleField];
+                    break;
+                  }
+                }
+
+                // Create knowledge source from found content
+                sources.push({
+                  id: `fallback-${result.tool_call_id || `call-${index}`}-${Date.now()}`,
+                  type: 'fallback_content',
+                  title: title,
+                  content: parsedOutput[field],
+                  confidence: 0.75,
+                  timestamp: now,
+                  metadata: {
+                    phase: phaseName,
+                    toolName:
+                      result.name ||
+                      result.tool_call_id ||
+                      'unknown_tool',
+                    toolCallId:
+                      result.tool_call_id ||
+                      `call-${index}`,
+                    source: 'fallback_parsing',
+                    extractionMethod:
+                      'fallback_field_search',
+                    field: field,
+                  },
+                });
+
+                logger.debug(
+                  `Added knowledge source from fallback field "${field}": "${title}" (${parsedOutput[field].length} chars)`,
+                );
+                break; // Use the first valid content field found
+              }
+            }
+          }
+        } catch (e) {
+          // If parsing fails, try to extract useful text from the raw output
+          logger.warn(
+            `Error parsing tool result ${index}: ${e instanceof Error ? e.message : 'Unknown error'}`,
+          );
+
+          if (
+            typeof result.output === 'string' &&
+            result.output.length > 50
+          ) {
+            // Clean the output by removing obvious JSON syntax if it fails to parse
+            let cleanedOutput = result.output;
+            try {
+              // Try to extract content from malformed JSON
+              if (result.output.includes('"content":')) {
+                const contentMatch =
+                  /"content"\s*:\s*"([^"]*)"/g.exec(
+                    result.output,
+                  );
+                if (contentMatch && contentMatch[1]) {
+                  cleanedOutput = contentMatch[1];
+                  logger.debug(
+                    `Extracted content from malformed JSON: ${cleanedOutput.substring(0, 50)}...`,
+                  );
+                }
+              } else if (
+                result.output.startsWith('[') &&
+                result.output.endsWith(']')
+              ) {
+                // Try to clean the array syntax and extract text
+                cleanedOutput = result.output
+                  .replace(/[\[\]{}]/g, '')
+                  .replace(/"[^"]*":/g, '')
+                  .replace(/,/g, ' ')
+                  .replace(/"/g, '')
+                  .trim();
+                logger.debug(
+                  `Cleaned array syntax: ${cleanedOutput.substring(0, 50)}...`,
+                );
+              }
+            } catch (cleaningError) {
+              logger.debug(
+                `Error cleaning output: ${cleaningError}`,
+              );
+              // Continue with original output if cleaning fails
+            }
+
+            // Create knowledge source from raw output
+            sources.push({
+              id: `raw-${result.tool_call_id || `call-${index}`}-${Date.now()}`,
+              type: 'raw_tool_result',
+              title: `Tool Result ${index + 1}`,
+              content: cleanedOutput.substring(0, 10000), // Limit length to prevent excessive content
+              confidence: 0.6, // Lower confidence for raw parsing
+              timestamp: now,
+              metadata: {
+                phase: phaseName,
+                toolName:
+                  result.name ||
+                  result.tool_call_id ||
+                  'unknown_tool',
+                toolCallId:
+                  result.tool_call_id || `call-${index}`,
+                extractionMethod: 'raw_output_extraction',
+                parsingError:
+                  e instanceof Error
+                    ? e.message
+                    : 'Unknown error',
+              },
+            });
+
+            logger.debug(
+              `Added knowledge source from raw output: "Tool Result ${index + 1}" (${cleanedOutput.length} chars)`,
+            );
+          }
+        }
+      });
+    }
+
+    // If we still have no sources but have knowledge, create a single source
+    if (sources.length === 0 && knowledge.length > 0) {
+      logger.info(
+        `No structured sources extracted, creating fallback source from full knowledge text (${knowledge.length} chars)`,
+      );
+
+      sources.push({
+        id: `${phaseName.toLowerCase().replace(/\s+/g, '-')}-full-${Date.now()}`,
+        type: 'full_knowledge',
+        title: phaseName,
+        content: knowledge,
+        confidence: 0.8,
+        timestamp: now,
+        metadata: {
+          phase: phaseName,
+          extractionMethod: 'full_content',
+        },
+      });
+    }
+
+    logger.info(
+      `Extracted ${sources.length} knowledge sources with total content length: ${sources.reduce((sum, source) => sum + source.content.length, 0)} chars`,
+    );
+    return sources;
+  } catch (error) {
+    logger.error(
+      `Error extracting knowledge sources: ${error instanceof Error ? error.message : 'Unknown error'}`,
+    );
+    logger.error(
+      error instanceof Error && error.stack
+        ? error.stack
+        : 'No stack trace available',
+    );
+
+    // Return a fallback source with the full knowledge
+    if (knowledge.length > 0) {
+      return [
+        {
+          id: `fallback-${Date.now()}`,
+          type: 'fallback',
+          title: `${phaseName} Knowledge`,
+          content: knowledge,
+          confidence: 0.5, // Lower confidence for fallback
+          timestamp: now,
+          metadata: {
+            phase: phaseName,
+            extractionMethod: 'fallback',
+            error:
+              error instanceof Error
+                ? error.message
+                : 'Unknown error',
+          },
+        },
+      ];
+    }
+
+    return [];
+  }
+}
+
+/**
+ * Extract a concise summary from the synthesized knowledge
+ */
+export function extractKnowledgeSummary(knowledge: string): string {
+  try {
+    // Look for sections with summary-like titles
+    const summaryPatterns = [
+      /EXECUTIVE\s+SUMMARY:([^#]+)/i,
+      /SUMMARY:([^#]+)/i,
+      /KEY\s+FINDINGS:([^#]+)/i,
+      /CORE\s+KNOWLEDGE:([^#]+)/i,
+      /SPECIFIC\s+ANSWER:([^#]+)/i,  // Added for synthesis pattern
+    ];
+
+    for (const pattern of summaryPatterns) {
+      const match = knowledge.match(pattern);
+      if (match && match[1] && match[1].trim().length > 50) {
+        return match[1].trim();
+      }
+    }
+
+    // If no summary found, try to take the first substantial paragraph
+    const paragraphs = knowledge.split('\n\n');
+    for (const paragraph of paragraphs) {
+      if (
+        paragraph.trim().length > 100 &&
+        paragraph.trim().length < 1000
+      ) {
+        return paragraph.trim();
+      }
+    }
+
+    // If still no suitable summary, take the first 500 characters as a last resort
+    if (knowledge.length > 0) {
+      return (
+        knowledge.trim().substring(0, 500) +
+        (knowledge.length > 500 ? '...' : '')
+      );
+    }
+
+    return '';
+  } catch (error) {
+    logger.error('Error extracting knowledge summary:', error);
+    return knowledge.length > 0 ? knowledge.substring(0, 300) + '...' : '';
+  }
+}
+
+/**
+ * Process the gathered knowledge into a structured format that directly addresses the user query
+ * Handles multiple result formats with improved robustness
+ *
+ * @param knowledge - The gathered text-based knowledge
+ * @param toolResults - Array of tool results from API calls
+ * @param userQuery - The original user query to contextualize the knowledge
+ * @returns Formatted knowledge string
+ */
+export function processGatheredKnowledge(
+  knowledge: string,
+  toolResults: any[],
+  userQuery = '',
+): string {
+  logger.info(
+    `Processing gathered knowledge: ${knowledge ? knowledge.length : 0} chars of text, ${toolResults ? toolResults.length : 0} tool results`,
+  );
+
+  // If knowledge is empty, extract from tool results
+  if (!knowledge || knowledge.trim().length === 0) {
+    logger.info(
+      `No text knowledge provided, attempting to extract from ${toolResults?.length || 0} tool results`,
+    );
+
+    // Track what we extract for detailed logging
+    const extractionResults: {
+      source: string;
+      format: string;
+      contentLength: number;
+    }[] = [];
+
+    const extractedKnowledge = toolResults
+      .map((result, index) => {
+        try {
+          // Check if output is valid
+          if (
+            !result.output ||
+            typeof result.output !== 'string' ||
+            result.output.trim() === ''
+          ) {
+            logger.debug(
+              `Tool result ${index} has empty output, skipping`,
+            );
+            return '';
+          }
+
+          // Try to parse as JSON
+          const parsedOutput = JSON.parse(result.output);
+
+          // CASE 1: Handle array format (the actual format being returned by API)
+          if (Array.isArray(parsedOutput)) {
+            const extractedContent = parsedOutput
+              .map((item) => {
+                // Ensure we have valid content
+                if (
+                  !item ||
+                  !item.content ||
+                  typeof item.content !== 'string'
+                ) {
+                  return '';
+                }
+
+                // Format with title if available
+                const title =
+                  item.metadata?.title || item.title;
+                if (title) {
+                  return `## ${title}\n\n${item.content}`;
+                }
+                return item.content;
+              })
+              .filter(Boolean) // Remove empty content
+              .join('\n\n');
+
+            // Track what we extracted
+            if (extractedContent) {
+              extractionResults.push({
+                source: `tool_${index}`,
+                format: 'array_format',
+                contentLength: extractedContent.length,
+              });
+            }
+
+            logger.debug(
+              `Extracted ${extractedContent.length} chars from array result with ${parsedOutput.length} items`,
+            );
+            return extractedContent;
+          }
+
+          // CASE 2: Handle success/results format (legacy format)
+          else if (parsedOutput.success && parsedOutput.results) {
+            const extractedContent = parsedOutput.results
+              .map((r: any) => {
+                // Ensure we have valid content
+                if (
+                  !r ||
+                  !r.content ||
+                  typeof r.content !== 'string'
+                ) {
+                  return '';
+                }
+
+                // Format with title if available
+                if (r.title) {
+                  return `## ${r.title}\n\n${r.content}`;
+                }
+                return r.content;
+              })
+              .filter(Boolean) // Remove empty content
+              .join('\n\n');
+
+            // Track what we extracted
+            if (extractedContent) {
+              extractionResults.push({
+                source: `tool_${index}`,
+                format: 'success_results_format',
+                contentLength: extractedContent.length,
+              });
+            }
+
+            logger.debug(
+              `Extracted ${extractedContent.length} chars from success/results format with ${parsedOutput.results.length} results`,
+            );
+            return extractedContent;
+          }
+
+          // CASE 3: Handle direct content object
+          else if (
+            parsedOutput.content &&
+            typeof parsedOutput.content === 'string'
+          ) {
+            const title = parsedOutput.title;
+            const extractedContent = title
+              ? `## ${title}\n\n${parsedOutput.content}`
+              : parsedOutput.content;
+
+            // Track what we extracted
+            if (extractedContent) {
+              extractionResults.push({
+                source: `tool_${index}`,
+                format: 'direct_content_object',
+                contentLength: extractedContent.length,
+              });
+            }
+
+            logger.debug(
+              `Extracted ${extractedContent.length} chars from direct content object`,
+            );
+            return extractedContent;
+          }
+
+          // CASE 4: Try to find content in any property with a string value
+          else if (
+            typeof parsedOutput === 'object' &&
+            parsedOutput !== null
+          ) {
+            // Look for potential content properties by common names
+            const contentFields = [
+              'content',
+              'text',
+              'information',
+              'data',
+              'body',
+              'description',
+            ];
+            const titleFields = [
+              'title',
+              'name',
+              'heading',
+              'subject',
+              'topic',
+            ];
+
+            // Try each content field name
+            for (const field of contentFields) {
+              if (
+                parsedOutput[field] &&
+                typeof parsedOutput[field] === 'string' &&
+                parsedOutput[field].length > 0
+              ) {
+                // Look for a title
+                let title = null;
+                for (const titleField of titleFields) {
+                  if (
+                    parsedOutput[titleField] &&
+                    typeof parsedOutput[titleField] ===
+                      'string'
+                  ) {
+                    title = parsedOutput[titleField];
+                    break;
+                  }
+                }
+
+                const extractedContent = title
+                  ? `## ${title}\n\n${parsedOutput[field]}`
+                  : parsedOutput[field];
+
+                // Track what we extracted
+                if (extractedContent) {
+                  extractionResults.push({
+                    source: `tool_${index}`,
+                    format: `object_field_${field}`,
+                    contentLength: extractedContent.length,
+                  });
+                }
+
+                logger.debug(
+                  `Extracted ${extractedContent.length} chars from object field "${field}"`,
+                );
+                return extractedContent;
+              }
+            }
+          }
+
+          // No recognized format
+          logger.debug(
+            `Unrecognized format in tool result ${index}, unable to extract content`,
+          );
+          return '';
+        } catch (error) {
+          // Parse error - try to extract text directly if possible
+          logger.warn(
+            `Error parsing tool result ${index}: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          );
+
+          // Try to extract readable content even from invalid JSON
+          if (
+            typeof result.output === 'string' &&
+            result.output.length > 0
+          ) {
+            try {
+              // Try to extract content from potentially malformed JSON
+              let extractedText = '';
+
+              // Look for content pattern in string
+              if (result.output.includes('"content":')) {
+                const contentRegex =
+                  /"content"\s*:\s*"([^"]*)"/;
+                const match = contentRegex.exec(result.output);
+                if (match && match[1]) {
+                  extractedText = match[1];
+                  logger.debug(
+                    `Extracted content using regex from malformed JSON: ${extractedText.substring(0, 50)}...`,
+                  );
+                }
+              }
+
+              // If that fails, clean obvious JSON syntax
+              if (!extractedText) {
+                extractedText = result.output
+                  .replace(/[\[\]{}]/g, ' ') // Remove brackets
+                  .replace(/"[^"]*":/g, '') // Remove property names
+                  .replace(/,/g, ' ') // Replace commas with spaces
+                  .replace(/"/g, '') // Remove quotes
+                  .replace(/\s+/g, ' ') // Normalize whitespace
+                  .trim();
+                logger.debug(
+                  `Cleaned JSON syntax: ${extractedText.substring(0, 50)}...`,
+                );
+              }
+
+              // Track what we extracted
+              if (extractedText && extractedText.length > 20) {
+                // Minimum meaningful length
+                extractionResults.push({
+                  source: `tool_${index}`,
+                  format: 'raw_text_extraction',
+                  contentLength: extractedText.length,
+                });
+
+                // Only return if we have something substantial
+                return extractedText;
+              }
+            } catch (cleaningError) {
+              logger.debug(
+                `Error cleaning malformed output: ${cleaningError}`,
+              );
+            }
+          }
+
+          // Failed to extract or clean
+          return '';
+        }
+      })
+      .filter(Boolean) // Remove empty results
+      .join('\n\n'); // Join with double line breaks
+
+    // Log extraction results for debugging
+    if (extractionResults.length > 0) {
+      logger.info(
+        `Successfully extracted knowledge from ${extractionResults.length} sources:`,
+      );
+      extractionResults.forEach((result) => {
+        logger.info(
+          `- Source: ${result.source}, Format: ${result.format}, Length: ${result.contentLength} chars`,
+        );
+      });
+    } else {
+      logger.warn('Failed to extract any knowledge from tool results');
+    }
+
+    // If we have extracted knowledge, format it with the query
+    if (extractedKnowledge && extractedKnowledge.trim().length > 0) {
+      logger.info(
+        `Formatting ${extractedKnowledge.length} chars of extracted knowledge with user query`,
+      );
+
+      // Format with the specific query for context
+      return `# GATHERED KNOWLEDGE\n\nInformation specific to query: "${userQuery}"\n\n${extractedKnowledge}`;
+    }
+
+    // No knowledge could be extracted
+    logger.warn('No knowledge could be extracted from tool results');
+    return '';
+  }
+
+  // If knowledge already has the appropriate heading with the query, return as is
+  if (
+    knowledge.includes('GATHERED KNOWLEDGE') &&
+    knowledge.includes(userQuery) &&
+    userQuery.length > 0
+  ) {
+    logger.info(
+      `Knowledge already properly formatted with query reference, returning as is (${knowledge.length} chars)`,
+    );
+    return knowledge;
+  }
+
+  // Format the knowledge with the user query for better context
+  logger.info(
+    `Formatting ${knowledge.length} chars of existing knowledge with user query`,
+  );
+
+  // Organize with clear headers
+  const formattedKnowledge = `# GATHERED KNOWLEDGE\n\nInformation specific to query: "${userQuery}"\n\n${knowledge}`;
+
+  return formattedKnowledge;
+}
+
+/**
+ * Enhanced generateClaudeResponseWithTools function that properly handles 
+ * the two-phase approach and ensures knowledge is incorporated in response
+ */
+export async function generateClaudeResponseWithTools(
+  systemMessage: string,
+  messages: any[],
+  attachments: MessageAttachment[] = [],
+  text: string,
+  streamingCallbacks: StreamingOptions = {},
+  // New parameters for two-phase approach
+  threadId = '',
+  intentData?: IntentClassification,
+  clientDetails?: ClientDetails | null,
+  messageId?: string
+): Promise<ExtendedThreadResponse> {
+  const startTime = Date.now();
+  logger.info(
+    `Generating Claude response with enhanced two-phase approach - Start time: ${new Date().toISOString()}`,
+  );
+
+  try {
+    let gatheredKnowledge = '';
+    let knowledgeSources: KnowledgeSource[] = [];
+    let knowledgeToolResults: any[] = [];
+    let knowledgeSummary = '';
+
+    // Extract chatId from threadId (they're the same in this implementation)
+    const chatId = threadId;
+
+    // PHASE 1: Check if we need to wait for knowledge gathering to complete
+    // Only relevant if messageId is provided and stream service is being used
+    if (messageId) {
+      logger.info(`Checking if we need to wait for knowledge gathering for message ${messageId}`);
+      
+      // Wait for knowledge gathering to complete if it's in progress
+      const knowledgeComplete = await streamingService.waitForKnowledgeCompletion(messageId);
+      
+      if (knowledgeComplete) {
+        logger.info(`Knowledge gathering is complete for message ${messageId}, retrieving knowledge`);
+        
+        // Retrieve gathered knowledge
+        const knowledgeData = await streamingService.getGatheredKnowledge(messageId);
+        gatheredKnowledge = knowledgeData.gatheredKnowledge;
+        knowledgeSummary = knowledgeData.knowledgeSummary;
+        knowledgeSources = knowledgeData.knowledgeSources;
+        
+        logger.info(`Retrieved ${gatheredKnowledge.length} chars of knowledge for response generation`);
+      } else {
+        logger.warn(`Knowledge gathering did not complete in time for message ${messageId}`);
+      }
+    }
+    
+    // PHASE 2: Enhance system message with gathered knowledge
+    let enhancedSystemMessage = systemMessage;
+    
+    // Only add knowledge if it's substantial (more than just headings)
+    if (gatheredKnowledge && gatheredKnowledge.length > 100) {
+      logger.info(`Enhancing system message with ${gatheredKnowledge.length} chars of gathered knowledge`);
+      
+      // Format knowledge for optimal Claude usage with clear separators and structured format
+      enhancedSystemMessage += `\n\n=== GATHERED KNOWLEDGE FOR THIS QUERY ===\n${gatheredKnowledge}\n=== END GATHERED KNOWLEDGE ===\n\n`;
+      
+      // If we have a knowledge summary, add it separately
+      if (knowledgeSummary && knowledgeSummary.length > 0) {
+        enhancedSystemMessage += `\n=== KNOWLEDGE SUMMARY ===\n${knowledgeSummary}\n=== END KNOWLEDGE SUMMARY ===\n\n`;
+      }
+      
+      // Add specific instructions for using the knowledge
+      enhancedSystemMessage += `\nIMPORTANT: Base your response on the gathered knowledge above. Start your response by directly addressing the query using this knowledge. Do not mention that you're using "gathered knowledge" - simply incorporate the information naturally in your response.`;
+    } else {
+      logger.info(`No substantial knowledge to add to system message`);
+    }
+
+    // PHASE 3: Response Generation
+    // Prepare API parameters for response phase
+
+	// ONLY GET ACTION TOOLS (FOR NOW.... We can later provide knowledge tools for more knowledge aswell.)
+    const actionTools = getActionTools();
+    const claudeTools = claudeService.convertToolsToClaudeFormat(actionTools);
+
+    const apiParams = {
+      model: process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219',
+      max_tokens: parseInt(process.env.CLAUDE_MAX_TOKENS || '50000', 10),
+      messages: messages,
+      system: enhancedSystemMessage,
+      temperature: 0.7,
+      tools: claudeTools.length > 0 ? claudeTools : undefined,
+    };
+
+    logger.info(
+      `Starting response generation phase with ${claudeTools.length} action tools and ${gatheredKnowledge ? 'with' : 'without'} knowledge enhancement`,
+    );
 
 	logger.info(
-		`Generating Claude response with tools - Start time: ${new Date().toISOString()}`,
+	  `API Parameters for response generation: ${JSON.stringify(apiParams, null, 2)}`,
 	);
-
-	try {
-		while (iteration < maxIterations) {
-			iteration++;
-			logger.info(
-				`Processing iteration ${iteration} of ${maxIterations}`,
-			);
-
-			// Prepare API parameters
-			const allTools = getAllTools();
-			const claudeTools =
-				claudeService.convertToolsToClaudeFormat(allTools);
-			const apiParams = {
-				model: process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219',
-				max_tokens: parseInt(
-					process.env.CLAUDE_MAX_TOKENS || '50000',
-					10,
-				),
-				messages: conversationHistory,
-				system: systemMessage,
-				temperature: 0.7,
-				tools: claudeTools.length > 0 ? claudeTools : undefined,
-			};
-
-			// Stream the response
-			let currentResponseText = '';
-			let currentToolCalls: ClaudeToolCall[] = [];
-
-			// Create a promise to handle the complete streaming response
-			const streamCompletePromise = new Promise<{
-				text: string;
-				toolCalls: ClaudeToolCall[];
-			}>((resolve, reject) => {
-				// Enhanced callbacks with reliable state tracking
-				const enhancedStreamingOptions: StreamingOptions = {
-					onStart: () => {
-						logger.info(
-							`Starting Claude API call for iteration ${iteration}`,
-						);
-
-						// Only trigger onStart callback for the first iteration
-						if (streamingCallbacks.onStart && iteration === 1) {
-							streamingCallbacks.onStart();
-						}
-					},
-
-					onChunk: (
-						chunk: string,
-						fullText: string,
-						isFollowUp?: boolean,
-					) => {
-						currentResponseText = fullText;
-
-						// For follow-up responses (after tools), notify specially
-						if (iteration > 1 && streamingCallbacks.onChunk) {
-							// Use true for isFollowUp parameter on iterations > 1
-							streamingCallbacks.onChunk(
-								chunk,
-								accumulatedText + '\n\n' + fullText,
-								true,
-							);
-						} else if (streamingCallbacks.onChunk) {
-							streamingCallbacks.onChunk(chunk, fullText);
-						}
-					},
-
-					onToolCall: (toolCall) => {
-						toolCallsFound = true;
-						currentToolCalls.push({ ...toolCall });
-
-						logger.info(
-							`Tool call detected: ${toolCall.name} (ID: ${toolCall.id})`,
-						);
-
-						if (streamingCallbacks.onToolCall) {
-							streamingCallbacks.onToolCall(toolCall);
-						}
-					},
-
-					onToolCallUpdate: (toolCall) => {
-						// Update the tool call in our tracked list
-						const index = currentToolCalls.findIndex(
-							(tc) => tc.id === toolCall.id,
-						);
-						if (index >= 0) {
-							currentToolCalls[index] = { ...toolCall };
-						}
-
-						if (streamingCallbacks.onToolCallUpdate) {
-							streamingCallbacks.onToolCallUpdate(toolCall);
-						}
-					},
-
-					onToolCallComplete: (toolCall) => {
-						// Update the tool call status
-						const index = currentToolCalls.findIndex(
-							(tc) => tc.id === toolCall.id,
-						);
-						if (index >= 0) {
-							currentToolCalls[index] = {
-								...toolCall,
-								status: 'ready',
-							};
-						} else {
-							currentToolCalls.push({
-								...toolCall,
-								status: 'ready',
-							});
-						}
-
-						logger.info(
-							`Tool call completed: ${toolCall.name} (ID: ${toolCall.id})`,
-						);
-
-						if (streamingCallbacks.onToolCallComplete) {
-							streamingCallbacks.onToolCallComplete(toolCall);
-						}
-					},
-
-					onComplete: async (fullMessage) => {
-						// Extract content from the message
-						const responseText = claudeService.extractTextContent(
-							fullMessage.content,
-						);
-						const toolCalls = claudeService.extractToolCalls(
-							fullMessage.content,
-						);
-
-						if (streamingCallbacks.onComplete) {
-							streamingCallbacks.onComplete(fullMessage);
-						}
-
-						// Resolve with the extracted content
-						resolve({
-							text: responseText,
-							toolCalls: toolCalls,
-						});
-					},
-
-					onError: (error) => {
-						logger.error(
-							`Error in Claude API call (iteration ${iteration}):`,
-							error,
-						);
-
-						if (streamingCallbacks.onError) {
-							streamingCallbacks.onError(error);
-						}
-
-						reject(error);
-					},
-				};
-
-				// Make the actual API call with streaming
-				claudeService
-					.streamMessage(apiParams, enhancedStreamingOptions)
-					.catch((error) => {
-						logger.error('Error in streamMessage call:', error);
-						reject(error);
-					});
-			});
-
-			// Wait for this round to complete
-			const result = await streamCompletePromise;
-			const responseText = result.text;
-			currentToolCalls = result.toolCalls;
-
-			// Accumulate text from this iteration (with separator if not first)
-			if (responseText) {
-				accumulatedText += (iteration > 1 ? '\n\n' : '') + responseText;
-			}
-
-			// Check if we need to process tool calls
-			if (currentToolCalls.length === 0) {
-				logger.info(
-					`No tool calls in iteration ${iteration}; exiting loop`,
-				);
-				break;
-			}
-
-			toolCallsFound = true;
-			logger.info(
-				`Processing ${currentToolCalls.length} tool calls in iteration ${iteration}`,
-			);
-
-			// Process tool calls with enhanced error handling
-			let toolResults;
-			try {
-				const processResult = await processToolResults(
-					currentToolCalls,
-					attachments,
-					text,
-					iteration === 1
-						? streamingCallbacks
-						: {
-								// For subsequent iterations, we handle follow-up differently to avoid duplicate notifications
-								onStart: streamingCallbacks.onStart,
-								onChunk: streamingCallbacks.onChunk
-									? (chunk, fullText) =>
-											streamingCallbacks.onChunk!(
-												chunk,
-												fullText,
-												true,
-											)
-									: undefined,
-								onToolCall: streamingCallbacks.onToolCall,
-								onToolCallUpdate:
-									streamingCallbacks.onToolCallUpdate,
-								onToolCallComplete:
-									streamingCallbacks.onToolCallComplete,
-								onError: streamingCallbacks.onError,
-							},
-				);
-
-				toolResults = processResult.toolResults;
-
-				// Only capture UI controls from the first iteration
-				if (iteration === 1) {
-					uiControlCommands = processResult.uiControlCommands;
-				}
-			} catch (error) {
-				logger.error(
-					`Error processing tool calls in iteration ${iteration}:`,
-					error,
-				);
-				// Continue with empty tool results rather than failing completely
-				toolResults = currentToolCalls.map((tc) => ({
-					tool_call_id: tc.id,
-					output: JSON.stringify({
-						success: false,
-						error: `Failed to process tool call: ${error instanceof Error ? error.message : String(error)}`,
-					}),
-				}));
-			}
-
-			// Signal that we're starting a follow-up if this isn't the first iteration
-			if (iteration > 1 && streamingCallbacks.onFollowUpStart) {
-				streamingCallbacks.onFollowUpStart();
-			}
-
-			// Prepare for next iteration by updating conversation history
-			const assistantContent: ({ type: string } & Record<string, any>)[] =
-				[{ type: 'text', text: responseText }];
-
-			if (currentToolCalls.length > 0) {
-				currentToolCalls.forEach((tc) => {
-					assistantContent.push({
-						type: 'tool_use',
-						id: tc.id,
-						name: tc.name,
-						input: tc.input,
-					});
-				});
-			}
-
-			// Add assistant message with text and tool calls
-			conversationHistory.push({
-				role: 'assistant',
-				content: assistantContent,
-			});
-
-			// Add tool results as user message
-			if (toolResults && toolResults.length > 0) {
-				const toolResultsMessage = {
-					role: 'user',
-					content: toolResults.map((result: any) => ({
-						type: 'tool_result',
-						tool_use_id: result.tool_call_id,
-						content: result.output,
-					})),
-				};
-
-				conversationHistory.push(toolResultsMessage);
-			}
-		}
-
-		// If we reached max iterations, add a note to the response
-		if (iteration >= maxIterations) {
-			logger.warn(`Maximum iterations (${maxIterations}) reached`);
-			accumulatedText +=
-				"\n\nI've reached the maximum number of tool call iterations. If you need more processing, please follow up with another question.";
-		}
-
-		// Handle final completion for multi-iteration sequences
-		if (iteration > 1 && streamingCallbacks.onFollowUpComplete) {
-			// Create a final message structure to pass to the callback
-			const finalMessage = {
-				id: 'final-message',
-				content: [{ type: 'text', text: accumulatedText }],
-				role: 'assistant',
-			};
-
-			streamingCallbacks.onFollowUpComplete(finalMessage as any);
-		}
-
-		logger.info(
-			`Response generation complete in ${Date.now() - startTime}ms with ${iteration} iterations`,
-		);
-
-		return {
-			responseText: accumulatedText.trim(),
-			uiControlCommands,
-		};
-	} catch (error) {
-		logger.error('Error generating Claude response with tools:', error);
-		throw error;
-	}
-}
-
-/**
- * Format messages for Claude API, handling special content types
- */
-function formatMessagesWithAttachments(
-	messages: ChatCompletionMessageParam[],
-	attachmentBlocks: any[] = [],
-): any[] {
-	if (!messages || messages.length === 0) {
-		logger.debug('No messages to format');
-		return [];
-	}
-
+	// Log the Entire System Prompt and Messages.
 	logger.info(
-		`Formatting ${messages.length} messages with ${attachmentBlocks.length} attachment blocks`,
+		`
+		Complete System Message: ${enhancedSystemMessage}
+		Messages: ${JSON.stringify(messages, null, 2)}
+		`
 	);
 
-	// Log message roles for context
-	const messageRoles = messages.map((m) => m.role);
-	logger.debug(`Message roles: ${JSON.stringify(messageRoles)}`);
+    // Create local variables to track response
+    let currentResponseText = '';
+    const currentToolCalls: ClaudeToolCall[] = [];
+    let toolCallPositions: ToolCallPosition[] = [];
+    let uiControlCommands: any[] | null = null;
+    let toolResults: any[] = [];
 
-	// Filter out system messages which need special handling
-	const nonSystemMessages = messages.filter(
-		(msg) => msg.role !== 'system' && msg.role !== 'tool',
-	);
+    // Enhanced callbacks that support two-phase approach
+    const enhancedStreamingOptions: StreamingOptions = {
+      onStart: () => {
+        logger.info(`Starting response phase`);
 
-	logger.debug(`Filtered to ${nonSystemMessages.length} non-system messages`);
+        // Only trigger onStart callback if provided
+        if (streamingCallbacks.onStart) {
+          streamingCallbacks.onStart();
+        }
+      },
 
-	// Format messages as Claude expects
-	const claudeMessages = nonSystemMessages.map((message, index) => {
-		const isLastUserMessage =
-			index === nonSystemMessages.length - 1 && message.role === 'user';
-		const role = message.role === 'assistant' ? 'assistant' : 'user';
+      onChunk: (chunk: string, fullText: string) => {
+        currentResponseText = fullText;
 
-		// For the last user message, include attachments
-		if (isLastUserMessage && attachmentBlocks.length > 0) {
-			logger.info(
-				`Adding ${attachmentBlocks.length} attachment blocks to last user message`,
-			);
+        // Forward to original callback if provided
+        if (streamingCallbacks.onChunk) {
+          streamingCallbacks.onChunk(chunk, fullText);
+        }
+      },
 
-			// Log attachment types
-			const blockTypes = attachmentBlocks.map(
-				(block) => block.type || 'unknown',
-			);
-			logger.debug(
-				`Attachment block types: ${JSON.stringify(blockTypes)}`,
-			);
+      onToolCall: (toolCall) => {
+        // Track tool calls
+        currentToolCalls.push({ ...toolCall });
 
-			const formattedMessage = {
-				role,
-				content: formatMessageWithContentBlocks(
-					message.content || '',
-					attachmentBlocks,
-				),
-			};
+        // Forward to original callback for visible action tools
+        if (streamingCallbacks.onToolCall) {
+          streamingCallbacks.onToolCall(toolCall);
+        }
+      },
 
-			// Log structure of formatted message
-			if (Array.isArray(formattedMessage.content)) {
-				logger.debug(
-					`Formatted message with ${formattedMessage.content.length} content blocks`,
-				);
+      onToolCallUpdate: (toolCall) => {
+        // Update tracked tool call
+        const index = currentToolCalls.findIndex(
+          (tc) => tc.id === toolCall.id,
+        );
+        if (index >= 0) {
+          currentToolCalls[index] = { ...toolCall };
+        }
 
-				// Log each content block type
-				const contentTypes = formattedMessage.content.map(
-					(block) => block.type || 'unknown',
-				);
-				logger.debug(
-					`Content block types: ${JSON.stringify(contentTypes)}`,
-				);
-			} else {
-				logger.debug('Formatted message with simple string content');
-			}
+        // Forward to original callback for visible action tools
+        if (streamingCallbacks.onToolCallUpdate) {
+          streamingCallbacks.onToolCallUpdate(toolCall);
+        }
+      },
 
-			return formattedMessage;
-		}
+      onToolCallComplete: (toolCall) => {
+        // Update tracked tool call status
+        const index = currentToolCalls.findIndex(
+          (tc) => tc.id === toolCall.id,
+        );
+        if (index >= 0) {
+          currentToolCalls[index] = {
+            ...toolCall,
+            status: 'ready',
+          };
+        } else {
+          currentToolCalls.push({
+            ...toolCall,
+            status: 'ready',
+          });
+        }
 
-		// Otherwise just use the text content
-		logger.debug(
-			`Standard message format for ${role} message at index ${index}`,
-		);
-		return {
-			role,
-			content: message.content || '',
-		};
-	});
+        // Forward to original callback for visible action tools
+        if (streamingCallbacks.onToolCallComplete) {
+          streamingCallbacks.onToolCallComplete(toolCall);
+        }
+      },
 
-	logger.info(`Formatted ${claudeMessages.length} messages for Claude API`);
+      onComplete: async (fullMessage) => {
+        // Extract text content for the final response
+        if (fullMessage && fullMessage.content) {
+          currentResponseText = claudeService.extractTextContent(
+            fullMessage.content,
+          );
 
-	return claudeMessages.map((msg) => {
-		// For structured content (arrays)
-		if (Array.isArray(msg.content)) {
-			// Validate and fix each block
-			const validContent = msg.content.filter((block) => {
-				if (!block) return false;
-				if (
-					block.type === 'text' &&
-					(!block.text || block.text.trim() === '')
-				)
-					return false;
-				return true;
-			});
+          // Extract tool calls if content is an array
+          const toolCalls =
+            Array.isArray(fullMessage.content)
+              ? claudeService.extractToolCalls(fullMessage.content)
+              : [];
 
-			// If all blocks were filtered out, add a placeholder
-			if (validContent.length === 0) {
-				logger.warn(
-					`Message had all invalid content blocks, adding placeholder`,
-				);
-				return {
-					...msg,
-					content: [{ type: 'text', text: 'Processing request...' }],
-				};
-			}
+          // Process any tool calls that were found
+          if (toolCalls && toolCalls.length > 0) {
+            try {
+              logger.info(
+                `Processing ${toolCalls.length} tool calls from response`,
+              );
+              const processResult = await processToolResults(
+                toolCalls,
+                attachments,
+                text,
+                {}, // No streaming callbacks needed
+              );
 
-			return { ...msg, content: validContent };
-		}
+              toolResults = processResult.toolResults || [];
+              uiControlCommands = processResult.uiControlCommands;
+              
+              logger.info(
+                `Successfully processed tool calls, got ${toolResults.length} results`,
+              );
+            } catch (toolError) {
+              logger.error(
+                `Error processing tool results during completion: ${toolError}`,
+                toolError,
+              );
+            }
+          }
+        }
 
-		// For string content
-		if (
-			typeof msg.content === 'string' &&
-			(!msg.content || msg.content.trim() === '')
-		) {
-			logger.warn(
-				`Final validation found empty string content, replacing with placeholder`,
-			);
-			return { ...msg, content: 'Processing request...' };
-		}
+        // Call original onComplete if provided
+        if (streamingCallbacks.onComplete) {
+          await streamingCallbacks.onComplete(fullMessage);
+        }
+      },
 
-		// Otherwise, keep as is
-		return msg;
-	});
+      onError: (error) => {
+        logger.error(`Error in Claude API response phase:`, error);
+
+        if (streamingCallbacks.onError) {
+          streamingCallbacks.onError(error);
+        }
+      },
+    };
+
+    // Make the API call with streaming
+    await claudeService.streamMessage(apiParams, enhancedStreamingOptions);
+
+    const totalDuration = Date.now() - startTime;
+    logger.info(
+      `Total response generation completed in ${totalDuration}ms`,
+    );
+
+    return {
+      responseText: currentResponseText.trim(),
+      uiControlCommands,
+      toolResults,
+      toolCallPositions,
+      knowledgeGathered: gatheredKnowledge.length > 0,
+      knowledgeToolResults: knowledgeToolResults.length,
+    } as ExtendedThreadResponse;
+  } catch (error) {
+    logger.error(
+      'Error generating Claude response with two-phase approach:',
+      error,
+    );
+    throw error;
+  }
 }
 
 /**
- * Generate response using Claude API with threading and context
- */
-async function generateClaudeResponse(
-	threadId: string,
-	expertPrompt: string,
-	attachments: MessageAttachment[] = [],
-	text = '',
-	intentClassification: IntentClassification,
-	formattedUserMessage: string,
-	streamingCallbacks: StreamingOptions = {},
-): Promise<ThreadResponse> {
-	const startTime = Date.now();
-
-	try {
-		logger.info(
-			`Generating Claude response for thread ${threadId} - Start time: ${new Date().toISOString()}`,
-		);
-		logger.debug(
-			`User message: ${text.substring(0, 100)}${text.length > 100 ? '...' : ''}`,
-		);
-		logger.debug(`Attachments: ${attachments.length}`);
-		logger.debug(
-			`Intent: ${intentClassification.primaryIntent}, Stage: ${intentClassification.transactionStage}`,
-		);
-
-		// Log expert prompt for context
-		logger.debug(`Expert prompt length: ${expertPrompt.length} characters`);
-		logger.debug(
-			`Expert prompt preview: ${expertPrompt.substring(0, 100)}...`,
-		);
-
-		// Get conversation history
-		logger.info(`Retrieving conversation history for thread ${threadId}`);
-		const conversationHistory =
-			await threadManager.getConversationHistory(threadId);
-		logger.info(
-			`Retrieved ${conversationHistory.length} conversation history messages`,
-		);
-
-		// Get client context if available
-		logger.info(`Retrieving client context for thread ${threadId}`);
-		const clientContextMessage =
-			await threadManager.getClientContextMessage(threadId);
-
-		if (clientContextMessage) {
-			logger.info(`Client context available for thread ${threadId}`);
-			logger.debug(
-				`Client context: ${
-					typeof clientContextMessage.content === 'string'
-						? clientContextMessage.content.substring(0, 100) + '...'
-						: 'Complex content structure'
-				}`,
-			);
-		} else {
-			logger.info(`No client context available for thread ${threadId}`);
-		}
-
-		// Prepare all messages
-		const allMessages: ChatCompletionMessageParam[] = [];
-
-		// Add client context if available
-		if (clientContextMessage) {
-			allMessages.push(clientContextMessage);
-			logger.debug(`Added client context message`);
-		}
-
-		// Add conversation history
-		allMessages.push(...conversationHistory);
-		logger.debug(
-			`Added ${conversationHistory.length} conversation history messages`,
-		);
-
-		// Add current user message
-		allMessages.push({
-			role: 'user',
-			content: formattedUserMessage,
-		});
-		logger.debug(
-			`Added current user message: ${formattedUserMessage.length} characters`,
-		);
-
-		// Process attachments to Claude format
-		let attachmentBlocks: any[] = [];
-		if (attachments && attachments.length > 0) {
-			try {
-				logger.info(
-					`Processing ${attachments.length} attachments for Claude API`,
-				);
-
-				// Log attachment types
-				const attachmentTypes = attachments.map((a) => a.type);
-				logger.debug(
-					`Attachment types: ${JSON.stringify(attachmentTypes)}`,
-				);
-
-				attachmentBlocks =
-					await convertAttachmentsToClaudeFormat(attachments);
-				logger.info(
-					`Converted ${attachmentBlocks.length} attachment blocks for Claude API`,
-				);
-
-				// Log attachment block types
-				const blockTypes = attachmentBlocks.map(
-					(block) => block.type || 'unknown',
-				);
-				logger.debug(
-					`Attachment block types: ${JSON.stringify(blockTypes)}`,
-				);
-			} catch (error) {
-				logger.error('Error processing attachments for Claude:', error);
-				logger.error(
-					'Error stack:',
-					error instanceof Error
-						? error.stack
-						: 'No stack trace available',
-				);
-				// Continue without attachments if there's an error
-			}
-		}
-
-		// Enhance the system prompt to encourage proper tool usage
-		let systemMessage = expertPrompt;
-
-		// Add specific instructions for tool usage
-		systemMessage += `\n\nWhen responding to questions about properties or clients, use the available tools:
-- For property searches, use the lookup_property_data tool
-- For client information management, use the manage_client_information tool
-- For document retrieval, use the retrieve_document_content tool
-- For UI controls, use the generate_ui_controls tool
-
-If updating client information, please confirm the specific changes made in your response.
-Always provide complete responses that fully address the user's query.`;
-
-		logger.debug(`Enhanced system message with tool usage instructions`);
-		logger.debug(
-			`Final system message length: ${systemMessage.length} characters`,
-		);
-
-		// Format messages for Claude API
-		logger.info(`Formatting ${allMessages.length} messages for Claude API`);
-		const claudeMessages = formatMessagesWithAttachments(
-			allMessages,
-			attachmentBlocks,
-		);
-		logger.info(
-			`Formatted ${claudeMessages.length} messages for Claude API`,
-		);
-
-		// Add message saving callback
-		const enhancedCallbacks: StreamingOptions = {
-			...streamingCallbacks,
-			onComplete: async (fullMessage) => {
-				logger.info(`Initial response complete callback received`);
-
-				if (streamingCallbacks.onComplete) {
-					streamingCallbacks.onComplete(fullMessage);
-				}
-			},
-			onFollowUpComplete: async (fullMessage) => {
-				logger.info(`Follow-up response complete callback received`);
-
-				// Save the final message to thread history
-				const responseText = claudeService.extractTextContent(
-					fullMessage.content,
-				);
-				logger.info(
-					`Saving follow-up response to thread history (${responseText.length} characters)`,
-				);
-
-				await threadManager.addMessageToThread(
-					threadId,
-					responseText,
-					'assistant',
-				);
-				logger.info(`Saved assistant message to thread ${threadId}`);
-
-				if (streamingCallbacks.onFollowUpComplete) {
-					streamingCallbacks.onFollowUpComplete(fullMessage);
-				}
-			},
-		};
-
-		// Generate response with tool processing
-		logger.info(`Calling generateClaudeResponseWithTools`);
-		const result = await generateClaudeResponseWithTools(
-			systemMessage,
-			claudeMessages,
-			attachments,
-			text,
-			enhancedCallbacks,
-		);
-
-		const totalDuration = Date.now() - startTime;
-		logger.info(
-			`Total AI response generation completed in ${totalDuration}ms`,
-		);
-
-		// Log response statistics
-		logger.info(
-			`Response text length: ${result.responseText.length} characters`,
-		);
-		logger.debug(
-			`Response preview: ${result.responseText.substring(0, 100)}...`,
-		);
-
-		// Add the assistant's response to the conversation history if not already done
-		if (!enhancedCallbacks.onFollowUpComplete) {
-			logger.info(
-				`Saving initial response to thread history (${result.responseText.length} characters)`,
-			);
-			await threadManager.addMessageToThread(
-				threadId,
-				result.responseText,
-				'assistant',
-			);
-			logger.info(`Saved assistant message to thread ${threadId}`);
-		}
-
-		return result;
-	} catch (error: any) {
-		const errorDuration = Date.now() - startTime;
-		logger.error(
-			`Error generating Claude response after ${errorDuration}ms:`,
-			error,
-		);
-		logger.error(
-			'Error stack:',
-			error instanceof Error ? error.stack : 'No stack trace available',
-		);
-
-		// Handle API overload errors
-		if (
-			error?.status === 529 ||
-			error?.error?.error?.type === 'overloaded_error'
-		) {
-			logger.error(
-				'Claude API overloaded after multiple retry attempts:',
-				error,
-			);
-
-			// Fallback response for overloaded API
-			const fallbackResponse =
-				"I apologize, but I'm currently experiencing high demand and couldn't process your request. Please try again in a moment.";
-
-			// Add fallback to thread history
-			logger.info(
-				`Saving fallback overload response to thread ${threadId}`,
-			);
-			await threadManager.addMessageToThread(
-				threadId,
-				fallbackResponse,
-				'assistant',
-			);
-
-			return { responseText: fallbackResponse, uiControlCommands: null };
-		}
-
-		// Handle general errors
-		logger.error('Error generating Claude response:', error);
-
-		// Create a context-aware fallback response
-		let fallbackResponse =
-			'I apologize, but I encountered an error processing your request.';
-
-		// Add more context based on the user's query
-		if (
-			text.toLowerCase().includes('client') ||
-			text.toLowerCase().includes('update')
-		) {
-			fallbackResponse +=
-				' It seems you wanted to update client information. Please try again with a specific request.';
-		} else if (
-			text.toLowerCase().includes('property') ||
-			text.toLowerCase().includes('home')
-		) {
-			fallbackResponse +=
-				' It seems you were asking about properties. Please try again with your question.';
-		} else {
-			fallbackResponse += ' Please try again in a moment.';
-		}
-
-		// Add fallback to thread history
-		logger.info(`Saving fallback error response to thread ${threadId}`);
-		await threadManager.addMessageToThread(
-			threadId,
-			fallbackResponse,
-			'assistant',
-		);
-
-		return { responseText: fallbackResponse, uiControlCommands: null };
-	}
-}
-
-/**
- * Generate AI response using the enhanced expert system
+ * Generate AI response using the enhanced expert system with advanced knowledge gathering
  * Primary entry point for the assistant service
  */
 export async function generateAIResponseForChat(
-	chatId: string,
-	text: string,
-	attachments: MessageAttachment[] = [],
-	streamingCallbacks: StreamingOptions = {},
-	userId?: string, // Add userId parameter
+  chatId: string,
+  text: string,
+  attachments: MessageAttachment[] = [],
+  streamingCallbacks: StreamingOptions = {},
+  userId?: string,
 ): Promise<AIResponse> {
-	const startTime = Date.now();
+  const startTime = Date.now();
 
-	try {
-		logger.info(
-			`Generating AI response for chat ${chatId}: ${text.substring(0, 50)}${text.length > 50 ? '...' : ''}`,
-		);
-		logger.info(`Attachments count: ${attachments.length}`);
+  try {
+    logger.info(
+      `Generating AI response for chat ${chatId}: ${text.substring(0, 50)}${text.length > 50 ? '...' : ''}`,
+    );
 
-		// Log attachment details if present
-		if (attachments.length > 0) {
-			const attachmentTypes = attachments.map((a) => a.type);
-			logger.debug(
-				`Attachment types: ${JSON.stringify(attachmentTypes)}`,
-			);
-		}
+    // Step 1: Get client context if available
+    const clientDetails =
+      await clientContextService.getClientDetailsForChat(chatId);
 
-		// Step 1: Get client context if available
-		logger.info(`Getting client context for chat ${chatId}`);
-		const clientDetails =
-			await clientContextService.getClientDetailsForChat(chatId);
+    // Step 2: Get or create the thread for this chat
+    const threadId = await threadManager.syncThreadWithChatHistory(chatId);
 
-		if (clientDetails) {
-			logger.info(`Client details available for chat ${chatId}`);
-			logger.debug(
-				`Client details: ${safeJsonStringify({
-					clientId: clientDetails.clientId,
-					hasName: !!clientDetails.name,
-					hasDetails: !!clientDetails.details,
-					// Include other non-sensitive fields
-				})}`,
-			);
-		} else {
-			logger.info(`No client details available for chat ${chatId}`);
-		}
+    // Step 3: Get conversation history for intent classification
+    const conversationHistory =
+      await threadManager.getConversationHistory(threadId);
 
-		// Step 2: Get or create the thread for this chat
-		logger.info(`Syncing thread with chat ${chatId}`);
-		const threadId = await threadManager.syncThreadWithChatHistory(chatId);
-		logger.info(`Using thread ${threadId} for chat ${chatId}`);
+    // Step 4: Classify user intent and transaction stage
+    const intentClassification = await classifyIntent(
+      text,
+      attachments,
+      conversationHistory.map((msg) => ({
+        role: msg.role,
+        content:
+          typeof msg.content === 'string'
+            ? msg.content
+            : 'Content unavailable',
+      })),
+    );
 
-		// Step 3: Get conversation history for intent classification
-		logger.info(`Getting conversation history for thread ${threadId}`);
-		const conversationHistory =
-			await threadManager.getConversationHistory(threadId);
-		logger.info(
-			`Retrieved ${conversationHistory.length} conversation history messages`,
-		);
+    // Step 5: Create expert prompt based on intent and client context
+    const expertPrompt = await createExpertPrompt(
+      text,
+      intentClassification,
+      clientDetails,
+      threadId,
+      userId,
+    );
 
-		// Step 4: Classify user intent and transaction stage
-		logger.info(
-			`Classifying intent for user message: ${text.substring(0, 50)}...`,
-		);
-		const intentClassification = await classifyIntent(
-			text,
-			attachments,
-			conversationHistory.map((msg) => ({
-				role: msg.role,
-				content:
-					typeof msg.content === 'string'
-						? msg.content
-						: 'Content unavailable',
-			})),
-		);
+    // Step 6: Format the user message with attachment details
+    const formattedUserMessage = formatUserMessage(text, attachments);
 
-		logger.info(
-			`Intent classification: ${intentClassification.primaryIntent}, Stage: ${intentClassification.transactionStage}`,
-		);
-		logger.debug(
-			`Intent details: ${safeJsonStringify(intentClassification)}`,
-		);
+    // Step 7: Add message to thread history before generating response
+    await threadManager.addMessageToThread(
+      threadId,
+      formattedUserMessage,
+      'user',
+    );
 
-		// Step 5: Create expert prompt based on intent and client context
-		logger.info(
-			`Creating expert prompt based on intent and client context`,
-		);
-		const expertPromptPromise = createExpertPrompt(
-			text,
-			intentClassification,
-			clientDetails,
-			threadId,
-			userId, // Pass the userId from the request
-		);
-		const expertPrompt = await expertPromptPromise;
-		logger.info(`Expert prompt created: ${expertPrompt.length} characters`);
-		logger.debug(
-			`Expert prompt preview: ${expertPrompt.substring(0, 100)}...`,
-		);
+    // Step 8: Check if we have a messageId from streaming callbacks for knowledge tracking
+    const messageId =
+      'messageId' in streamingCallbacks
+        ? (streamingCallbacks as any).messageId
+        : undefined;
 
-		// Step 6: Format the user message with attachment details
-		logger.info(`Formatting user message with attachment details`);
-		const formattedUserMessage = formatUserMessage(text, attachments);
-		logger.info(
-			`Formatted user message: ${formattedUserMessage.length} characters`,
-		);
-		logger.debug(
-			`Formatted message preview: ${formattedUserMessage.substring(0, 100)}...`,
-		);
+    // Step 9: Prepare all messages with context
+    const allMessages: ChatCompletionMessageParam[] = [];
+    const clientContextMessage =
+      await threadManager.getClientContextMessage(threadId);
 
-		// Step 7: Add message to thread history before generating response
-		// This ensures the message is recorded even if the response generation fails
-		logger.info(`Adding user message to thread ${threadId}`);
-		await threadManager.addMessageToThread(
-			threadId,
-			formattedUserMessage,
-			'user',
-		);
-		logger.info(`Added user message to thread ${threadId}`);
+    if (clientContextMessage) {
+      allMessages.push(clientContextMessage);
+    }
 
-		// Step 8: Generate response using Claude
-		logger.info(`Generating Claude response for thread ${threadId}`);
-		const result = await generateClaudeResponse(
-			threadId,
-			expertPrompt,
-			attachments,
-			text,
-			intentClassification,
-			formattedUserMessage,
-			streamingCallbacks,
-		);
-		logger.info(
-			`Claude response generated: ${result.responseText.length} characters`,
-		);
+    allMessages.push(...conversationHistory);
+    allMessages.push({
+      role: 'user',
+      content: formattedUserMessage,
+    });
 
-		// Process the AI response (adds prefix, extracts UI controls)
-		logger.info(`Processing AI response`);
-		// In generateAIResponseForChat around line 1151
-		const processedResponse = processAIResponse(
-			result.responseText,
-			result.uiControlCommands,
-			undefined, // toolResults parameter
-			result.toolCallPositions, // toolCallPositions parameter
-			attachments,
-			text,
-			intentClassification,
-		);
-		logger.info(
-			`Response processed: ${processedResponse.responseText.length} characters`,
-		);
-		logger.info(
-			`Processed UI controls: ${processedResponse.uiControlJSON ? 'YES' : 'NO'}`,
-		);
+    // Process attachments for Claude format
+    let attachmentBlocks = [];
+    if (attachments && attachments.length > 0) {
+      try {
+        attachmentBlocks =
+          await convertAttachmentsToClaudeFormat(attachments);
+      } catch (error) {
+        logger.error('Error processing attachments for Claude:', error);
+      }
+    }
 
-		const totalDuration = Date.now() - startTime;
-		logger.info(`Total request handling completed in ${totalDuration}ms`);
+    // Format the messages with attachment blocks
+    const claudeMessages = formatMessagesWithAttachments(
+      allMessages,
+      attachmentBlocks,
+    );
 
-		return processedResponse;
-	} catch (error) {
-		const errorDuration = Date.now() - startTime;
-		logger.error(
-			`Error generating AI response (after ${errorDuration}ms):`,
-			error,
-		);
-		logger.error(
-			'Error stack:',
-			error instanceof Error ? error.stack : 'No stack trace available',
-		);
+    // Generate response with knowledge integration
+    const result = await generateClaudeResponseWithTools(
+      expertPrompt,
+      claudeMessages,
+      attachments,
+      text,
+      streamingCallbacks,
+      threadId,
+      intentClassification,
+      clientDetails,
+      messageId // Pass messageId for knowledge integration
+    );
 
-		// Provide a graceful fallback response
-		const fallbackResponse = {
-			responseText:
-				'I apologize, but I encountered an issue processing your request. This might be due to temporary system constraints. Could you please try again in a moment?',
-			uiControlJSON: null,
-		};
+    // Process the AI response
+    const processedResponse = {
+      responseText: result.responseText,
+      uiControlJSON: result.uiControlCommands 
+        ? JSON.stringify({
+            commands: result.uiControlCommands,
+            metadata: {
+              generatedAt: new Date().toISOString(),
+              intent: intentClassification?.primaryIntent || 'unknown',
+              knowledgeGathered: result.knowledgeGathered || false,
+              userQueryLength: text?.length || 0,
+            },
+          })
+        : null,
+    };
 
-		logger.info(
-			`Returning fallback response: ${fallbackResponse.responseText}`,
-		);
+    // Add the assistant's response to conversation history
+    await threadManager.addMessageToThread(
+      threadId,
+      processedResponse.responseText,
+      'assistant',
+    );
 
-		return fallbackResponse;
-	}
-}
+    const totalDuration = Date.now() - startTime;
+    logger.info(
+      `Total request handling completed in ${totalDuration}ms with knowledge integration: ${result.knowledgeGathered ? 'YES' : 'NO'}`,
+    );
 
-/**
- * Legacy method for backward compatibility
- */
-export async function generateAIResponse(
-	text: string,
-	attachments: MessageAttachment[] = [],
-	chatHistory: { role: string; content: string }[] = [],
-): Promise<AIResponse> {
-	const legacyStartTime = Date.now();
+    return processedResponse;
+  } catch (error) {
+    // Error handling
+    const errorDuration = Date.now() - startTime;
+    logger.error(
+      `Error generating AI response (after ${errorDuration}ms):`,
+      error,
+    );
 
-	try {
-		logger.info(
-			`Generating legacy AI response: ${text.substring(0, 50)}...`,
-		);
-		logger.info(
-			`Legacy call with ${attachments.length} attachments and ${chatHistory.length} chat history items`,
-		);
-
-		// Classify user intent
-		logger.info(`Classifying intent for legacy call`);
-		const intentClassification = await classifyIntent(
-			text,
-			attachments,
-			chatHistory,
-		);
-		logger.info(
-			`Legacy intent classification: ${intentClassification.primaryIntent}`,
-		);
-
-		// Create expert prompt
-		logger.info(`Creating expert prompt for legacy call`);
-		const expertPromptPromise = createExpertPrompt(
-			text,
-			intentClassification,
-		);
-		const expertPrompt = await expertPromptPromise;
-		logger.debug(
-			`Legacy expert prompt: ${expertPrompt.substring(0, 100)}...`,
-		);
-		// Format the user message with attachment details
-		logger.info(`Formatting user message for legacy call`);
-		const formattedUserMessage = formatUserMessage(text, attachments);
-		logger.debug(
-			`Legacy formatted message: ${formattedUserMessage.substring(0, 100)}...`,
-		);
-
-		// Convert chatHistory to our internal format
-		logger.info(
-			`Converting ${chatHistory.length} chat history items to internal format`,
-		);
-		const internalMessages: ChatCompletionMessageParam[] = chatHistory.map(
-			(msg) => ({
-				role: msg.role === 'assistant' ? 'assistant' : 'user',
-				content: msg.content,
-			}),
-		);
-
-		// Add current user message
-		internalMessages.push({
-			role: 'user',
-			content: formattedUserMessage,
-		});
-		logger.info(
-			`Added user message to internal messages, total: ${internalMessages.length}`,
-		);
-
-		// Process attachments to Claude format
-		let attachmentBlocks: any[] = [];
-		if (attachments && attachments.length > 0) {
-			try {
-				logger.info(
-					`Processing ${attachments.length} attachments for legacy call`,
-				);
-				attachmentBlocks =
-					await convertAttachmentsToClaudeFormat(attachments);
-				logger.info(
-					`Converted ${attachmentBlocks.length} attachment blocks for legacy call`,
-				);
-			} catch (error) {
-				logger.error(
-					'Error processing attachments for Claude in legacy call:',
-					error,
-				);
-				// Continue without attachments if there's an error
-			}
-		}
-
-		// Format messages for Claude API
-		logger.info(`Formatting messages for legacy Claude API call`);
-		const claudeMessages = formatMessagesWithAttachments(
-			internalMessages,
-			attachmentBlocks,
-		);
-		logger.info(
-			`Formatted ${claudeMessages.length} messages for legacy Claude API call`,
-		);
-
-		// Enhance system prompt with tool usage instructions
-		const systemMessage = `${expertPrompt}
-\nWhen responding to questions about properties or clients, use the available tools:
-- For property searches, use the lookup_property_data tool
-- For client information management, use the manage_client_information tool
-- For document retrieval, use the retrieve_document_content tool
-- For UI controls, use the generate_ui_controls tool
-
-Always provide complete responses that fully address the user's query.`;
-
-		// Generate response with tool processing
-		logger.info(`Generating Claude response with tools for legacy call`);
-		const result = await generateClaudeResponseWithTools(
-			systemMessage,
-			claudeMessages,
-			attachments,
-			text,
-			{}, // No streaming callbacks for legacy method
-		);
-		logger.info(
-			`Legacy Claude response generated: ${result.responseText.length} characters`,
-		);
-
-		// Process the AI response
-		logger.info(`Processing legacy AI response`);
-		// In generateAIResponse around line 1314
-		const processedResponse = processAIResponse(
-			result.responseText,
-			result.uiControlCommands,
-			undefined, // toolResults parameter
-			result.toolCallPositions, // toolCallPositions parameter
-			attachments,
-			text,
-			intentClassification,
-		);
-		const legacyDuration = Date.now() - legacyStartTime;
-		logger.info(
-			`Legacy response generated in ${legacyDuration}ms: ${processedResponse.responseText.length} characters`,
-		);
-
-		return processedResponse;
-	} catch (error) {
-		logger.error('Error in legacy generateAIResponse:', error);
-		logger.error(
-			'Error stack:',
-			error instanceof Error ? error.stack : 'No stack trace available',
-		);
-
-		return {
-			responseText:
-				"I'm sorry, I encountered an error processing your request. Please try again.",
-			uiControlJSON: null,
-		};
-	}
+    return {
+      responseText:
+        'I apologize, but I encountered an issue processing your request. Please try again in a moment.',
+      uiControlJSON: null,
+    };
+  }
 }

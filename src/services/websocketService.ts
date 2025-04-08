@@ -4,11 +4,12 @@ import { Server as HTTPServer } from 'http';
 import { Server as WebSocketServer } from 'socket.io';
 import auth, { verifyToken } from '../middleware/auth';
 import logger from '../lib/logger';
+import { MessagePhase, KnowledgeSource } from '../models/message.model';
 
 // Enhanced interface for tracking tool positions in messages
-interface MessageToolPositions {
-	// Maps message IDs to arrays of tool positions
-	[messageId: string]: {
+type MessageToolPositions = Record<
+	string,
+	{
 		messageText: string; // Current text content
 		toolPositions: {
 			id: string; // Tool call ID
@@ -17,8 +18,8 @@ interface MessageToolPositions {
 			placeholder: string; // Placeholder text for this tool
 		}[]; // Array of tool position objects
 		lastSequence: number; // Last sequence number received
-	};
-}
+	}
+>;
 
 // Interface for tracking tools' sequence and position information
 interface ToolTrackingInfo {
@@ -37,10 +38,14 @@ class WebSocketService {
 		string,
 		Set<string>
 	>();
+	private streamingPhases = new Map<
+		string,
+		'thinking' | 'knowledge' | 'response'
+	>();
 
 	// Enhanced tracking for tool positions
 	private messageToolPositions: MessageToolPositions = {};
-	
+
 	// Enhanced tracking for tool sequence and position information
 	private trackMessageTools: Record<string, ToolTrackingInfo> = {};
 
@@ -264,21 +269,21 @@ class WebSocketService {
 		logger.debug(
 			`[STREAM] Initializing tool tracking for message ${messageId}`,
 		);
-		
+
 		// Initialize sequence and position tracking
 		this.trackMessageTools[messageId] = {
 			lastSequence: 0,
 			toolCallSequences: {},
-			toolCallPositions: {}
+			toolCallPositions: {},
 		};
-		
+
 		// Initialize tool position tracking
 		this.messageToolPositions[messageId] = {
 			messageText: '',
 			toolPositions: [],
-			lastSequence: 0
+			lastSequence: 0,
 		};
-		
+
 		logger.debug(`[STREAM] Tracking initialized for message ${messageId}`);
 	}
 
@@ -289,10 +294,13 @@ class WebSocketService {
 		);
 		delete this.messageToolPositions[messageId];
 		delete this.trackMessageTools[messageId];
+		this.streamingPhases.delete(messageId);
 		logger.debug(`[STREAM] Tracking cleaned up for message ${messageId}`);
 	}
 
-	// Enhanced message update with tool position tracking
+	/**
+	 * Emit message update with advanced knowledge phase support
+	 */
 	emitMessageUpdate(chatId: string, messageId: string, update: any) {
 		if (!this.io) {
 			logger.warn(
@@ -300,62 +308,176 @@ class WebSocketService {
 			);
 			return;
 		}
-
+	
 		const startTime = Date.now();
+	
+		// Enhanced logging with knowledge phase information
+		const isKnowledgePhase =
+			update.phase === MessagePhase.KNOWLEDGE ||
+			update.phase === MessagePhase.KNOWLEDGE_DEEP ||
+			update.knowledgePhase === true;
+	
 		logger.info(
-			`[STREAM] MESSAGE_UPDATE: Chat=${chatId}, Message=${messageId}, Status=${update.status}, Complete=${!!update.complete}`,
+			`[STREAM] MESSAGE_UPDATE: Chat=${chatId}, Message=${messageId}, Status=${update.status}, ` +
+				`Phase=${update.phase || 'standard'}, Knowledge=${isKnowledgePhase ? 'yes' : 'no'}, ` +
+				`Progress=${update.knowledgeProgress || 'N/A'}, Complete=${!!update.complete}`,
 		);
+	
 		logger.debug(
 			`[STREAM] MESSAGE_UPDATE full details: ${JSON.stringify(update).substring(0, 300)}${JSON.stringify(update).length > 300 ? '...' : ''}`,
 		);
-
+	
+		// Track current phase if provided
+		if (update.phase) {
+			this.streamingPhases.set(messageId, update.phase);
+			logger.debug(
+				`[STREAM] Updated phase for message ${messageId}: ${update.phase}`,
+			);
+		}
+	
 		// Add more contextual information
 		const enhancedUpdate = {
 			...update,
-			// Include human-readable context based on status
+			// Include human-readable context based on status and phase
 			contextInfo: this.getStatusContext(update.status, update),
+			// Include the current phase if available
+			phase:
+				update.phase ||
+				this.streamingPhases.get(messageId) ||
+				'standard',
 			timestamp: Date.now(),
+			// IMPROVED: Always include hasKnowledge flag based on data presence
+			hasKnowledge: !!(
+				(update.gatheredKnowledge && update.gatheredKnowledge.length > 0) || 
+				(update.knowledgeSources && update.knowledgeSources.length > 0)
+			),
+			// IMPROVED: Ensure consistent visible flag
+			visibleInDropdown: update.visibleInDropdown || isKnowledgePhase || !!update.knowledgePhase || false
 		};
-
+	
+		// Enhanced knowledge phase information
+		if (isKnowledgePhase || update.knowledgePhase === true || enhancedUpdate.hasKnowledge) {
+			// Ensure all knowledge data is included in the event
+			const knowledgeUpdate = {
+				chatId,
+				messageId,
+				phase: enhancedUpdate.phase || 'knowledge',
+				progress: enhancedUpdate.knowledgeProgress || 0,
+				summary:
+					enhancedUpdate.knowledgeSummary ||
+					'Gathering information...',
+				// Include both new sources and all existing sources
+				sources: enhancedUpdate.newKnowledgeSources || [],
+				allKnowledgeSources: enhancedUpdate.knowledgeSources || [],
+				// Include full gathered knowledge if available
+				gatheredKnowledge: enhancedUpdate.gatheredKnowledge || '',
+				toolResults: enhancedUpdate.knowledgeToolResults || [],
+				knowledgeContext: enhancedUpdate.knowledgeContext || {
+					isGathering: enhancedUpdate.knowledgeProgress < 100,
+					progress: enhancedUpdate.knowledgeProgress || 0,
+					phase: enhancedUpdate.phase || 'knowledge',
+					sourceCount: (enhancedUpdate.knowledgeSources || []).length,
+					displaySummary:
+						enhancedUpdate.knowledgeSummary ||
+						'Gathering information...',
+				},
+				status: enhancedUpdate.status,
+				timestamp: Date.now(),
+				// Additional flags for the frontend to properly process
+				knowledgePhase: true,
+				isComplete: enhancedUpdate.knowledgeProgress === 100,
+				visibleInDropdown: true, // Flag to ensure it's displayed in dropdown
+				hasKnowledge: enhancedUpdate.hasKnowledge
+			};
+	
+			// Send a specialized knowledge update event - this ensures knowledge appears in dropdown
+			this.io
+				.to(`chat:${chatId}`)
+				.emit('message:knowledge_update', knowledgeUpdate);
+	
+			// For knowledge complete events, send a specific completion event
+			if (knowledgeUpdate.isComplete) {
+				this.io
+					.to(`chat:${chatId}`)
+					.emit('message:knowledge_complete', {
+						chatId,
+						messageId,
+						summary: knowledgeUpdate.summary,
+						sourceCount: knowledgeUpdate.allKnowledgeSources.length,
+						timestamp: Date.now(),
+						hasKnowledge: true
+					});
+			}
+	
+			logger.debug(
+				`[STREAM] Sent knowledge-specific update event with ${knowledgeUpdate.sources.length} sources, ` +
+					`progress: ${knowledgeUpdate.progress}%, summary: "${knowledgeUpdate.summary?.substring(0, 50) || 'N/A'}..."`,
+			);
+		}
+	
+		// For completed messages, ensure we always include knowledge data in the update
+		if (update.complete || update.status === 'sent') {
+			// Ensure knowledge data is preserved in complete messages for dropdown visibility
+			enhancedUpdate.visibleInDropdown = true;
+	
+			// IMPROVED: Always emit a knowledge data event for completed messages
+			// This ensures knowledge data is available in the dropdown for all messages
+			this.io.to(`chat:${chatId}`).emit('message:knowledge_saved', {
+				chatId,
+				messageId,
+				hasKnowledge: enhancedUpdate.hasKnowledge,
+				knowledgeSummary: enhancedUpdate.knowledgeSummary,
+				timestamp: Date.now(),
+			});
+		}
+	
 		// Include sequence and position information
 		if (this.trackMessageTools[messageId]) {
 			// Include the latest sequence number
-			enhancedUpdate.lastSequence = this.trackMessageTools[messageId].lastSequence;
-
+			enhancedUpdate.lastSequence =
+				this.trackMessageTools[messageId].lastSequence;
+	
 			// Include tool call sequences for proper ordering
-			enhancedUpdate.toolCallSequences = this.trackMessageTools[messageId].toolCallSequences;
-			
+			enhancedUpdate.toolCallSequences =
+				this.trackMessageTools[messageId].toolCallSequences;
+	
 			// Include tool call positions for accurate placement
-			if (this.messageToolPositions[messageId]?.toolPositions.length > 0) {
-				enhancedUpdate.toolCallPositions = this.messageToolPositions[messageId].toolPositions;
-				
+			if (
+				this.messageToolPositions[messageId]?.toolPositions.length > 0
+			) {
+				enhancedUpdate.toolCallPositions =
+					this.messageToolPositions[messageId].toolPositions;
+	
 				logger.debug(
 					`[STREAM] Including ${enhancedUpdate.toolCallPositions.length} tool positions in message update`,
 				);
 			}
-
-			logger.debug(
-				`[STREAM] Including sequence/position info: lastSequence=${enhancedUpdate.lastSequence}, toolCallCount=${Object.keys(enhancedUpdate.toolCallSequences || {}).length}, positionCount=${enhancedUpdate.toolCallPositions?.length || 0}`,
-			);
 		}
-
-		logger.debug(
-			`[STREAM] Enhanced update with contextInfo: ${JSON.stringify(enhancedUpdate.contextInfo)}`,
-		);
-
+	
 		// Check room status before emitting
 		const connectedSockets = this.chatRooms.get(chatId)?.size || 0;
 		logger.info(
 			`[STREAM] Sending message:update to ${connectedSockets} sockets in chat ${chatId}`,
 		);
-
-		// Emit the update
+	
+		// Standard message update event (always sent)
 		this.io.to(`chat:${chatId}`).emit('message:update', {
 			chatId,
 			messageId,
 			...enhancedUpdate,
 		});
-
+	
+		// Emit phase transition events
+		const previousPhase = this.streamingPhases.get(messageId);
+		if (update.phase && update.phase !== previousPhase) {
+			this.emitPhaseTransition(
+				chatId,
+				messageId,
+				previousPhase,
+				update.phase,
+			);
+		}
+	
 		// Clean up tracking when message completes
 		if (
 			update.complete ||
@@ -365,11 +487,80 @@ class WebSocketService {
 				`[STREAM] Message ${messageId} complete, cleaning up tracking`,
 			);
 			this.cleanupMessageTracking(messageId);
+			// Also clean up phase tracking
+			this.streamingPhases.delete(messageId);
 		}
-
+	
 		logger.info(
 			`[STREAM] Emitted message:update for message ${messageId} in ${Date.now() - startTime}ms`,
 		);
+	}
+	
+	/**
+	 * Emit a phase transition event
+	 */
+	emitPhaseTransition(
+		chatId: string,
+		messageId: string,
+		fromPhase: any,
+		toPhase: any,
+	) {
+		if (!this.io) {
+			return;
+		}
+
+		// Log transition
+		logger.info(
+			`[STREAM] Emitting phase transition event: ${fromPhase || 'initial'} to ${toPhase} for message ${messageId}`,
+		);
+
+		// Knowledge phase transitions
+		if (
+			toPhase === MessagePhase.KNOWLEDGE &&
+			fromPhase !== MessagePhase.KNOWLEDGE
+		) {
+			// Starting knowledge gathering
+			this.io.to(`chat:${chatId}`).emit('message:knowledge_start', {
+				chatId,
+				messageId,
+				timestamp: Date.now(),
+			});
+			logger.debug(`[STREAM] Emitted knowledge start event`);
+		} else if (
+			toPhase === MessagePhase.KNOWLEDGE_DEEP &&
+			fromPhase === MessagePhase.KNOWLEDGE
+		) {
+			// Moving to deep knowledge gathering
+			this.io.to(`chat:${chatId}`).emit('message:knowledge_deepen', {
+				chatId,
+				messageId,
+				timestamp: Date.now(),
+			});
+			logger.debug(`[STREAM] Emitted knowledge deepen event`);
+		} else if (
+			toPhase === MessagePhase.RESPONSE &&
+			(fromPhase === MessagePhase.KNOWLEDGE ||
+				fromPhase === MessagePhase.KNOWLEDGE_DEEP)
+		) {
+			// Knowledge to response transition
+			this.io.to(`chat:${chatId}`).emit('message:knowledge_complete', {
+				chatId,
+				messageId,
+				fromPhase: fromPhase || 'knowledge',
+				toPhase: 'response',
+				timestamp: Date.now(),
+			});
+			logger.debug(`[STREAM] Emitted knowledge complete event`);
+		}
+
+		// Standard phase transition (always sent)
+		this.io.to(`chat:${chatId}`).emit('message:phase_transition', {
+			chatId,
+			messageId,
+			fromPhase: fromPhase || 'initial',
+			toPhase: toPhase,
+			timestamp: Date.now(),
+		});
 	}
 
 	// Enhanced tool call update with full position tracking
@@ -402,10 +593,15 @@ class WebSocketService {
 		}
 
 		// CRITICAL: Track the current sequence number when tool call starts
-		if (toolCall.status === 'starting' && this.trackMessageTools[messageId]) {
+		if (
+			toolCall.status === 'starting' &&
+			this.trackMessageTools[messageId]
+		) {
 			// Record the current sequence number for this tool call
-			const currentSequence = this.trackMessageTools[messageId].lastSequence;
-			this.trackMessageTools[messageId].toolCallSequences[toolCall.id] = currentSequence;
+			const currentSequence =
+				this.trackMessageTools[messageId].lastSequence;
+			this.trackMessageTools[messageId].toolCallSequences[toolCall.id] =
+				currentSequence;
 
 			logger.debug(
 				`[STREAM] Tool call ${toolCall.id} started at sequence ${currentSequence}`,
@@ -413,9 +609,14 @@ class WebSocketService {
 
 			// Enhance the tool call with sequence info
 			toolCall.sequence = currentSequence;
-		} else if (this.trackMessageTools[messageId]?.toolCallSequences[toolCall.id]) {
+		} else if (
+			this.trackMessageTools[messageId]?.toolCallSequences[toolCall.id]
+		) {
 			// For subsequent updates, preserve the original sequence
-			toolCall.sequence = this.trackMessageTools[messageId].toolCallSequences[toolCall.id];
+			toolCall.sequence =
+				this.trackMessageTools[messageId].toolCallSequences[
+					toolCall.id
+				];
 
 			logger.debug(
 				`[STREAM] Using recorded sequence ${toolCall.sequence} for tool call ${toolCall.id}`,
@@ -425,34 +626,39 @@ class WebSocketService {
 		// ENHANCED: Track tool call position if provided
 		if (toolCall.position !== undefined) {
 			// Store position in our tracking
-			this.trackMessageTools[messageId].toolCallPositions[toolCall.id] = toolCall.position;
-			
+			this.trackMessageTools[messageId].toolCallPositions[toolCall.id] =
+				toolCall.position;
+
 			// Create structured position information
 			const toolPosition = {
 				id: toolCall.id,
 				name: toolCall.name,
 				position: toolCall.position,
-				placeholder: `[TOOL_CALL:${toolCall.id}]`
+				placeholder: `[TOOL_CALL:${toolCall.id}]`,
 			};
-			
+
 			// Add to our toolPositions array if not already there
 			if (!this.messageToolPositions[messageId]) {
 				this.initializeMessageTracking(messageId);
 			}
-			
+
 			// Check if this tool call already has a position entry
-			const existingPosition = this.messageToolPositions[messageId].toolPositions.findIndex(
-				p => p.id === toolCall.id
-			);
-			
+			const existingPosition = this.messageToolPositions[
+				messageId
+			].toolPositions.findIndex((p) => p.id === toolCall.id);
+
 			if (existingPosition >= 0) {
 				// Update existing position
-				this.messageToolPositions[messageId].toolPositions[existingPosition] = toolPosition;
+				this.messageToolPositions[messageId].toolPositions[
+					existingPosition
+				] = toolPosition;
 			} else {
 				// Add new position
-				this.messageToolPositions[messageId].toolPositions.push(toolPosition);
+				this.messageToolPositions[messageId].toolPositions.push(
+					toolPosition,
+				);
 			}
-			
+
 			logger.debug(
 				`[STREAM] Tracked tool call ${toolCall.id} at position ${toolCall.position}`,
 			);
@@ -485,7 +691,8 @@ class WebSocketService {
 		);
 
 		// ENHANCED: Prepare tool call positions to include in update
-		const toolCallPositions = this.messageToolPositions[messageId]?.toolPositions || [];
+		const toolCallPositions =
+			this.messageToolPositions[messageId]?.toolPositions || [];
 
 		// Send the tool call update with position information
 		this.io.to(`chat:${chatId}`).emit('message:tool_call', {
@@ -496,7 +703,8 @@ class WebSocketService {
 			// Include the latest sequence for context
 			streamSequence: this.trackMessageTools[messageId]?.lastSequence,
 			// Include all tool call sequences for proper ordering
-			toolCallSequences: this.trackMessageTools[messageId]?.toolCallSequences || {},
+			toolCallSequences:
+				this.trackMessageTools[messageId]?.toolCallSequences || {},
 			// Include tool call positions for accurate placement
 			toolCallPositions,
 			status: toolCall.status || 'processing',
@@ -508,16 +716,184 @@ class WebSocketService {
 		);
 	}
 
-	// Helper methods for providing context
-	private getStatusContext(status: string, data: any): any {
-		logger.debug(`[STREAM] Getting status context for status: ${status}`);
+	/**
+	 * Emit knowledge source update event
+	 */
+	emitKnowledgeSourceUpdate(
+		chatId: string,
+		messageId: string,
+		sources: KnowledgeSource[],
+		progress = 0,
+	) {
+		if (!this.io) {
+			logger.warn(
+				`[STREAM] Cannot emit knowledge source update to chat ${chatId}: WebSocket server not initialized`,
+			);
+			return;
+		}
 
+		const startTime = Date.now();
+		logger.info(
+			`[STREAM] KNOWLEDGE_UPDATE: Chat=${chatId}, Message=${messageId}, Sources=${sources.length}, Progress=${progress}%`,
+		);
+
+		// Check room status before emitting
+		const connectedSockets = this.chatRooms.get(chatId)?.size || 0;
+		logger.info(
+			`[STREAM] Sending knowledge:sources to ${connectedSockets} sockets in chat ${chatId}`,
+		);
+
+		// Emit new knowledge sources event
+		this.io.to(`chat:${chatId}`).emit('knowledge:sources', {
+			chatId,
+			messageId,
+			sources,
+			progress,
+			timestamp: Date.now(),
+		});
+
+		logger.info(
+			`[STREAM] Emitted knowledge:sources for message ${messageId} with ${sources.length} sources in ${Date.now() - startTime}ms`,
+		);
+	}
+
+	/**
+	 * Handle special tool call events during knowledge phase
+	 */
+	emitKnowledgeToolEvent(
+		chatId: string,
+		messageId: string,
+		toolCall: any,
+		status: string,
+		progress = 0,
+	) {
+		if (!this.io) {
+			return;
+		}
+
+		logger.info(
+			`[STREAM] KNOWLEDGE_TOOL: Chat=${chatId}, Message=${messageId}, Tool=${toolCall.name}, Status=${status}`,
+		);
+
+		// Emit the knowledge tool event
+		this.io.to(`chat:${chatId}`).emit('knowledge:tool', {
+			chatId,
+			messageId,
+			toolCall: {
+				id: toolCall.id,
+				name: toolCall.name,
+				status: status,
+				// Don't include the full input to keep events small
+				inputPreview:
+					typeof toolCall.input === 'object'
+						? Object.keys(toolCall.input).length + ' parameters'
+						: 'No parameters',
+			},
+			progress,
+			timestamp: Date.now(),
+		});
+	}
+
+	/**
+	 * Enhanced getStatusContext to be knowledge phase-aware
+	 */
+	private getStatusContext(status: string, data: any): any {
+		const isKnowledgePhase =
+			data.phase === MessagePhase.KNOWLEDGE ||
+			data.phase === MessagePhase.KNOWLEDGE_DEEP ||
+			data.knowledgePhase === true;
+
+		logger.debug(
+			`[STREAM] Getting status context for status: ${status}, phase: ${data.phase || 'standard'}, knowledge: ${isKnowledgePhase}`,
+		);
+
+		// First handle knowledge-specific statuses
+		if (isKnowledgePhase) {
+			switch (status) {
+				case 'thinking':
+				case 'gathering':
+					return {
+						message:
+							data.knowledgeSummary || 'Gathering information...',
+						icon: 'search',
+						phase: 'knowledge',
+						progress: data.knowledgeProgress || 0,
+					};
+
+				case 'gathering_deep':
+					return {
+						message:
+							data.knowledgeSummary ||
+							'Exploring deeper knowledge...',
+						icon: 'database',
+						phase: 'knowledge_deep',
+						progress: data.knowledgeProgress || 50,
+					};
+
+				case 'synthesizing':
+					return {
+						message:
+							data.knowledgeSummary ||
+							'Synthesizing knowledge...',
+						icon: 'git-merge',
+						phase: 'knowledge',
+						progress: data.knowledgeProgress || 80,
+					};
+
+				case 'tool_starting':
+				case 'tool_running':
+				case 'tool_complete': {
+					// In knowledge phase, make tool calls visible but with knowledge context
+					const toolName =
+						this.formatToolName(data.toolName) ||
+						'information source';
+					return {
+						message: `Accessing ${toolName}...`,
+						icon: 'database',
+						phase: 'knowledge',
+						progress: data.knowledgeProgress || null,
+						toolName: data.toolName,
+						knowledgePhase: true,
+					};
+				}
+			}
+		} else if (data.phase === 'response') {
+			if (status === 'forming') {
+				return {
+					message: 'Forming response...',
+					icon: 'pen-tool',
+					phase: 'response',
+				};
+			}
+		}
+
+		// Fall back to standard status contexts
 		const context = (() => {
 			switch (status) {
 				case 'thinking':
 					return {
 						message: 'Thinking about your question...',
 						icon: 'brain',
+					};
+				case 'gathering':
+					return {
+						message: 'Gathering information...',
+						icon: 'search',
+					};
+				case 'gathering_deep':
+					return {
+						message: 'Exploring deeper knowledge...',
+						icon: 'database',
+					};
+				case 'synthesizing':
+					return {
+						message: 'Synthesizing knowledge...',
+						icon: 'git-merge',
+					};
+				case 'forming':
+					return {
+						message: 'Crafting response...',
+						icon: 'pen-tool',
 					};
 				case 'streaming':
 					return {
@@ -561,9 +937,8 @@ class WebSocketService {
 		);
 		return context;
 	}
-
 	// Format tool name for display
-	private formatToolName(name: string = ''): string {
+	private formatToolName(name = ''): string {
 		if (!name) {
 			logger.debug(`[STREAM] Empty tool name provided, using default`);
 			return 'tool';
@@ -682,7 +1057,7 @@ class WebSocketService {
 		chunk: string,
 		fullText: string,
 		sequence: number,
-		position?: number // Added position parameter
+		position?: number, // Added position parameter
 	) {
 		if (!this.io) {
 			logger.warn(
@@ -707,7 +1082,7 @@ class WebSocketService {
 
 		// Update the sequence tracking
 		this.trackMessageTools[messageId].lastSequence = sequence;
-		
+
 		// Update the full text tracking
 		if (this.messageToolPositions[messageId]) {
 			this.messageToolPositions[messageId].messageText = fullText;

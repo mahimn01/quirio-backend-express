@@ -62,7 +62,6 @@ export {
 export const propertyDataService = propertyServices.default;
 export const enhancedAiService = aiServices.assistantService;
 export const generateAIResponseForChat = aiServices.generateAIResponseForChat;
-export const generateAIResponse = aiServices.generateAIResponse;
 export const isListingAttachment = aiServices.isListingAttachment;
 export const isFileAttachment = aiServices.isFileAttachment;
 export const isLinkAttachment = aiServices.isLinkAttachment;

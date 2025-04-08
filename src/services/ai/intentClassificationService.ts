@@ -13,7 +13,9 @@ export interface IntentClassification {
 	primaryIntent: RealEstateIntent;
 	transactionStage?: TransactionStage;
 	confidenceScore?: number;
+	needsKnowledgeGathering?: boolean; // New field to determine if knowledge gathering is needed
 }
+
 import { RealEstateIntent, TransactionStage } from './types';
 
 /**
@@ -26,7 +28,7 @@ import { RealEstateIntent, TransactionStage } from './types';
 export async function classifyIntent(
 	text: string,
 	attachments: MessageAttachment[] = [],
-	conversationHistory: { role: string; content: string }[] = []
+	conversationHistory: { role: string; content: string }[] = [],
 ): Promise<IntentClassification> {
 	try {
 		// Format context from attachments
@@ -37,7 +39,7 @@ export async function classifyIntent(
 
 		// Create specialized classification prompt
 		const classificationPrompt = `
-        Analyze this real estate query and determine the primary intent category and transaction stage:
+        Analyze this real estate query and determine the primary intent category, transaction stage, and whether this query requires gathering specialized knowledge:
         
         USER QUERY: "${text}"
         
@@ -68,31 +70,50 @@ export async function classifyIntent(
         - post_closing: After purchase completed
         - not_applicable: No clear transaction stage or not in active transaction
         
-        RETURN ONLY THE INTENT AND STAGE AS JSON:
+        DETERMINE IF KNOWLEDGE GATHERING IS NEEDED:
+        - Set needsKnowledgeGathering to FALSE for:
+          - Simple conversational queries (e.g., "What's your name?", "How are you?")
+          - General questions about the assistant itself
+          - Basic questions any AI can answer without specialized knowledge
+          - Clarification questions about previous responses
+        
+        - Set needsKnowledgeGathering to TRUE for:
+          - Specific real estate market questions
+          - Property data inquiries
+          - Investment analysis requests
+          - Neighborhood information requests
+          - Any query that would benefit from current market data
+          - Queries with property listings or documents attached
+        
+        RETURN ONLY THE INTENT, STAGE, AND KNOWLEDGE GATHERING REQUIREMENT AS JSON:
         {
           "primaryIntent": "[INTENT CATEGORY]",
           "transactionStage": "[TRANSACTION STAGE]",
-          "confidenceScore": [0-1 DECIMAL]
+          "confidenceScore": [0-1 DECIMAL],
+          "needsKnowledgeGathering": [true/false]
         }
         `;
 
-		// Get classification from OpenAI (use a smaller, faster model for classification)
+		// Get classification from OpenAI
 		const classificationResponse = await openai.chat.completions.create({
-			model: "gpt-3.5-turbo-0125", // Smaller, faster model for classification
-			messages: [{ role: "user", content: classificationPrompt }],
-			response_format: { type: "json_object" },
-			temperature: 0.3 // Lower temperature for more consistent results
+			model: 'gpt-3.5-turbo-0125',
+			messages: [{ role: 'user', content: classificationPrompt }],
+			response_format: { type: 'json_object' },
+			temperature: 0.3,
 		});
 
 		// Parse the classification
-		const responseContent = classificationResponse.choices[0].message.content;
+		const responseContent =
+			classificationResponse.choices[0].message.content;
 		if (!responseContent) {
 			throw new Error('Empty classification response');
 		}
 
 		const intentData = JSON.parse(responseContent) as IntentClassification;
 
-		logger.info(`Intent classified as: ${intentData.primaryIntent}, Stage: ${intentData.transactionStage}`);
+		logger.info(
+			`Intent classified as: ${intentData.primaryIntent}, Stage: ${intentData.transactionStage}, Needs Knowledge Gathering: ${intentData.needsKnowledgeGathering}`,
+		);
 
 		return intentData;
 	} catch (error) {
@@ -101,7 +122,8 @@ export async function classifyIntent(
 		return {
 			primaryIntent: 'general',
 			transactionStage: 'not_applicable',
-			confidenceScore: 0.5
+			confidenceScore: 0.5,
+			needsKnowledgeGathering: false, // Default to false on error
 		};
 	}
 }
@@ -109,7 +131,9 @@ export async function classifyIntent(
 /**
  * Format attachment information for context
  */
-function formatAttachmentContext(attachments: MessageAttachment[] = []): string {
+function formatAttachmentContext(
+	attachments: MessageAttachment[] = [],
+): string {
 	if (!attachments || attachments.length === 0) {
 		return '';
 	}
@@ -117,9 +141,11 @@ function formatAttachmentContext(attachments: MessageAttachment[] = []): string 
 	let context = 'User has attached: ';
 
 	// Count attachment types
-	const propertyCount = attachments.filter(a => a.type === 'listing').length;
-	const fileCount = attachments.filter(a => a.type === 'file').length;
-	const linkCount = attachments.filter(a => a.type === 'link').length;
+	const propertyCount = attachments.filter(
+		(a) => a.type === 'listing',
+	).length;
+	const fileCount = attachments.filter((a) => a.type === 'file').length;
+	const linkCount = attachments.filter((a) => a.type === 'link').length;
 
 	if (propertyCount > 0) {
 		context += `${propertyCount} property listing${propertyCount > 1 ? 's' : ''}. `;
@@ -139,7 +165,9 @@ function formatAttachmentContext(attachments: MessageAttachment[] = []): string 
 /**
  * Format conversation history for context
  */
-function formatConversationHistory(history: { role: string; content: string }[] = []): string {
+function formatConversationHistory(
+	history: { role: string; content: string }[] = [],
+): string {
 	if (!history || history.length === 0) {
 		return 'This is a new conversation.';
 	}
@@ -147,7 +175,10 @@ function formatConversationHistory(history: { role: string; content: string }[] 
 	// Get last 3 exchanges at most
 	const relevantHistory = history.slice(-6);
 
-	return relevantHistory.map(msg =>
-		`${msg.role.toUpperCase()}: ${msg.content.substring(0, 150)}${msg.content.length > 150 ? '...' : ''}`
-	).join('\n');
+	return relevantHistory
+		.map(
+			(msg) =>
+				`${msg.role.toUpperCase()}: ${msg.content.substring(0, 150)}${msg.content.length > 150 ? '...' : ''}`,
+		)
+		.join('\n');
 }

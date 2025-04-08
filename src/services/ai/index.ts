@@ -35,7 +35,6 @@ export {
 
 // Export main methods for backward compatibility
 export const generateAIResponseForChat = assistantService.generateAIResponseForChat;
-export const generateAIResponse = assistantService.generateAIResponse;
 export const classifyIntent = intentClassificationService.classifyIntent;
 export const createExpertPrompt = expertPromptService.createExpertPrompt;
 export const getResponsePrefix = expertPromptService.getResponsePrefix;

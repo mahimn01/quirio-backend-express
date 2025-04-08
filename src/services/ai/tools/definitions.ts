@@ -8,6 +8,7 @@ import { retrieveRealEstateKnowledgeTool } from '../rag/ragToolDefinition';
 
 export const UI_CONTROL_TOOL = {
   type: "function" as const,
+  toolType: "action", // User-visible action tool
   function: {
     name: "generate_ui_controls",
     description: 
@@ -165,6 +166,7 @@ export const UI_CONTROL_TOOL = {
  */
 export const DOCUMENT_TOOL = {
   type: "function" as const,
+  toolType: "knowledge", // Background knowledge tool
   function: {
     name: "retrieve_document_content",
     description: "Retrieve the content of a document by its ID",
@@ -187,6 +189,7 @@ export const DOCUMENT_TOOL = {
  */
 export const PROPERTY_DATA_TOOL = {
   type: "function" as const,
+  toolType: "knowledge", // Background knowledge tool
   function: {
     name: "lookup_property_data",
     description: "Look up data for properties with comprehensive search capabilities. Use hyphens instead of underscores in all quicklist names (e.g., 'not-vacant' not 'not_vacant'). Make sure to choose an option (REQUIRED)",
@@ -359,6 +362,7 @@ export const PROPERTY_DATA_TOOL = {
  */
 export const CLIENT_INFO_TOOL = {
   type: "function" as const,
+  toolType: "action", // User-visible action tool
   function: {
     name: "manage_client_information",
     description: "Update client information and manage relationships with homes. Always specify both the clientId and action.",
@@ -438,13 +442,25 @@ export const CLIENT_INFO_TOOL = {
  * Get all available tools
  * @returns Array of all tool definitions
  */
-export const getAllTools = () => [
-  UI_CONTROL_TOOL,
-  DOCUMENT_TOOL,
-  PROPERTY_DATA_TOOL,
-  CLIENT_INFO_TOOL,
-  retrieveRealEstateKnowledgeTool
-];
+// Enhanced tool functions with filtering capability
+export const getAllTools = (toolType?: string) => {
+  const tools = [
+    UI_CONTROL_TOOL,
+    DOCUMENT_TOOL,
+    PROPERTY_DATA_TOOL,
+    CLIENT_INFO_TOOL,
+    retrieveRealEstateKnowledgeTool
+  ];
+  
+  if (toolType) {
+    return tools.filter(tool => tool.toolType === toolType);
+  }
+  
+  return tools;
+};
+
+export const getKnowledgeTools = () => getAllTools('knowledge');
+export const getActionTools = () => getAllTools('action');
 
 /**
  * Get property-related tools only

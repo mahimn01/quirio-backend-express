@@ -9,6 +9,7 @@ import { RealEstateIntent } from '../types';
  * With improved guidance, contextual awareness, and more precise parameters
  */
 export const retrieveRealEstateKnowledgeTool = {
+  toolType: "knowledge", // Background knowledge tool
   function: {
     name: 'retrieve_real_estate_knowledge',
     description: 'Search for specific real estate information from the knowledge base to answer detailed questions accurately. Use this tool when you need precise information about properties, market data, regulations, or other real estate specifics that require factual support.',
