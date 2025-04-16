@@ -14,6 +14,7 @@ import {
 	LinkAttachment,
 	House,
 } from '../types';
+import type { ChatCompletionMessageParam } from '../types';
 
 /**
  * Format a property listing in a readable way for the AI
@@ -256,77 +257,84 @@ export function formatMessageWithContentBlocks(
 	return contentBlocks;
 }
 
-/**
- * Format multiple messages with attachments for the Claude API
- *
- * @param messages - Array of message objects containing text and attachments
- * @param attachmentBlocks - Processed attachment content blocks
- * @returns Array of formatted messages ready for the Claude API
- */
 export function formatMessagesWithAttachments(
-  messages: any[],
-  attachmentBlocks: any[] = [],
+	messages: any[] = [],
+	attachmentBlocks: any[] = [],
 ): any[] {
-  try {
-    const formattedMessages = messages.map((message) => {
-      // Check for both text and content properties
-      const { role, text, content, attachments = [] } = message;
-      const messageText = text || content || '';
-      
-      // For system and assistant messages, use simple text format
-      if (role === 'system' || role === 'assistant') {
-        return {
-          role,
-          content: messageText || '',
-        };
-      }
+	// Validate input messages
+	if (!messages || !Array.isArray(messages) || messages.length === 0) {
+		logger.warn('No messages provided for formatting');
+		return [
+			{
+				role: 'user',
+				content: 'Hello, I need assistance.',
+			},
+		];
+	}
 
-      // For user messages with attachments
-      if (attachmentBlocks && attachmentBlocks.length > 0) {
-        return {
-          role,
-          content: formatMessageWithContentBlocks(
-            messageText,
-            attachmentBlocks,
-          ),
-        };
-      } else if (attachments && attachments.length > 0) {
-        return {
-          role,
-          content: formatUserMessage(messageText, attachments),
-        };
-      } else {
-        return {
-          role,
-          content: messageText,
-        };
-      }
-    });
+	const formattedMessages = messages
+		.map((message) => {
+			// Skip messages without role
+			if (!message.role) {
+				logger.warn(`Message missing role: ${JSON.stringify(message)}`);
+				return null;
+			}
 
-    // Add validation to ensure we have valid content
-    const hasValidContent = formattedMessages.some(msg => {
-      if (typeof msg.content === 'string') {
-        return msg.content.trim().length > 0;
-      }
-      return Array.isArray(msg.content) && msg.content.length > 0;
-    });
+			// Handle system messages separately
+			if (message.role === 'system') {
+				return {
+					role: 'system',
+					content:
+						message.content || 'You are a helpful AI assistant.',
+				};
+			}
 
-    // If no valid content, add a meaningful default message
-    if (!hasValidContent) {
-      formattedMessages.push({
-        role: 'user',
-        content: 'Tell me about real estate strategies and market trends.'
-      });
-      logger.info('Added default message because no valid content was found');
-    }
+			// For user messages with attachments
+			if (
+				message.role === 'user' &&
+				attachmentBlocks.length > 0 &&
+				messages.indexOf(message) === messages.length - 1
+			) {
+				// Ensure content is a string before continuing
+				const textContent =
+					typeof message.content === 'string'
+						? message.content
+						: Array.isArray(message.content)
+							? message.content
+									.filter((c: any) => typeof c === 'string')
+									.join(' ')
+							: 'Please assist me.';
 
-    return formattedMessages;
-  } catch (error) {
-    logger.error('Error formatting messages with attachments:', error);
-    // Return better fallback with meaningful content
-    return [{
-      role: 'user',
-      content: 'Help me with real estate information and market analysis.'
-    }];
-  }
+				return {
+					role: 'user',
+					content: [
+						{
+							type: 'text',
+							text: textContent || 'Please assist me.',
+						},
+						...attachmentBlocks,
+					],
+				};
+			}
+
+			// For regular messages, ensure content is not empty
+			return {
+				role: message.role,
+				content: message.content || 'Please assist me.',
+			};
+		})
+		.filter(Boolean); // Remove null messages
+
+	// Ensure we have at least one message
+	if (formattedMessages.length === 0) {
+		logger.warn(
+			'No valid messages after formatting, adding default user message',
+		);
+		formattedMessages.push({
+			role: 'user',
+			content: 'Hello, I need assistance.',
+		});
+	}
+
+	return formattedMessages;
 }

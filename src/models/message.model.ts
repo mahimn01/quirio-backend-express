@@ -2,21 +2,29 @@
 import { Model, DataTypes, Sequelize } from 'sequelize';
 
 // Message status enum - enhanced with additional gathering phases
+// Message status enum - enhanced with additional gathering phases
 export enum MessageStatus {
 	CREATING = 'creating',
-	THINKING = 'thinking',
-	GATHERING = 'gathering', // Initial knowledge gathering
-	GATHERING_DEEP = 'gathering_deep', // Added for deep knowledge dives
-	SYNTHESIZING = 'synthesizing', // Added for knowledge synthesis
-	FORMING = 'forming', // Transition to response phase
+	SENT = 'sent',
 	STREAMING = 'streaming',
-	PROCESSING = 'processing',
+	THINKING = 'thinking',
+	THINKING_BLOCK_COMPLETE = 'thinking_block_complete',
+	THINKING_COMPLETE = 'thinking_complete',
+	GATHERING = 'gathering',
+	GATHERING_DEEP = 'gathering_deep',
+	SYNTHESIZING = 'synthesizing',
 	TOOL_STARTING = 'tool_starting',
 	TOOL_RUNNING = 'tool_running',
 	TOOL_COMPLETE = 'tool_complete',
+	TOOL_ERROR = 'tool_error',
+	PROCESSING = 'processing',
+	FORMING = 'forming',
 	FINISHING = 'finishing',
-	SENT = 'sent',
 	ERROR = 'error',
+	DELETED = 'deleted',
+	  // Add the missing statuses used in assistantService.ts
+    RESPONDING = 'responding', // Used during response generation 
+    COMPLETED = 'completed',   // Used to mark message as fully completed
 }
 
 // Message phases for clearer frontend representation
@@ -50,6 +58,7 @@ export interface KnowledgeSource {
 	confidence: number;
 	timestamp: Date;
 	metadata?: Record<string, any>;
+	[key: string]: any; // Allow for additional properties
 }
 
 function getJsonGetter(field: string) {
@@ -89,31 +98,42 @@ function getJsonSetter(field: string) {
 
 export class Message extends Model {
 	public id!: string;
-	public chatId!: string; // This is critical - must match the foreign key name
+	public chatId!: string;
 	public text!: string;
 	public isBot!: boolean;
 	public status!: MessageStatus;
-	public phase!: MessagePhase; // Added explicit phase tracking
+	public phase!: MessagePhase;
 	public attachments?: any[];
 	public toolCalls?: any[];
 	public toolResults?: any[];
 	public uiControls?: any;
 	public readonly createdAt!: Date;
 	public readonly updatedAt!: Date;
-
+  
 	// Fields for streaming
 	public streamSequence!: number;
 	public streamComplete!: boolean;
 	public processingComplete!: boolean;
 	public errorMessage?: string;
-
-	// New fields for enhanced knowledge gathering
-	public gatheredKnowledge?: string; // Structured knowledge gathered during knowledge phase
-	public knowledgeSources?: KnowledgeSource[]; // Sources of knowledge with confidence scores
-	public knowledgeToolResults?: any[]; // Results from knowledge gathering tools
-	public knowledgeProgress?: number; // Progress percentage for frontend display
-	public knowledgeSummary?: string; // Concise summary of gathered knowledge
-
+  
+	// Knowledge gathering fields
+	public gatheredKnowledge?: string;
+	public knowledgeSources?: KnowledgeSource[];
+	public knowledgeToolResults?: any[];
+	public knowledgeProgress?: number;
+	public knowledgeSummary?: string;
+	
+	// Extended thinking fields
+	public hasThinking?: boolean;
+	public thinkingContent?: string;
+	public thinkingStatus?: string;
+	public thinkingProgress?: number;
+	public thinkingBudget?: number;
+	public thinkingStartedAt?: Date;
+	public thinkingCompletedAt?: Date;
+	public thinkingUpdatedAt?: Date;
+	public thinkingTokens?: number;
+  
 	// Enhanced toJSON method to ensure proper serialization
 	toJSON(): any {
 		const values = super.toJSON();

@@ -1,106 +1,82 @@
-/**
- * @file handlers.ts
- * Elegant handler for tool calls with Claude-specific adaptations
- *
- * This module routes tool calls to their specific handlers and
- * manages the execution flow and error handling.
- */
+// services/ai/tools/handlers.ts
 
 import logger from '../../../lib/logger';
 import handlePropertyDataToolCall from './propertyToolHandler';
 import handleDocumentToolCall from './documentToolHandler';
 import handleUIControlToolCall from './uiControlToolHandler';
 import handleClientInfoToolCall from './clientToolHandler';
+// *** IMPORT the CORRECT knowledge handler ***
+import { handleRetrieveRealEstateKnowledgeTool } from '../rag/ragToolDefinition';
+import retrievalService from '../rag/retrievalService'; // Likely needed by knowledge handler indirectly
+
 import {
 	ClaudeToolCall,
 	StreamingOptions,
 	MessageAttachment,
 	ToolResult,
 } from '../types';
-import retrievalService from '../rag/retrievalService';
-import { ExtendedToolResult } from '../claudeService';
+
+export interface ExtendedToolResult extends ToolResult {
+	ui_controls?: any[] | null;
+}
 
 /**
- * Processes tool calls from Claude and executes them
- * This is the key integration point for tool-based manipulation
+ * Processes tool calls from Claude and executes them.
+ * This is the central dispatcher for all tool executions.
  *
  * @param toolCalls - Array of tool calls from Claude
  * @param attachments - Message attachments if any
- * @param text - Original user text
- * @param streamingCallbacks - Callbacks for streaming updates
+ * @param text - Original user text (for context if needed by handlers)
+ * @param streamingCallbacks - Callbacks for streaming updates (passed down if needed)
+ * @param userId - Optional User ID for permission checks in handlers
  * @returns Object containing tool results and UI control commands
  */
 async function handleToolCalls(
 	toolCalls: ClaudeToolCall[],
 	attachments: MessageAttachment[] = [],
-	text: string,
+	text: string, // Keep text for context
 	streamingCallbacks: StreamingOptions = {},
+	userId?: string, // Pass userId if available and needed for tools
 ): Promise<{ toolResults: ToolResult[]; uiControlCommands: any[] | null }> {
-	try {
-		logger.info(`Processing ${toolCalls.length} tool calls`);
-		// Log all provided arguments to help with debugging
-		logger.info('Tool call arguments ARGS (From /Handlers.ts):', {
-			numToolCalls: toolCalls.length,
-			hasAttachments: attachments.length > 0,
-			userText: text,
-			hasStreamingCallbacks: Object.keys(streamingCallbacks).length > 0,
-			callbackTypes: Object.keys(streamingCallbacks),
-		});
+	if (!toolCalls || toolCalls.length === 0) {
+		logger.info('handleToolCalls received no tool calls.');
+		return { toolResults: [], uiControlCommands: null };
+	}
 
-		// Map to track promises for parallel execution
-		const toolPromises = toolCalls.map(async (toolCall) => {
+	logger.info(`[TOOL HANDLER] Processing ${toolCalls.length} tool calls.`);
+	// Log details only if needed for deep debugging to avoid excessive logging
+	// logger.debug('[TOOL HANDLER] Tool call arguments:', { numToolCalls: toolCalls.length, hasAttachments: attachments.length > 0 });
+
+	let finalUiCommands: any[] | null = null;
+
+	// Map to track promises for parallel execution
+	const toolPromises = toolCalls.map(
+		async (toolCall): Promise<ExtendedToolResult> => {
+			const toolStartTime = Date.now();
+			logger.info(
+				`[TOOL HANDLER] Executing tool: ${toolCall.name} (ID: ${toolCall.id})`,
+			);
+
 			// Notify via callback if provided
 			if (streamingCallbacks.onToolCall) {
 				streamingCallbacks.onToolCall(toolCall);
 			}
 
 			try {
-				let result:
-					| ToolResult
-					| { response: any; commands: any[] | null };
+				let resultOutput: string;
+				let uiCommands: any[] | null = null;
 
-				// Ensure input is never null or undefined
-				const input =
-					typeof toolCall.input === 'string'
-						? JSON.parse(toolCall.input)
-						: toolCall.input || {};
+				// Ensure input is never null or undefined, default to empty object
+				const input = toolCall.input || {};
+				logger.debug(
+					`[TOOL HANDLER] Input for ${toolCall.name}:`,
+					input,
+				);
 
-				logger.info('Handling tool call CNTRL:', input);
-
+				// --- Tool Routing ---
 				switch (toolCall.name) {
 					case 'lookup_property_data':
-						// Validate property data input
-						if (!input.action) {
-							logger.warn(
-								'Property data tool called with missing action, adding default',
-							);
-
-							// Check if we can infer action from the input properties
-							if (input.quicklist || input.quicklists) {
-								input.action = 'search_by_quicklist';
-								logger.info(
-									'Inferred action: search_by_quicklist',
-								);
-							} else if (input.latitude && input.longitude) {
-								input.action = 'search_by_radius';
-								logger.info(
-									'Inferred action: search_by_radius',
-								);
-							} else if (input.street && input.city) {
-								input.action = 'lookup_by_address';
-								logger.info(
-									'Inferred action: lookup_by_address',
-								);
-							} else {
-								// Default to a safe action
-								input.action = 'get_active_listings';
-								logger.info(
-									'Using default action: get_active_listings',
-								);
-							}
-						}
-
-						result = await handlePropertyDataToolCall(
+						resultOutput = await handlePropertyDataToolCall(
 							toolCall.id,
 							input,
 							attachments,
@@ -109,177 +85,134 @@ async function handleToolCalls(
 						break;
 
 					case 'retrieve_document_content':
-						// Validate document input
-						if (!input.documentId) {
-							logger.warn(
-								'Document tool called with missing documentId',
-							);
-
-							// Try to infer documentId from attachments
-							if (attachments && attachments.length > 0) {
-								input.documentId = attachments[0].id;
-								logger.info(
-									`Inferred documentId from first attachment: ${input.documentId}`,
-								);
-							}
-						}
-
-						result = await handleDocumentToolCall(
+						resultOutput = await handleDocumentToolCall(
 							toolCall.id,
 							input,
 						);
 						break;
 
 					case 'generate_ui_controls': {
-						// Validate UI controls input
-						if (
-							!input.commands ||
-							!Array.isArray(input.commands) ||
-							input.commands.length === 0
-						) {
-							logger.warn(
-								'UI Control tool called with missing or invalid commands',
-							);
-							input.commands = [
-								{
-									type: 'TOGGLE_SIDEBAR',
-									state: true,
-								},
-							];
-							logger.info('Added default UI command');
-						}
-
 						const uiControlResult = await handleUIControlToolCall(
 							toolCall.id,
 							input,
 							attachments,
 							text,
 						);
-
-						// Convert to standard ToolResult with ui_controls as an extended property
-						result = {
-							tool_call_id: toolCall.id,
-							output: JSON.stringify(uiControlResult.response),
-							ui_controls: uiControlResult.commands,
-						} as ExtendedToolResult;
+						resultOutput = JSON.stringify(uiControlResult.response); // The textual response part
+						uiCommands = uiControlResult.commands; // Capture the commands separately
 						break;
 					}
 
-					case 'manage_client_information':
-						logger.info(
-							'Handling client information tool call:',
-							input,
-						);
-
-						// Validate client info input
-						if (!input.clientId) {
-							logger.warn(
-								'Client info tool called with missing clientId',
-							);
-							// Unfortunately we can't easily infer clientId, so we'll need to return an error
-						}
-
-						result = await handleClientInfoToolCall(
+					case 'manage_client_information': {
+						const clientInfoResult = await handleClientInfoToolCall(
 							toolCall.id,
 							input,
 							attachments,
 							text,
 						);
-						break;
-
-					case 'retrieve_real_estate_knowledge': {
-						// Call the retrieveRelevantContent method on the service
-						const output =
-							await retrievalService.retrieveRelevantContent(
-								input.query || '',
-								input.intent || 'general',
-								{
-									limit: input.limit || 10,
-									filterByIntent:
-										input.filterByIntent !== false,
-									filterParams: input.filterParams || {},
-									rerank: input.rerank !== false,
-								},
-							);
-						result = {
-							tool_call_id: toolCall.id,
-							output: JSON.stringify(output),
-						};
+						resultOutput = clientInfoResult.output; // Extract just the string output
 						break;
 					}
 
+					case 'retrieve_real_estate_knowledge':
+						// Use the imported handler function directly
+						resultOutput =
+							await handleRetrieveRealEstateKnowledgeTool(
+								input,
+								userId,
+							); // Pass userId if available
+						break;
+
 					default:
+						logger.error(
+							`[TOOL HANDLER] Unknown tool called: ${toolCall.name}`,
+						);
 						throw new Error(`Unknown tool: ${toolCall.name}`);
 				}
-				// Handle result processing for all tools through standard flow
-				// Notify of tool call completion
-				if (streamingCallbacks.onToolCallComplete) {
-					streamingCallbacks.onToolCallComplete(toolCall);
-				}
 
-				// Log success
+				const duration = Date.now() - toolStartTime;
 				logger.info(
-					`Successfully processed tool call: ${toolCall.name}`,
+					`[TOOL HANDLER] Tool ${toolCall.name} (ID: ${toolCall.id}) completed successfully in ${duration}ms.`,
 				);
 
-				return result as ExtendedToolResult;
+				// Notify of tool call completion via callback
+				if (streamingCallbacks.onToolCallComplete) {
+					// Pass the actual output if the callback needs it
+					streamingCallbacks.onToolCallComplete({
+						...toolCall,
+						output: resultOutput,
+						status: 'complete',
+					});
+				}
+
+				// Return the structured result
+				return {
+					tool_call_id: toolCall.id,
+					output: resultOutput, // Should always be a string (JSON stringified if object)
+					ui_controls: uiCommands, // Will be null for most tools
+				};
 			} catch (error) {
-				// Handle error for this specific tool call
-				logger.error(`Error handling tool ${toolCall.name}:`, error);
+				const duration = Date.now() - toolStartTime;
+				logger.error(
+					`[TOOL HANDLER] Error executing tool ${toolCall.name} (ID: ${toolCall.id}) after ${duration}ms:`,
+					error,
+				);
+
+				const errorMessage =
+					error instanceof Error
+						? error.message
+						: 'Unknown tool execution error';
+				const errorOutput = JSON.stringify({
+					success: false,
+					error: errorMessage,
+				});
+
+				// Notify of tool call error via callback
+				if (streamingCallbacks.onToolCallComplete) {
+					streamingCallbacks.onToolCallComplete({
+						...toolCall,
+						output: errorOutput,
+						status: 'error',
+					});
+				}
 
 				// Return error result
 				return {
 					tool_call_id: toolCall.id,
-					output: JSON.stringify({
-						success: false,
-						error:
-							error instanceof Error
-								? error.message
-								: 'Unknown error',
-						details:
-							error instanceof Error ? error.stack : undefined,
-					}),
+					output: errorOutput,
+					ui_controls: null, // No UI commands on error
 				};
 			}
-		});
+		},
+	);
 
-		// Wait for all tool calls to complete in parallel
-		const toolResults = (await Promise.all(
-			toolPromises,
-		)) as ExtendedToolResult[];
+	// Wait for all tool calls to complete
+	const results = await Promise.all(toolPromises);
 
-		// Extract UI controls from results if any
-		const uiControlResult = toolResults.find(
-			(r) => 'ui_controls' in r && r.ui_controls !== null,
-		);
+	// Aggregate UI commands (usually only one tool call will generate them)
+	results.forEach((r) => {
+		if (r.ui_controls) {
+			if (finalUiCommands) {
+				// Append if multiple tools somehow generate UI commands (unlikely but possible)
+				finalUiCommands.push(...r.ui_controls);
+			} else {
+				finalUiCommands = r.ui_controls;
+			}
+		}
+	});
 
-		return {
-			toolResults: toolResults.map(({ tool_call_id, output }) => ({
-				tool_call_id,
-				output,
-			})),
-			uiControlCommands: uiControlResult?.ui_controls || null,
-		};
-	} catch (error) {
-		// Handle overall processing error
-		logger.error('Critical error in handleToolCalls:', error);
+	logger.info(
+		`[TOOL HANDLER] Completed processing ${results.length} tool calls. UI Commands generated: ${!!finalUiCommands}`,
+	);
 
-		// Return minimal results to allow the conversation to continue
-		return {
-			toolResults: toolCalls.map((tc) => ({
-				tool_call_id: tc.id,
-				output: JSON.stringify({
-					success: false,
-					error: 'Failed to process tool calls due to a system error',
-					details:
-						error instanceof Error
-							? error.message
-							: 'Unknown error',
-				}),
-			})),
-			uiControlCommands: null,
-		};
-	}
+	// Return results in the standard format
+	return {
+		toolResults: results.map(({ tool_call_id, output }) => ({
+			tool_call_id,
+			output,
+		})),
+		uiControlCommands: finalUiCommands,
+	};
 }
 
-export default handleToolCalls;
+export default handleToolCalls; // Ensure it's the default export if used that way

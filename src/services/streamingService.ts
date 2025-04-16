@@ -10,7 +10,11 @@ import websocketService from '../services/websocketService';
 import { ClaudeToolCall, ToolCallPosition, StreamingOptions } from './ai/types';
 import { KnowledgeSource } from '../models/message.model';
 import { claudeService } from './ai/claudeService';
-import { processToolResults, processGatheredKnowledge, extractKnowledgeSources, extractKnowledgeSummary } from './ai/assistantService';
+import { processToolResults } from './ai/assistantService';
+import knowledgeGatheringService from './ai/knowledgeGatheringService';
+
+const processGatheredKnowledge = knowledgeGatheringService.processGatheredKnowledgeWithCitations;
+
 
 /**
  * Get relevant keywords for a tool based on its name and input
@@ -695,36 +699,34 @@ class StreamingService {
   ): Promise<void> {
     try {
       logger.info(
-        `[STREAM] Transitioning message ${messageId} from knowledge to response phase`,
+        `[STREAM] Transitioning message ${messageId} to response phase with enhanced integration`
       );
-
-      // Get existing message to preserve ALL knowledge data
+  
+      // Get existing message to preserve ALL knowledge and thinking data
       const existingMessage = await Message.findByPk(messageId);
       if (!existingMessage) {
         logger.warn(
-          `[STREAM] Message ${messageId} not found for transition`,
+          `[STREAM] Message ${messageId} not found for transition`
         );
         return;
       }
-
-      // Preserve existing knowledge data
+  
+      // Preserve existing knowledge and thinking data
       const existingKnowledge = existingMessage.gatheredKnowledge || '';
       const existingSources = existingMessage.knowledgeSources || [];
       const existingSummary = existingMessage.knowledgeSummary || '';
-      const existingToolResults =
-        existingMessage.knowledgeToolResults || [];
-
+      const existingToolResults = existingMessage.knowledgeToolResults || [];
+      const existingThinkingContent = existingMessage.thinkingContent || '';
+      const thinkingTokens = existingMessage.thinkingTokens || 0;
+  
       // Use provided summary or existing one
-      const finalSummary =
-        knowledgeSummary ||
-        existingSummary ||
-        'Knowledge gathering complete';
-
-      // Ensure we log the current knowledge state
+      const finalSummary = knowledgeSummary || existingSummary || 'Knowledge gathering complete';
+  
+      // Ensure we log the current knowledge and thinking state
       logger.info(
-        `[STREAM] Message ${messageId} has gathered ${existingKnowledge.length} chars of knowledge, ${existingSources.length} sources, and ${existingToolResults.length} tool results`,
+        `[STREAM] Message ${messageId} has ${existingKnowledge.length} chars of knowledge, ${existingSources.length} sources, ${existingToolResults.length} tool results, and ${existingThinkingContent.length} chars of thinking content`
       );
-
+  
       // Update stream status if it exists
       const stream = this.activeStreams.get(messageId);
       if (stream) {
@@ -735,12 +737,8 @@ class StreamingService {
         stream.gatheredKnowledge = existingKnowledge;
         stream.knowledgeComplete = true;
         this.activeStreams.set(messageId, stream);
-
-        logger.info(
-          `[STREAM] Updated stream cache with knowledge: ${existingKnowledge.substring(0, 100)}...`,
-        );
       }
-
+  
       // Update phase 
       this.streamingPhases.set(messageId, 'response');
       
@@ -755,8 +753,8 @@ class StreamingService {
         // Clean up
         this.knowledgeCompletionResolvers.delete(messageId);
       }
-
-      // Update message in database with comprehensive knowledge data
+  
+      // Update message in database with comprehensive knowledge and thinking data
       await Message.update(
         {
           knowledgeSummary: finalSummary,
@@ -766,12 +764,16 @@ class StreamingService {
           knowledgeProgress: 100, // Knowledge gathering complete
           status: MessageStatus.FORMING,
           phase: MessagePhase.RESPONSE,
+          // Preserve thinking data
+          thinkingContent: existingThinkingContent,
+          thinkingTokens: thinkingTokens,
+          thinkingStatus: existingThinkingContent ? 'thinking_complete' : existingMessage.thinkingStatus,
+          thinkingProgress: existingThinkingContent ? 100 : existingMessage.thinkingProgress,
         },
         { where: { id: messageId } },
       );
-
-      // Enhanced: Emit comprehensive update with all knowledge data for frontend display
-      // Include explicit flags to ensure it's shown in dropdown
+  
+      // Emit comprehensive update with all knowledge and thinking data
       websocketService.emitMessageUpdate(chatId, messageId, {
         status: MessageStatus.FORMING,
         phase: MessagePhase.RESPONSE,
@@ -784,22 +786,15 @@ class StreamingService {
         isComplete: true, // Flag that knowledge gathering is complete
         visibleInDropdown: true, // Flag to ensure it's displayed in dropdown
         hasKnowledge: existingKnowledge.length > 0, // Explicit flag for frontend
+        // Include thinking data
+        thinkingComplete: existingThinkingContent ? true : false,
+        hasThinkingData: existingThinkingContent ? true : false,
+        thinkingTokens: thinkingTokens,
       });
-
-      // Emit a dedicated knowledge data event to ensure frontend displays it
-      websocketService.emitToChat(chatId, 'message:knowledge_complete', {
-        messageId,
-        chatId,
-        phase: 'knowledge',
-        summary: finalSummary,
-        sources: existingSources.length,
-        hasKnowledge: true,
-        timestamp: Date.now(),
-      });
-
+  
       // Small delay for UI transition
       await new Promise((resolve) => setTimeout(resolve, 500));
-
+  
       // Update to streaming status
       await Message.update(
         {
@@ -808,12 +803,12 @@ class StreamingService {
         },
         { where: { id: messageId } },
       );
-
+  
       // Update the message status for response phase
       websocketService.emitMessageUpdate(chatId, messageId, {
         status: MessageStatus.STREAMING,
         phase: MessagePhase.RESPONSE,
-        // Knowledge data still included
+        // Knowledge and thinking data still included
         knowledgeProgress: 100,
         knowledgeSummary: finalSummary,
         gatheredKnowledge: existingKnowledge,
@@ -823,24 +818,21 @@ class StreamingService {
         hasKnowledgeData: true, // Separate flag for presence of knowledge data
         visibleInDropdown: true,
         hasKnowledge: true,
+        // Thinking data
+        thinkingComplete: existingThinkingContent ? true : false,
+        thinkingTokens: thinkingTokens,
       });
-
+  
       logger.info(
-        `[STREAM] Transition complete for message ${messageId}, now in response phase with ${existingSources.length} knowledge sources and ${existingKnowledge.length} chars of knowledge`,
+        `[STREAM] Transition complete for message ${messageId}, now in response phase with ${existingSources.length} knowledge sources, ${existingKnowledge.length} chars of knowledge, and ${existingThinkingContent.length} chars of thinking content`
       );
     } catch (error) {
       logger.error(
         `[STREAM] Error transitioning phases for message ${messageId}:`,
-        error instanceof Error ? error.message : 'Unknown error',
+        error instanceof Error ? error.message : 'Unknown error'
       );
-      logger.error(
-        `[STREAM] Stack trace:`,
-        error instanceof Error && error.stack
-          ? error.stack
-          : 'No stack trace available',
-      );
-
-      // Try to handle the error gracefully
+      
+      // Handle error gracefully
       try {
         // Still try to update the message status even if an error occurred
         await Message.update(
@@ -851,19 +843,7 @@ class StreamingService {
           },
           { where: { id: messageId } },
         );
-
-        // Emit basic status update
-        websocketService.emitMessageUpdate(chatId, messageId, {
-          status: MessageStatus.STREAMING,
-          phase: MessagePhase.RESPONSE,
-          knowledgePhase: false,
-          hasKnowledgeData: true,
-        });
-
-        logger.info(
-          `[STREAM] Completed basic transition for message ${messageId} despite error`,
-        );
-
+  
         // Signal knowledge completion even on error to avoid deadlocks
         const resolver = this.knowledgeCompletionResolvers.get(messageId);
         if (resolver) {
@@ -873,7 +853,7 @@ class StreamingService {
         }
       } catch (fallbackError) {
         logger.error(
-          `[STREAM] Error in fallback transition handling: ${fallbackError}`,
+          `[STREAM] Error in fallback transition handling: ${fallbackError}`
         );
       }
     }
@@ -1196,237 +1176,180 @@ class StreamingService {
    * @param gatheredKnowledge - Optional gathered knowledge to preserve
    * @param knowledgeSummary - Optional knowledge summary to preserve
    */
-  async completeStream(
-    messageId: string,
-    chatId: string,
-    finalText: string,
-    toolResults: any[] = [],
-    uiControls: any = null,
-    gatheredKnowledge?: string,
-    knowledgeSummary?: string,
-  ): Promise<void> {
-    try {
-      logger.info(
-        `[STREAM] Completing stream for message ${messageId} with ${finalText.length} chars of text`,
-      );
+/**
+ * Enhanced completeStream method to preserve both knowledge and thinking data
+ */
+async completeStream(
+  messageId: string,
+  chatId: string,
+  finalText: string,
+  toolResults: any[] = [],
+  uiControls: any = null,
+  gatheredKnowledge?: string,
+  knowledgeSummary?: string,
+): Promise<void> {
+  try {
+    logger.info(
+      `[STREAM] Completing stream for message ${messageId} with ${finalText.length} chars of text`
+    );
 
-      // Get stream data
-      const stream = this.activeStreams.get(messageId);
-      if (!stream) {
-        logger.error(
-          `[STREAM] No active stream found for message ${messageId}`,
-        );
-        return;
-      }
-
-      // First signal finishing state
-      stream.status = MessageStatus.FINISHING;
-      stream.phase = MessagePhase.COMPLETE;
-      await this._updateMessageStatus(
-        messageId,
-        chatId,
-        MessageStatus.FINISHING,
-        MessagePhase.COMPLETE,
-      );
-
-      // Add a small delay for UI transition
-      await new Promise((resolve) => setTimeout(resolve, 300));
-
-      // Ensure we have a valid final text
-      // Check if we have valid knowledge content to use instead of placeholder
-      if (!finalText || finalText === 'Processing request...') {
-        logger.warn(
-          `[STREAM] Empty or placeholder text detected for message ${messageId}, checking for knowledge content`,
-        );
-
-        // First try stream cache for knowledge
-        if (stream.gatheredKnowledge && stream.gatheredKnowledge.length > 50) {
-          finalText = `${
-            stream.knowledgeSummary ||
-            stream.gatheredKnowledge
-              .split('\n')
-              .slice(0, 5)
-              .join('\n')
-          }`;
-          logger.info(
-            `[STREAM] Using knowledge content from cache for response: ${finalText.substring(0, 100)}...`,
-          );
-        } else {
-          // Retrieve existing message to check for knowledge content
-          const existingMessage = await Message.findByPk(messageId);
-          if (
-            existingMessage &&
-            existingMessage.gatheredKnowledge &&
-            existingMessage.gatheredKnowledge.length > 50
-          ) {
-            // Use a clean version of gathered knowledge as response if it's substantial
-            finalText = `${
-              existingMessage.knowledgeSummary ||
-              existingMessage.gatheredKnowledge
-                .split('\n')
-                .slice(0, 5)
-                .join('\n')
-            }`;
-
-            logger.info(
-              `[STREAM] Using knowledge content from database as response: ${finalText.substring(0, 100)}...`,
-            );
-          } else {
-            finalText =
-              "I apologize, but I couldn't generate a complete response. Please try your question again.";
-            logger.warn(
-              `[STREAM] No knowledge content available, using fallback message for ${messageId}`,
-            );
-          }
-        }
-      }
-
-      // Ensure we have valid knowledge data
-      // If gatheredKnowledge wasn't provided directly, try to use from stream or database
-      let finalKnowledge = gatheredKnowledge || '';
-      let finalSummary = knowledgeSummary || '';
-      let finalSources: KnowledgeSource[] = [];
-      let finalToolResults: any[] = [];
-      
-      if (!finalKnowledge || finalKnowledge.length === 0) {
-        // Try to use from stream cache first
-        if (stream.gatheredKnowledge && stream.gatheredKnowledge.length > 0) {
-          finalKnowledge = stream.gatheredKnowledge;
-          finalSummary = stream.knowledgeSummary || '';
-          finalSources = stream.knowledgeSources || [];
-          logger.info(`[STREAM] Using knowledge from stream cache: ${finalKnowledge.substring(0, 100)}...`);
-        } else {
-          // Try to get from database
-          const existingMessage = await Message.findByPk(messageId);
-          if (existingMessage) {
-            finalKnowledge = existingMessage.gatheredKnowledge || '';
-            finalSummary = existingMessage.knowledgeSummary || '';
-            finalSources = existingMessage.knowledgeSources || [];
-            finalToolResults = existingMessage.knowledgeToolResults || [];
-            logger.info(`[STREAM] Using knowledge from database: ${finalKnowledge.substring(0, 100)}...`);
-          }
-        }
-      }
-
-      // Prepare final data for persistence
-      const existingToolCalls = stream.toolCalls || [];
-      const existingToolCallPositions = stream.toolCallPositions || [];
-
-      // Use a transaction to ensure atomicity
-      const updatedMessage = await Message.sequelize?.transaction(
-        async (transaction) => {
-          // Prepare the update object with all necessary data
-          const updateObject: any = {
-            text: finalText,
-            status: MessageStatus.SENT,
-            phase: MessagePhase.COMPLETE,
-            streamComplete: true,
-            processingComplete: true,
-            uiControls: uiControls,
-            toolResults: toolResults || [],
-            toolCalls: existingToolCalls,
-            toolCallPositions: existingToolCallPositions,
-            knowledgeProgress: 100,
-            // Preserve knowledge data in the final message
-            gatheredKnowledge: finalKnowledge,
-            knowledgeSources: finalSources,
-            knowledgeSummary: finalSummary,
-            knowledgeToolResults: finalToolResults,
-          };
-
-          logger.info(
-            `[STREAM] Completing message with knowledge: ${finalKnowledge.substring(0, 100)}...`,
-          );
-
-          // Update the message with all data
-          const [count, messages] = await Message.update(
-            updateObject,
-            {
-              where: { id: messageId },
-              returning: true,
-              transaction,
-            },
-          );
-
-          // Clear active streaming ID from chat
-          await Chat.update(
-            {
-              activeStreamingId: undefined,
-              lastMessage: finalText.substring(0, 255),
-              lastActivity: new Date(),
-            },
-            {
-              where: { id: chatId },
-              transaction,
-            },
-          );
-
-          return messages[0];
-        },
-      );
-
-      // Remove from cache
-      this.activeStreams.delete(messageId);
-      this.streamingPhases.delete(messageId);
-      this.knowledgeGatheringComplete.delete(messageId);
-      this.knowledgeCompletionPromises.delete(messageId);
-      this.knowledgeCompletionResolvers.delete(messageId);
-
-      // IMPROVED: Emit final update via WebSocket with explicit knowledge data
-      websocketService.emitMessageUpdate(chatId, messageId, {
-        status: MessageStatus.SENT,
-        phase: MessagePhase.COMPLETE,
-        text: finalText,
-        uiControls,
-        toolResults,
-        toolCalls: existingToolCalls,
-        toolCallPositions: existingToolCallPositions,
-        // Knowledge data still included
-        knowledgeSummary: finalSummary,
-        gatheredKnowledge: finalKnowledge,
-        knowledgeSources: finalSources,
-        knowledgeToolResults: finalToolResults,
-        knowledgePhase: false, // Changed to false since we're definitely not in knowledge phase
-        hasKnowledgeData: finalKnowledge ? true : false, // Separate flag for presence of knowledge data
-        visibleInDropdown: true,
-        complete: true,
-        hasKnowledge: finalKnowledge && finalKnowledge.length > 0,
-      });
-
-      // Also emit a specific knowledge saved event to ensure frontend shows it
-      if (finalKnowledge && finalKnowledge.length > 0) {
-        websocketService.emitToChat(chatId, 'message:knowledge_saved', {
-          messageId,
-          chatId,
-          hasKnowledge: true,
-          knowledgeSummary: finalSummary,
-          sources: finalSources?.length || 0,
-          timestamp: Date.now(),
-          knowledgePhase: false, // Explicitly set to false
-          hasKnowledgeData: true, // Explicitly set to true
-        });
-      }
-
-      logger.info(
-        `[STREAM] Successfully completed stream for message ${messageId} with ${finalText.length} chars and ${finalSources.length} knowledge sources`,
-      );
-    } catch (error) {
+    // Get stream data
+    const stream = this.activeStreams.get(messageId);
+    if (!stream) {
       logger.error(
-        `[STREAM] Error completing stream for message ${messageId}:`,
-        error instanceof Error ? error.message : 'Unknown error',
+        `[STREAM] No active stream found for message ${messageId}`
       );
-      logger.error(
-        `[STREAM] Stack trace:`,
-        error instanceof Error && error.stack
-          ? error.stack
-          : 'No stack trace available',
-      );
-
-      // Handle error gracefully
-      await this._handleStreamError(messageId, chatId, error);
+      return;
     }
-  }
 
+    // First signal finishing state
+    stream.status = MessageStatus.FINISHING;
+    stream.phase = MessagePhase.COMPLETE;
+    await this._updateMessageStatus(
+      messageId,
+      chatId,
+      MessageStatus.FINISHING,
+      MessagePhase.COMPLETE
+    );
+
+    // Add a small delay for UI transition
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    // Get the complete message to ensure we preserve ALL data
+    const existingMessage = await Message.findByPk(messageId);
+    if (!existingMessage) {
+      logger.warn(`[STREAM] Message ${messageId} not found during completion`);
+      return;
+    }
+
+    // Ensure we capture both knowledge and thinking data
+    const finalKnowledge = gatheredKnowledge || existingMessage.gatheredKnowledge || '';
+    const finalSummary = knowledgeSummary || existingMessage.knowledgeSummary || '';
+    const finalSources = existingMessage.knowledgeSources || [];
+    const finalToolResults = existingMessage.knowledgeToolResults || [];
+    const finalThinkingContent = existingMessage.thinkingContent || '';
+    const finalThinkingTokens = existingMessage.thinkingTokens || 0;
+
+    // Prepare final data for persistence
+    const existingToolCalls = stream.toolCalls || [];
+    const existingToolCallPositions = stream.toolCallPositions || [];
+
+    // Use a transaction to ensure atomicity
+    const updatedMessage = await Message.sequelize?.transaction(
+      async (transaction) => {
+        // Prepare the update object with all necessary data
+        const updateObject: any = {
+          text: finalText,
+          status: MessageStatus.SENT,
+          phase: MessagePhase.COMPLETE,
+          streamComplete: true,
+          processingComplete: true,
+          uiControls: uiControls,
+          toolResults: toolResults || [],
+          toolCalls: existingToolCalls,
+          toolCallPositions: existingToolCallPositions,
+          knowledgeProgress: 100,
+          // Preserve knowledge data
+          gatheredKnowledge: finalKnowledge,
+          knowledgeSources: finalSources,
+          knowledgeSummary: finalSummary,
+          knowledgeToolResults: finalToolResults,
+          // Preserve thinking data
+          thinkingContent: finalThinkingContent,
+          thinkingTokens: finalThinkingTokens,
+          thinkingStatus: finalThinkingContent ? 'thinking_complete' : existingMessage.thinkingStatus,
+          thinkingProgress: finalThinkingContent ? 100 : existingMessage.thinkingProgress,
+        };
+
+        logger.info(
+          `[STREAM] Completing message with knowledge: ${finalKnowledge.substring(0, 100)}... and thinking content: ${finalThinkingContent.substring(0, 100)}...`
+        );
+
+        // Update the message with all data
+        const [count, messages] = await Message.update(
+          updateObject,
+          {
+            where: { id: messageId },
+            returning: true,
+            transaction,
+          },
+        );
+
+        // Clear active streaming ID from chat
+        await Chat.update(
+          {
+            activeStreamingId: undefined,
+            lastMessage: finalText.substring(0, 255),
+            lastActivity: new Date(),
+          },
+          {
+            where: { id: chatId },
+            transaction,
+          },
+        );
+
+        return messages[0];
+      },
+    );
+
+    // Remove from cache
+    this.activeStreams.delete(messageId);
+    this.streamingPhases.delete(messageId);
+    this.knowledgeGatheringComplete.delete(messageId);
+    this.knowledgeCompletionPromises.delete(messageId);
+    this.knowledgeCompletionResolvers.delete(messageId);
+
+    // Emit final update via WebSocket with all data
+    websocketService.emitMessageUpdate(chatId, messageId, {
+      status: MessageStatus.SENT,
+      phase: MessagePhase.COMPLETE,
+      text: finalText,
+      uiControls,
+      toolResults,
+      toolCalls: existingToolCalls,
+      toolCallPositions: existingToolCallPositions,
+      // Knowledge data
+      knowledgeSummary: finalSummary,
+      gatheredKnowledge: finalKnowledge,
+      knowledgeSources: finalSources,
+      knowledgeToolResults: finalToolResults,
+      knowledgePhase: false,
+      hasKnowledgeData: finalKnowledge ? true : false,
+      visibleInDropdown: true,
+      complete: true,
+      hasKnowledge: finalKnowledge && finalKnowledge.length > 0,
+      // Thinking data
+      thinkingContent: finalThinkingContent && finalThinkingContent.length > 0,
+      thinkingComplete: finalThinkingContent ? true : false,
+      thinkingTokens: finalThinkingTokens,
+      hasThinkingData: finalThinkingContent && finalThinkingContent.length > 0,
+    });
+
+    // Also emit a specific completion event for frontend UI updates
+    websocketService.emitToChat(chatId, 'message:processing_complete', {
+      messageId,
+      chatId,
+      hasKnowledge: finalKnowledge && finalKnowledge.length > 0,
+      knowledgeSummary: finalSummary,
+      sources: finalSources?.length || 0,
+      hasThinking: finalThinkingContent && finalThinkingContent.length > 0,
+      thinkingTokens: finalThinkingTokens,
+      timestamp: Date.now(),
+    });
+
+    logger.info(
+      `[STREAM] Successfully completed stream for message ${messageId} with ${finalText.length} chars, ${finalSources.length} knowledge sources, and ${finalThinkingTokens} thinking tokens`
+    );
+  } catch (error) {
+    logger.error(
+      `[STREAM] Error completing stream for message ${messageId}:`,
+      error instanceof Error ? error.message : 'Unknown error'
+    );
+    
+    // Handle error gracefully
+    await this._handleStreamError(messageId, chatId, error);
+  }
+}
   /**
    * Handle errors in streaming
    */
@@ -1438,282 +1361,260 @@ class StreamingService {
     await this._handleStreamError(messageId, chatId, error);
   }
 
-  /**
-   * Create StreamingOptions object for Claude API with phase awareness
-   * Includes improved handling for knowledge extraction from tool results
-   *
-   * @param messageId - ID of the message being streamed
-   * @param chatId - ID of the chat containing the message
-   * @param phase - Current phase ('knowledge' or 'response')
-   * @returns StreamingOptions with callbacks for handling streaming events
-   */
-  createStreamingCallbacks(
-    messageId: string,
-    chatId: string,
-    phase: 'knowledge' | 'response' = 'response',
-  ): StreamingOptions {
-    // Track the phase for this message
-    this.streamingPhases.set(messageId, phase);
+/**
+ * Updates to StreamingService to integrate with enhanced Claude 3.7 architecture
+ * Only the modified methods are shown here - all other methods remain unchanged
+ */
 
-    const isKnowledgePhase = phase === 'knowledge';
-    logger.info(
-      `[STREAM] Creating streaming callbacks for ${messageId} in ${phase} phase`,
-    );
+/**
+ * Enhanced createStreamingCallbacks method to support extended thinking
+ * and improved knowledge integration with Claude 3.7
+ *
+ * @param messageId - ID of the message being streamed
+ * @param chatId - ID of the chat containing the message
+ * @param phase - Current phase ('knowledge', 'knowledge_deep', 'synthesizing', 'thinking', or 'response')
+ * @returns StreamingOptions with callbacks for handling streaming events
+ */
+createStreamingCallbacks(
+  messageId: string,
+  chatId: string,
+  phase: 'knowledge' | 'knowledge_deep' | 'synthesizing' | 'thinking' | 'response' = 'response',
+): StreamingOptions {
+  // Track the phase for this message
+  this.streamingPhases.set(messageId, phase);
 
-    return {
-      onStart: () => {
-        logger.info(
-          `[STREAM] Stream started for message ${messageId} in ${phase} phase`,
+  const isKnowledgePhase = phase === 'knowledge' || phase === 'knowledge_deep' || phase === 'synthesizing';
+  const isThinkingPhase = phase === 'thinking';
+  
+  logger.info(
+    `[STREAM] Creating streaming callbacks for ${messageId} in ${phase} phase with extended thinking support`
+  );
+
+  return {
+    onStart: () => {
+      logger.info(
+        `[STREAM] Stream started for message ${messageId} in ${phase} phase`
+      );
+      
+      // Update message status based on phase
+      let initialStatus = MessageStatus.STREAMING;
+      if (isKnowledgePhase) {
+        initialStatus = phase === 'knowledge_deep' 
+          ? MessageStatus.GATHERING_DEEP 
+          : phase === 'synthesizing' 
+            ? MessageStatus.SYNTHESIZING 
+            : MessageStatus.GATHERING;
+      } else if (isThinkingPhase) {
+        initialStatus = MessageStatus.THINKING;
+      }
+      
+      // Update message status in DB
+      this._updateMessageStatus(messageId, chatId, initialStatus);
+      
+      // Update stream cache
+      const stream = this.activeStreams.get(messageId);
+      if (stream) {
+        stream.status = initialStatus;
+        this.activeStreams.set(messageId, stream);
+      }
+    },
+
+    onChunk: (
+      chunk: string,
+      fullText: string,
+      isFollowUp?: boolean,
+      position?: number,
+    ) => {
+      // Don't display streaming text in knowledge or thinking phases
+      if (!isKnowledgePhase && !isThinkingPhase) {
+        this.handleTextChunk(
+          messageId,
+          chatId,
+          chunk,
+          fullText,
+          position,
         );
-      },
-
-      onChunk: (
-        chunk: string,
-        fullText: string,
-        isFollowUp?: boolean,
-        position?: number,
-      ) => {
-        // In knowledge phase, don't display streaming text
-        if (!isKnowledgePhase) {
-          this.handleTextChunk(
-            messageId,
-            chatId,
-            chunk,
-            fullText,
-            position,
-          );
-        } else {
-          // Still track the text internally but don't emit
-          const stream = this.activeStreams.get(messageId);
-          if (stream) {
-            stream.sequence++;
-            stream.text = fullText;
-            this.activeStreams.set(messageId, stream);
-          }
-          logger.debug(
-            `[STREAM] Silent text chunk in knowledge phase: ${chunk.length} chars`,
-          );
+      } else {
+        // Still track the text internally but don't emit
+        const stream = this.activeStreams.get(messageId);
+        if (stream) {
+          stream.sequence++;
+          stream.text = fullText;
+          this.activeStreams.set(messageId, stream);
         }
-      },
+        logger.debug(
+          `[STREAM] Silent text chunk in ${phase} phase: ${chunk.length} chars`
+        );
+      }
+    },
 
-      onToolCall: (toolCall) => {
-        // Always track the tool call internally, but may silence based on phase
-        this.handleToolCall(messageId, chatId, toolCall, 'starting');
-      },
+    // New method to handle extended thinking progress
+    onThinkingProgress: (progress: any) => {
+      logger.info(
+        `[STREAM] Extended thinking progress for message ${messageId}: ${progress.progress}% (${progress.status})`
+      );
+      
+      // Update message status to reflect thinking
+      let thinkingStatus = MessageStatus.THINKING;
+      if (progress.status === 'thinking_in_progress') {
+        thinkingStatus = MessageStatus.THINKING;
+      } else if (progress.status === 'thinking_block_complete') {
+        thinkingStatus = MessageStatus.THINKING_BLOCK_COMPLETE;
+      } else if (progress.status === 'thinking_complete') {
+        thinkingStatus = MessageStatus.THINKING_COMPLETE;
+      }
+      
+      // Update message in database
+      Message.update(
+        {
+          status: thinkingStatus,
+          thinkingProgress: progress.progress,
+          thinkingStatus: progress.status,
+          thinkingUpdatedAt: new Date(),
+        },
+        { where: { id: messageId } }
+      ).catch((err) => {
+        logger.warn(`[STREAM] Failed to update thinking progress: ${err}`);
+      });
+      
+      // Emit thinking progress via WebSocket
+      websocketService.emitMessageUpdate(chatId, messageId, {
+        status: thinkingStatus,
+        thinkingProgress: progress.progress,
+        thinkingStatus: progress.status,
+        totalChars: progress.totalChars || 0,
+        completedBlocks: progress.completedBlocks || 0,
+      });
+      
+      // Update stream cache
+      const stream = this.activeStreams.get(messageId);
+      if (stream) {
+        stream.status = thinkingStatus;
+        this.activeStreams.set(messageId, stream);
+      }
+    },
+    
+    // New method to handle thinking chunks
+    onThinkingChunk: (chunk: string, fullThinking: string) => {
+      logger.debug(
+        `[STREAM] Thinking chunk for ${messageId}: ${chunk.length} chars`
+      );
+      
+      // Optionally emit thinking chunks to client if configured
+      if (process.env.EMIT_THINKING_CHUNKS === 'true') {
+        websocketService.emitToChat(chatId, 'message:thinking_chunk', {
+          messageId,
+          chunk: chunk.substring(0, 100) + (chunk.length > 100 ? '...' : ''),
+          chunkLength: chunk.length,
+          timestamp: Date.now(),
+        });
+      }
+    },
 
-      onToolCallUpdate: (toolCall) => {
-        this.handleToolCall(messageId, chatId, toolCall, 'update');
-      },
+    onToolCall: (toolCall) => {
+      // Always track the tool call internally, but may silence based on phase
+      this.handleToolCall(messageId, chatId, toolCall, 'starting');
+    },
 
-      onToolCallComplete: (toolCall) => {
-        this.handleToolCall(messageId, chatId, toolCall, 'complete');
-      },
+    onToolCallUpdate: (toolCall) => {
+      this.handleToolCall(messageId, chatId, toolCall, 'update');
+    },
 
-      onComplete: async (fullMessage) => {
-        // In knowledge phase, don't complete the message (wait for response phase)
-        if (isKnowledgePhase) {
-          logger.info(
-            `[STREAM] Knowledge phase complete for message ${messageId}, processing extracted knowledge`,
-          );
+    onToolCallComplete: (toolCall) => {
+      this.handleToolCall(messageId, chatId, toolCall, 'complete');
+    },
 
-          // Extract tool calls from the message if content is an array
-          const toolCalls =
-            fullMessage &&
-            fullMessage.content &&
-            Array.isArray(fullMessage.content)
-              ? claudeService.extractToolCalls(
-                  fullMessage.content,
-                )
-              : [];
+    onComplete: async (fullMessage) => {
+      // Enhanced knowledge phase handling
+      if (isKnowledgePhase) {
+        logger.info(
+          `[STREAM] Knowledge phase complete for message ${messageId}, processing extracted knowledge`
+        );
 
-          logger.info(
-            `[STREAM] Extracted ${toolCalls.length} tool calls for knowledge processing`,
-          );
+        // Extract tool calls from the message if content is an array
+        const toolCalls =
+          fullMessage &&
+          fullMessage.content &&
+          Array.isArray(fullMessage.content)
+            ? claudeService.extractToolCalls(
+                fullMessage.content,
+              )
+            : [];
 
-          // Process tool calls to extract knowledge
-          if (toolCalls.length > 0) {
-            try {
-              // Process the tool calls without displaying to user
-              const processResult = await processToolResults(
-                toolCalls,
-                [], // No attachments needed for knowledge processing
-                '', // No text needed for knowledge processing
-                {}, // No streaming callbacks to avoid UI updates
+        logger.info(
+          `[STREAM] Extracted ${toolCalls.length} tool calls for knowledge processing`
+        );
+
+        // Process tool calls to extract knowledge
+        if (toolCalls.length > 0) {
+          try {
+            // Process the tool calls without displaying to user
+            const processResult = await processToolResults(
+              toolCalls,
+              [], // No attachments needed for knowledge processing
+              '', // No text needed for knowledge processing
+              {}, // No streaming callbacks to avoid UI updates
+            );
+
+            // Extract the knowledge from the tool results
+            if (
+              processResult.toolResults &&
+              processResult.toolResults.length > 0
+            ) {
+              logger.info(
+                `[STREAM] Processing ${processResult.toolResults.length} knowledge tool results`
               );
 
-              // Extract the knowledge from the tool results
-              if (
-                processResult.toolResults &&
-                processResult.toolResults.length > 0
-              ) {
-                logger.info(
-                  `[STREAM] Processing ${processResult.toolResults.length} knowledge tool results`,
+              // Enhanced knowledge extraction using the new EnhancedKnowledgeGatheringService methods
+              // We use imported methods from assistantService for backward compatibility
+              const message = await Message.findByPk(messageId);
+              if (message) {
+                // Get existing knowledge data to merge with new data
+                const existingKnowledge = message.gatheredKnowledge || '';
+                const existingToolResults = message.knowledgeToolResults || [];
+
+                // Extract knowledge using methods from assistantService
+                let newKnowledge = processGatheredKnowledge(
+                  '',
+                  processResult.toolResults,
+                );
+                
+                // Combine existing knowledge with new knowledge
+                let combinedKnowledge = existingKnowledge;
+                if (newKnowledge && newKnowledge.length > 0) {
+                  combinedKnowledge = existingKnowledge
+                    ? `${existingKnowledge}\n\n${newKnowledge}`
+                    : newKnowledge;
+                }
+
+                // Update the message with comprehensive knowledge data
+                await Message.update(
+                  {
+                    gatheredKnowledge: combinedKnowledge,
+                    // knowledgeSources: knowledgeSources,
+                    knowledgeToolResults: [...existingToolResults, ...processResult.toolResults],
+                    // knowledgeSummary: knowledgeSummary,
+                    knowledgeProgress: phase === 'synthesizing' ? 100 : phase === 'knowledge_deep' ? 75 : 50,
+                  },
+                  { where: { id: messageId } },
                 );
 
-                // Get the current message to update with knowledge
-                const message =
-                  await Message.findByPk(messageId);
-                if (message) {
-                  // Get existing knowledge data to merge with new data
-                  const existingKnowledge =
-                    message.gatheredKnowledge || '';
-                  const existingToolResults =
-                    message.knowledgeToolResults || [];
+                logger.info(
+                  `[STREAM] Updated message ${messageId} with ${combinedKnowledge.length} chars of knowledge, TESTING PURPOSES sources`
+                );
 
-                  // Extract knowledge from the tool results
-                  let newKnowledge = '';
-                  const allToolResults = [
-                    ...existingToolResults,
-                    ...processResult.toolResults,
-                  ];
-
-                  // 1. Try to use processGatheredKnowledge to extract from tool results
-                  try {
-                    logger.info(
-                      `[STREAM] Extracting knowledge from tool results via processGatheredKnowledge`,
-                    );
-                    newKnowledge = processGatheredKnowledge(
-                      '',
-                      processResult.toolResults,
-                    );
-                    logger.info(
-                      `[STREAM] Extracted ${newKnowledge.length} chars of knowledge`,
-                    );
-                  } catch (extractError) {
-                    logger.error(
-                      `[STREAM] Error extracting knowledge: ${extractError}`,
-                    );
-                  }
-
-                  // 2. If that fails, try direct extraction
-                  if (
-                    !newKnowledge ||
-                    newKnowledge.length < 50
-                  ) {
-                    logger.info(
-                      `[STREAM] Attempting direct extraction from tool results`,
-                    );
-                    try {
-                      const directExtracts =
-                        processResult.toolResults
-                          .map((result) => {
-                            try {
-                              const parsed =
-                                JSON.parse(
-                                  result.output,
-                                );
-
-                              // Handle array format
-                              if (
-                                Array.isArray(
-                                  parsed,
-                                )
-                              ) {
-                                return parsed
-                                  .map(
-                                    (
-                                      item,
-                                    ) =>
-                                      item.content ||
-                                      '',
-                                  )
-                                  .filter(
-                                    Boolean,
-                                  )
-                                  .join(
-                                    '\n\n',
-                                  );
-                              }
-                              // Handle other formats
-                              else if (
-                                parsed.content
-                              ) {
-                                return parsed.content;
-                              }
-                              return '';
-                            } catch {
-                              return '';
-                            }
-                          })
-                          .filter(Boolean)
-                          .join('\n\n');
-
-                      if (directExtracts.length > 0) {
-                        newKnowledge = `# GATHERED KNOWLEDGE\n\n${directExtracts}`;
-                        logger.info(
-                          `[STREAM] Directly extracted ${directExtracts.length} chars of knowledge`,
-                        );
-                      }
-                    } catch (directError) {
-                      logger.error(
-                        `[STREAM] Error in direct extraction: ${directError}`,
-                      );
-                    }
-                  }
-
-                  // Combine existing knowledge with new knowledge
-                  let combinedKnowledge = existingKnowledge;
-                  if (
-                    newKnowledge &&
-                    newKnowledge.length > 0
-                  ) {
-                    combinedKnowledge = existingKnowledge
-                      ? `${existingKnowledge}\n\n${newKnowledge}`
-                      : newKnowledge;
-                  }
-
-                  // Extract knowledge sources
-                  const knowledgeSources =
-                    extractKnowledgeSources(
-                      combinedKnowledge,
-                      allToolResults,
-                      'Knowledge Extraction',
-                    );
-
-                  // Create a knowledge summary
-                  const knowledgeSummary =
-                    extractKnowledgeSummary(
-                      combinedKnowledge,
-                    );
-
-                  // Update the message with the knowledge data
-                  await Message.update(
-                    {
-                      gatheredKnowledge:
-                        combinedKnowledge,
-                      knowledgeSources: knowledgeSources,
-                      knowledgeToolResults:
-                        allToolResults,
-                      knowledgeSummary: knowledgeSummary,
-                      knowledgeProgress: 100, // Mark as complete
-                    },
-                    { where: { id: messageId } },
-                  );
-
-                  logger.info(
-                    `[STREAM] Updated message ${messageId} with ${combinedKnowledge.length} chars of knowledge, ${knowledgeSources.length} sources`,
-                  );
-
-                  // Update the activeStreams cache
-                  const stream =
-                    this.activeStreams.get(messageId);
-                  if (stream) {
-                    stream.gatheredKnowledge =
-                      combinedKnowledge;
-                    stream.knowledgeSources =
-                      knowledgeSources;
-                    stream.knowledgeSummary =
-                      knowledgeSummary;
-                    stream.knowledgeComplete = true;
-                    this.activeStreams.set(
-                      messageId,
-                      stream,
-                    );
-                    logger.info(
-                      `[STREAM] Updated stream cache with knowledge data`,
-                    );
-                  }
-                  
+                // Update the activeStreams cache with improved knowledge data
+                const stream = this.activeStreams.get(messageId);
+                if (stream) {
+                  stream.gatheredKnowledge = combinedKnowledge;
+                  // stream.knowledgeSources = knowledgeSources;
+                  // stream.knowledgeSummary = knowledgeSummary;
+                  stream.knowledgeComplete = phase === 'synthesizing';
+                  this.activeStreams.set(messageId, stream);
+                }
+                
+                // If this is the final knowledge phase, mark knowledge as complete
+                if (phase === 'synthesizing') {
                   // Resolve the knowledge completion promise
                   const resolver = this.knowledgeCompletionResolvers.get(messageId);
                   if (resolver) {
@@ -1724,263 +1625,195 @@ class StreamingService {
                   
                   // Mark knowledge as complete
                   this.knowledgeGatheringComplete.set(messageId, true);
-                } else {
-                  logger.warn(
-                    `[STREAM] Message ${messageId} not found for knowledge update`,
-                  );
                 }
               }
-            } catch (toolError) {
-              logger.error(
-                `[STREAM] Error processing knowledge tool results: ${toolError instanceof Error ? toolError.message : 'Unknown error'}`,
-                toolError,
+            }
+          } catch (toolError) {
+            logger.error(
+              `[STREAM] Error processing knowledge tool results: ${toolError instanceof Error ? toolError.message : 'Unknown error'}`,
+              toolError
+            );
+            
+            // Signal knowledge completion even on error to avoid deadlocks
+            const resolver = this.knowledgeCompletionResolvers.get(messageId);
+            if (resolver) {
+              logger.info(`[STREAM] Signaling knowledge completion after error for ${messageId}`);
+              resolver();
+              this.knowledgeCompletionResolvers.delete(messageId);
+            }
+            
+            // Mark knowledge as complete
+            this.knowledgeGatheringComplete.set(messageId, true);
+          }
+        }
+      }
+      // Enhanced response phase handling with extended thinking support
+      else if (!isThinkingPhase) {
+        logger.info(
+          `[STREAM] Response phase complete for message ${messageId}`
+        );
+
+        // Process the message completion properly
+        try {
+          // Get the current text from our stream tracking
+          const stream = this.activeStreams.get(messageId);
+          let finalText = stream?.text || '';
+
+          // If we have a real response from Claude, use it
+          if (fullMessage && fullMessage.content) {
+            if (typeof fullMessage.content === 'string') {
+              finalText = fullMessage.content;
+            } else if (Array.isArray(fullMessage.content)) {
+              // Extract text properly from content blocks
+              const extractedText = claudeService.extractTextContent(
+                fullMessage.content
               );
               
-              // Signal knowledge completion even on error to avoid deadlocks
-              const resolver = this.knowledgeCompletionResolvers.get(messageId);
-              if (resolver) {
-                logger.info(`[STREAM] Signaling knowledge completion after error for message ${messageId}`);
-                resolver();
-                this.knowledgeCompletionResolvers.delete(messageId);
+              if (extractedText && extractedText.length > 0 && extractedText !== 'Processing request...') {
+                finalText = extractedText;
               }
+            }
+          }
+
+          // Process tool calls if present
+          const toolCalls = fullMessage && fullMessage.content && Array.isArray(fullMessage.content)
+            ? claudeService.extractToolCalls(fullMessage.content)
+            : [];
+
+          let toolResults = [];
+          let uiControls = null;
+
+          if (toolCalls && toolCalls.length > 0) {
+            try {
+              const processResult = await processToolResults(
+                toolCalls,
+                [],
+                '',
+                {}
+              );
+
+              toolResults = processResult.toolResults || [];
+              uiControls = processResult.uiControlCommands || null;
+            } catch (toolError) {
+              logger.error(
+                `[STREAM] Error processing tool results during completion: ${toolError}`
+              );
+            }
+          }
+
+          // Store thinking content if present
+          let thinkingContent = '';
+          if (fullMessage && fullMessage.content && Array.isArray(fullMessage.content)) {
+            thinkingContent = claudeService.extractThinkingContent(fullMessage.content);
+            
+            if (thinkingContent) {
+              // Update the message with thinking content
+              await Message.update(
+                {
+                  thinkingContent,
+                  thinkingProgress: 100, 
+                  thinkingCompletedAt: new Date(),
+                  thinkingTokens: Math.round(thinkingContent.length / 4), // Approximate token count
+                  thinkingStatus: 'thinking_complete'
+                },
+                { where: { id: messageId } }
+              );
               
-              // Mark knowledge as complete
-              this.knowledgeGatheringComplete.set(messageId, true);
+              logger.info(`[STREAM] Saved ${thinkingContent.length} chars of thinking content for message ${messageId}`);
             }
           }
 
-          // Extract any text content for backup knowledge
-          if (fullMessage && fullMessage.content) {
-            const textContent = claudeService.extractTextContent(
-              fullMessage.content,
-            );
+          // Get knowledge data for completion
+          const knowledge = await this.getGatheredKnowledge(messageId);
 
-            if (
-              textContent &&
-              textContent.length > 0 &&
-              textContent !== 'Processing request...'
-            ) {
-              // Store the text content as knowledge if more substantial than what we have
-              try {
-                // Get the current message
-                const message =
-                  await Message.findByPk(messageId);
-                if (message) {
-                  // Only overwrite if current gatheredKnowledge is empty or small
-                  if (
-                    !message.gatheredKnowledge ||
-                    message.gatheredKnowledge.length <
-                      textContent.length
-                  ) {
-                    await Message.update(
-                      {
-                        gatheredKnowledge: textContent,
-                        knowledgeSummary:
-                          textContent.substring(
-                            0,
-                            200,
-                          ) + '...',
-                      },
-                      { where: { id: messageId } },
-                    );
-                    logger.info(
-                      `[STREAM] Stored ${textContent.length} chars of text content as knowledge`,
-                    );
-                    
-                    // Update the activeStreams cache
-                    const stream = this.activeStreams.get(messageId);
-                    if (stream) {
-                      stream.gatheredKnowledge = textContent;
-                      stream.knowledgeSummary = textContent.substring(0, 200) + '...';
-                      stream.knowledgeComplete = true;
-                      this.activeStreams.set(messageId, stream);
-                    }
-                    
-                    // Signal knowledge completion if not already done
-                    const resolver = this.knowledgeCompletionResolvers.get(messageId);
-                    if (resolver) {
-                      logger.info(`[STREAM] Signaling knowledge completion from text extraction for ${messageId}`);
-                      resolver();
-                      this.knowledgeCompletionResolvers.delete(messageId);
-                    }
-                    
-                    // Mark knowledge as complete
-                    this.knowledgeGatheringComplete.set(messageId, true);
-                  }
-                }
-              } catch (dbError) {
-                logger.error(
-                  `[STREAM] Error storing text content as knowledge: ${dbError}`,
-                );
-                
-                // Signal knowledge completion even on error to avoid deadlocks
-                const resolver = this.knowledgeCompletionResolvers.get(messageId);
-                if (resolver) {
-                  logger.info(`[STREAM] Signaling knowledge completion after text error for ${messageId}`);
-                  resolver();
-                  this.knowledgeCompletionResolvers.delete(messageId);
-                }
-                
-                // Mark knowledge as complete
-                this.knowledgeGatheringComplete.set(messageId, true);
-              }
-            }
-          }
-        } else {
-          logger.info(
-            `[STREAM] Response phase complete for message ${messageId}`,
+          // Complete the streaming session with all data
+          await this.completeStream(
+            messageId,
+            chatId,
+            finalText,
+            toolResults,
+            uiControls,
+            knowledge.gatheredKnowledge,
+            knowledge.knowledgeSummary
           );
-
-          // Process the message completion properly
-          try {
-            // Get the current text from our stream tracking
-            const stream = this.activeStreams.get(messageId);
-            let finalText = stream?.text || '';
-
-            // If we have a real response from Claude, use it (fallback to stream text if needed)
-            if (fullMessage && fullMessage.content) {
-              if (typeof fullMessage.content === 'string') {
-                // If string content, use directly
-                finalText = fullMessage.content;
-                logger.info(
-                  `[STREAM] Using direct string content from Claude: ${finalText.substring(0, 50)}...`,
-                );
-              } else if (Array.isArray(fullMessage.content)) {
-                // If array content (Claude's content blocks), extract text properly
-                const extractedText = claudeService.extractTextContent(
-                  fullMessage.content,
-                );
-                
-                // Only use extracted text if it's not a placeholder
-                if (
-                  extractedText &&
-                  extractedText.length > 0 &&
-                  extractedText !== 'Processing request...'
-                ) {
-                  finalText = extractedText;
-                  logger.info(
-                    `[STREAM] Extracted text from ${fullMessage.content.length} content blocks: ${finalText.substring(0, 50)}...`,
-                  );
-                } else {
-                  logger.warn(
-                    `[STREAM] Extracted text was empty or placeholder: "${extractedText}"`,
-                  );
-                }
-              }
-            }
-
-            // If we still have "Processing request..." as the only content, try to use knowledge
-            if (
-              finalText === 'Processing request...' ||
-              !finalText.trim()
-            ) {
-              // Get knowledge from stream or database
-              const knowledge = await this.getGatheredKnowledge(messageId);
-              
-              if (knowledge.gatheredKnowledge && knowledge.gatheredKnowledge.length > 0) {
-                finalText = knowledge.knowledgeSummary || 
-                  `Based on the gathered information: ${knowledge.gatheredKnowledge.substring(0, 300)}...`;
-                logger.info(
-                  `[STREAM] Using knowledge for empty response: ${finalText.substring(0, 100)}...`,
-                );
-              } else {
-                finalText =
-                  "I apologize, but I wasn't able to complete your request. Please try again.";
-                logger.warn(
-                  `[STREAM] No response or knowledge available for message ${messageId}`,
-                );
-              }
-            }
-
-            // Extract any tool calls from the message if content is an array
-            const toolCalls =
-              fullMessage &&
-              fullMessage.content &&
-              Array.isArray(fullMessage.content)
-                ? claudeService.extractToolCalls(
-                    fullMessage.content,
-                  )
-                : [];
-
-            // Process any tool results if needed
-            let toolResults = [];
-            let uiControls = null;
-
-            if (toolCalls && toolCalls.length > 0) {
-              try {
-                logger.info(
-                  `[STREAM] Processing ${toolCalls.length} tool calls during completion`,
-                );
-                const processResult = await processToolResults(
-                  toolCalls,
-                  [], // Attachments not needed for completion
-                  '', // Text not needed for completion
-                  {}, // No streaming callbacks needed for completion
-                );
-
-                toolResults = processResult.toolResults || [];
-                uiControls =
-                  processResult.uiControlCommands || null;
-                logger.info(
-                  `[STREAM] Successfully processed tool calls, got ${toolResults.length} results`,
-                );
-              } catch (toolError) {
-                logger.error(
-                  `[STREAM] Error processing tool results during completion: ${toolError}`,
-                  toolError,
-                );
-              }
-            }
-
-            // Get knowledge data for completion
-            const knowledge = await this.getGatheredKnowledge(messageId);
-
-            // Complete the streaming session
-            await this.completeStream(
-              messageId,
-              chatId,
-              finalText,
-              toolResults,
-              uiControls,
-              knowledge.gatheredKnowledge,
-              knowledge.knowledgeSummary,
-            );
-
-            logger.info(
-              `[STREAM] Successfully completed message ${messageId} in response phase with ${finalText.length} characters`,
-            );
-          } catch (error) {
-            logger.error(
-              `[STREAM] Error completing message ${messageId} in response phase: ${error}`,
-              error,
-            );
-            await this._handleStreamError(messageId, chatId, error);
-          }
+        } catch (error) {
+          logger.error(
+            `[STREAM] Error completing message ${messageId} in response phase: ${error}`
+          );
+          await this._handleStreamError(messageId, chatId, error);
         }
-      },
-
-      onError: (error) => {
-        logger.error(
-          `[STREAM] Error in ${phase} phase for message ${messageId}:`,
-          error,
-        );
-        this._handleStreamError(messageId, chatId, error);
+      }
+      // Thinking phase completion
+      else {
+        logger.info(`[STREAM] Thinking phase complete for message ${messageId}`);
         
-        // Signal knowledge completion on error to avoid deadlocks
-        if (isKnowledgePhase) {
-          const resolver = this.knowledgeCompletionResolvers.get(messageId);
-          if (resolver) {
-            logger.info(`[STREAM] Signaling knowledge completion after streaming error for ${messageId}`);
-            resolver();
-            this.knowledgeCompletionResolvers.delete(messageId);
-          }
+        // Extract thinking content if available
+        let thinkingContent = '';
+        if (fullMessage && fullMessage.content && Array.isArray(fullMessage.content)) {
+          thinkingContent = claudeService.extractThinkingContent(fullMessage.content);
           
-          // Mark knowledge as complete with error
-          this.knowledgeGatheringComplete.set(messageId, true);
+          if (thinkingContent) {
+            // Update message with thinking content
+            await Message.update(
+              {
+                thinkingContent,
+                thinkingProgress: 100,
+                thinkingCompletedAt: new Date(),
+                thinkingTokens: Math.round(thinkingContent.length / 4),
+                thinkingStatus: 'thinking_complete',
+                status: MessageStatus.THINKING_COMPLETE
+              },
+              { where: { id: messageId } }
+            );
+            
+            // Update stream cache
+            const stream = this.activeStreams.get(messageId);
+            if (stream) {
+              stream.status = MessageStatus.THINKING_COMPLETE;
+              this.activeStreams.set(messageId, stream);
+            }
+            
+            // Emit completion
+            websocketService.emitMessageUpdate(chatId, messageId, {
+              status: MessageStatus.THINKING_COMPLETE,
+              thinkingProgress: 100,
+              thinkingComplete: true
+            });
+            
+            logger.info(`[STREAM] Completed thinking phase with ${thinkingContent.length} chars of thinking content`);
+          }
         }
-      },
-    };
-  }
+        
+        // Transition to response phase
+        await this.transitionToResponsePhase(messageId, chatId, "Thinking phase complete, generating response");
+      }
+    },
+
+    onError: (error) => {
+      logger.error(
+        `[STREAM] Error in ${phase} phase for message ${messageId}:`,
+        error
+      );
+      this._handleStreamError(messageId, chatId, error);
+      
+      // Signal knowledge completion on error to avoid deadlocks
+      if (isKnowledgePhase) {
+        const resolver = this.knowledgeCompletionResolvers.get(messageId);
+        if (resolver) {
+          logger.info(`[STREAM] Signaling knowledge completion after streaming error for ${messageId}`);
+          resolver();
+          this.knowledgeCompletionResolvers.delete(messageId);
+        }
+        
+        // Mark knowledge as complete with error
+        this.knowledgeGatheringComplete.set(messageId, true);
+      }
+    },
+    
+    // Pass message ID for database updates
+    messageId
+  };
+}
 
   /**
    * Private helper to update message content

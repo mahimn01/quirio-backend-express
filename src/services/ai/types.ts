@@ -7,14 +7,31 @@ import type { MessageAttachment as ModelMessageAttachment } from '../../models/m
 
 export type MessageAttachment = ModelMessageAttachment;
 
+// 1. Add ThinkingProgress interface definition
+export interface ThinkingProgress {
+	progress: number;
+	status: 'thinking_started' | 'thinking_in_progress' | 'thinking_block_complete' | 'thinking_complete' | 'error';
+	totalChars?: number;
+	completedBlocks?: number;
+	error?: string;
+  }
+
+// 2. Update ClaudeToolCall status to include 'complete' and 'error'
 export interface ClaudeToolCall {
 	id: string;
 	name: string;
-	input: Record<string, any>;
-	type: 'tool_use';
-	status: 'starting' | 'in_progress' | 'ready';
-	position?: number; // Position in the message content
-	sequence?: number; // Sequence number in the message
+	input: any;
+	type: 'tool_use' | 'thinking' | 'tool_use_update' | 'tool_use_complete';
+	status: 'starting' | 'in_progress' | 'ready' | 'complete' | 'error';
+	output?: string;
+	toolResult?: ToolResult;
+	toolCallId?: string; // Added for tracking tool call ID
+	toolCallUpdate?: ToolCallPosition; // Added for tracking tool call update
+	toolCallComplete?: ToolCallPosition; // Added for tracking tool call completion
+	toolCallError?: ToolCallPosition; // Added for tracking tool call error
+	toolCallPositions?: ToolCallPosition[]; // Added for tracking all tool call positions
+	position?: number; // Added for tracking position in the message
+	sequence?: number; // Added for tracking sequence of tool calls
 }
 
 // Enhanced content block with position information
@@ -56,6 +73,7 @@ export interface ToolCallPosition {
 	placeholder: string;
 }
 
+// 3. Update StreamingOptions to include thinking-related callbacks
 export interface StreamingOptions {
 	onStart?: () => void;
 	onChunk?: (
@@ -73,8 +91,13 @@ export interface StreamingOptions {
 	onError?: (error: any) => void;
 	phase?: 'knowledge' | 'response'; // Added phase tracking
 	messageId?: string; // Optional message ID for tracking in the streaming process
-}
+	enableExtendedThinking?: boolean; // Whether to enable Claude's extended thinking
+	thinkingBudget?: number; // Budget for extended thinking in tokens
 
+	// Add the missing callbacks for thinking functionality
+	onThinkingProgress?: (progress: ThinkingProgress) => void;
+	onThinkingChunk?: (chunk: string, fullThinking: string) => void;
+}
 /** House property model */
 export interface House {
 	id: string;
@@ -181,7 +204,19 @@ export interface AIResponse {
 export interface ThreadResponse {
 	responseText: string;
 	uiControlCommands: any[] | null;
-	toolCallPositions?: ToolCallPosition[]; // Added for tracking tool call positions
+	toolCallPositions?: ToolCallPosition[]; // Added for tracking tool call positionsanyany
+	thinkingUsed?: boolean; // Added to indicate if thinking was used
+	knowledgeGathered?: any;
+	toolResults?: any[];
+	knowledgeToolResults?: number;
+	thinkingToolResults?: number;
+	thinkingBudget?: number;
+	thinkingTime?: number;
+	thinkingError?: string;
+	thinkingErrorMessage?: string;
+	thinkingErrorType?: string;
+	thinkingErrorCode?: string;
+	thinkingTokens?: number;
 }
 
 // Message type with enhanced position tracking for tool calls

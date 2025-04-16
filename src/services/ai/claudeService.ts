@@ -1,50 +1,22 @@
 /**
- * @file ClaudeService.ts
- * Elegant, production-grade service for Anthropic Claude API integration
- *
- * This service provides a robust interface to interact with Claude,
- * handling streaming, tool calls, error management, and content extraction.
+ * @file claudeService.ts
+ * Enterprise-grade Claude integration service with enhanced extended thinking capabilities
  */
 
 import Anthropic from '@anthropic-ai/sdk';
-import { MessageStreamEvent } from '@anthropic-ai/sdk/resources';
 import logger from '../../lib/logger';
-import { EventEmitter } from 'events';
 import {
 	ClaudeToolCall,
 	ClaudeResponse,
 	StreamingOptions,
 	MessageAttachment,
+	ToolResult,
+	ThinkingProgress,
 } from './types';
-import { JsonAccumulator } from './jsonAccumulator';
-
-import { ToolResult } from './types';
-import { Message } from '../../models/message.model';
-
-export interface ExtendedToolResult extends ToolResult {
-	ui_controls?: any[] | null;
-}
-
-declare module './types' {
-	interface StreamingOptions {
-		knowledgePhase?: boolean;
-		messageId?: string;
-	}
-}
-
-// Type for text blocks in Claude response
-interface TextBlock {
-	type: 'text';
-	text: string;
-	id: string;
-}
-
-// Type for Claude tool definitions
-export interface ClaudeToolDefinition {
-	name: string;
-	description: string;
-	input_schema: Record<string, any>;
-}
+import { LIORA_SYSTEM_PROMPT } from './prompts/systemPrompt';
+import { Message as MessageModel } from '../../models/message.model';
+import { v4 as uuidv4 } from 'uuid';
+import { EventEmitter } from 'events';
 
 /**
  * Safely stringify objects for logging with size limits
@@ -55,7 +27,6 @@ function safeJsonStringify(obj: any, maxLength = 2000): string {
 		if (stringified.length <= maxLength) {
 			return stringified;
 		}
-		// Truncate and indicate truncation
 		return (
 			stringified.substring(0, maxLength) +
 			`... [truncated, total length: ${stringified.length}]`
@@ -66,10 +37,8 @@ function safeJsonStringify(obj: any, maxLength = 2000): string {
 }
 
 /**
- * ClaudeService
- *
- * Elegantly interfaces with Anthropic's Claude API providing
- * streaming, tool handling, error management, and content extraction.
+ * ClaudeService provides an optimized interface to the Anthropic Claude API
+ * with enterprise-grade support for extended thinking, stream processing, and tool calls.
  */
 export class ClaudeService {
 	private anthropic: Anthropic;
@@ -78,10 +47,39 @@ export class ClaudeService {
 	private maxRetries: number;
 	private initialRetryDelay: number;
 	private streamTimeout: number;
-	private jsonAccumulators = new Map<string, JsonAccumulator>();
+	private contentBlocksMap = new Map<string, any>();
+
+	// Pattern library for complex query detection to determine when to use extended thinking
+	private complexQueryPatterns = {
+		financial: [
+			/roi|return on investment|cash flow|cap rate|yield|internal rate of return|irr|cash on cash|appreciation/i,
+			/profit|loss|income|expense|revenue|cost|budget|finance|investment|investor/i,
+		],
+		market: [
+			/market trend|forecast|prediction|projected growth|historical performance|comparison|analyze the market/i,
+			/property values|price trends|market conditions|housing market|inventory level/i,
+			/days on market|months of inventory|absorption rate|seller\'s market|buyer\'s market/i,
+		],
+		analysis: [
+			/compare|evaluation|assess|analyze|calculate|estimate|quantify|determine|measure|evaluate/i,
+			/should I|would it be|better option|best choice|optimal|maximize|strategic|decision/i,
+		],
+		investment: [
+			/scenario|what if|investment strategy|portfolio|diversification|leverage|passive income/i,
+			/rental property|cash flow|equity|flip|rehab|buy and hold|landlord|tenant|airbnb/i,
+		],
+		mathematical: [
+			/calculate|compute|ratio|percentage|formula|equation|projection|trend|estimate|quantify/i,
+			/forecast|statistical|regression|correlation|variance|deviation|probability|average|median/i,
+		],
+		complex: [
+			/complex|multifaceted|nuanced|intricate|sophisticated|elaborate|comprehensive|thorough/i,
+			/detailed analysis|in-depth|exhaustive|multi-step|strategic|long-term|planning/i,
+		],
+	};
 
 	/**
-	 * Creates a new ClaudeService instance with proper configuration.
+	 * Creates a new ClaudeService instance with optimized configuration.
 	 */
 	constructor() {
 		try {
@@ -95,16 +93,16 @@ export class ClaudeService {
 
 			this.anthropic = new Anthropic({ apiKey });
 
-			// Configuration with sensible defaults
+			// Configuration with production-ready defaults
 			this.model =
 				process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219';
-			this.maxTokens = this.parseEnvInt('CLAUDE_MAX_TOKENS', 2048);
+			this.maxTokens = this.parseEnvInt('CLAUDE_MAX_TOKENS', 4096);
 			this.maxRetries = this.parseEnvInt('MAX_RETRIES', 3);
 			this.initialRetryDelay = this.parseEnvInt(
 				'INITIAL_RETRY_DELAY',
 				1000,
 			);
-			this.streamTimeout = this.parseEnvInt('STREAM_TIMEOUT', 300000); // 5 minutes
+			this.streamTimeout = this.parseEnvInt('STREAM_TIMEOUT', 600000); // 10 minutes default
 
 			logger.info(
 				`ClaudeService initialized with model: ${this.model}, max tokens: ${this.maxTokens}`,
@@ -114,28 +112,6 @@ export class ClaudeService {
 			throw new Error(
 				'Failed to initialize Claude service: API key missing or invalid',
 			);
-		}
-	}
-
-	private getMinimalDefaults(toolName: string): any {
-		switch (toolName) {
-			case 'lookup_property_data':
-				return { action: 'get_active_listings' };
-
-			case 'manage_client_information':
-				// For client info, we can't provide a valid default without a clientId
-				// The handler will have to reject this operation
-				return { action: 'update_client_details' };
-
-			case 'generate_ui_controls':
-				return { commands: [{ type: 'TOGGLE_SIDEBAR', state: true }] };
-
-			case 'retrieve_document_content':
-				// Without a documentId, this will fail in the handler
-				return {};
-
-			default:
-				return {};
 		}
 	}
 
@@ -151,8 +127,139 @@ export class ClaudeService {
 	}
 
 	/**
-	 * Stream a message from Claude API with enhanced support for knowledge phases
-	 * and improved error handling for complex tool calls
+	 * Determines if extended thinking should be used for the given query
+	 * based on its complexity and domain-specific patterns.
+	 *
+	 * @param query - The user's query text
+	 * @param intentData - Optional intent classification to help decision
+	 * @returns Boolean indicating if extended thinking should be enabled
+	 */
+	public shouldEnableExtendedThinking(
+		query: string,
+		intentData?: any,
+	): boolean {
+		// Check length - longer queries often benefit from extended thinking
+		if (query.length > 300) {
+			logger.debug(
+				'Enabling extended thinking due to query length > 300 chars',
+			);
+			return true;
+		}
+
+		// Check complexity markers
+		for (const [category, patterns] of Object.entries(
+			this.complexQueryPatterns,
+		)) {
+			// Count how many patterns match
+			const matchCount = patterns.filter((pattern) =>
+				pattern.test(query),
+			).length;
+
+			// If multiple patterns match within a category, it's likely complex
+			if (matchCount >= 2) {
+				logger.debug(
+					`Enabling extended thinking due to complex ${category} patterns`,
+				);
+				return true;
+			}
+		}
+
+		// If we have intent data, use it to make better decisions
+		if (intentData) {
+			// Complex intents that benefit from extended thinking
+			const complexIntents = [
+				'investment_analysis',
+				'market_analysis',
+				'property_evaluation',
+			];
+
+			if (complexIntents.includes(intentData.primaryIntent)) {
+				logger.debug(
+					`Enabling extended thinking due to complex intent: ${intentData.primaryIntent}`,
+				);
+				return true;
+			}
+		}
+
+		// Default to not using extended thinking for simple queries
+		return false;
+	}
+
+	/**
+	 * Calculates an appropriate thinking budget based on query complexity
+	 *
+	 * @param query - The user's query text
+	 * @param intentData - Optional intent classification to help decision
+	 * @param maxBudget - Maximum thinking budget to consider
+	 * @returns The recommended thinking budget in tokens
+	 */
+	public getThinkingBudget(
+		query: string,
+		intentData?: any,
+		maxBudget = 32000,
+	): number {
+		// Base budget - minimum required by Anthropic API
+		const baseBudget = 1024;
+
+		// Length-based scaling
+		const lengthFactor = Math.min(1.0, query.length / 500);
+
+		// Pattern-based complexity scaling
+		let complexityScore = 0;
+		for (const patterns of Object.values(this.complexQueryPatterns)) {
+			patterns.forEach((pattern) => {
+				if (pattern.test(query)) {
+					complexityScore += 0.2; // Increase score for each matching pattern
+				}
+			});
+		}
+
+		// Cap complexity score at 1.0
+		complexityScore = Math.min(1.0, complexityScore);
+
+		// Intent-based scaling
+		let intentFactor = 0.5; // Default medium priority
+
+		if (intentData) {
+			// Map intents to priority factors
+			const intentPriorities: Record<string, number> = {
+				investment_analysis: 1.0,
+				market_analysis: 0.9,
+				property_evaluation: 0.8,
+				transaction_guidance: 0.7,
+				financing_advice: 0.6,
+				renovation_assessment: 0.6,
+				property_search: 0.4,
+				legal_compliance: 0.5,
+				client_communication: 0.3,
+				general: 0.5,
+			};
+
+			intentFactor = intentPriorities[intentData.primaryIntent] || 0.5;
+		}
+
+		// Calculate total factor (weighted combination of all factors)
+		const totalFactor =
+			0.3 * lengthFactor + 0.4 * complexityScore + 0.3 * intentFactor;
+
+		// Scale budget based on total factor (between baseBudget and maxBudget)
+		const budget = Math.round(
+			baseBudget + totalFactor * (maxBudget - baseBudget),
+		);
+
+		logger.info(
+			`Calculated thinking budget: ${budget} tokens (complexity: ${complexityScore.toFixed(2)}, intent: ${intentFactor.toFixed(2)}, length: ${lengthFactor.toFixed(2)})`,
+		);
+
+		return budget;
+	}
+
+	/**
+	 * Stream a message from the Claude API with enhanced support for extended thinking
+	 *
+	 * @param params - API call parameters
+	 * @param options - Streaming options with callbacks
+	 * @returns Promise with Claude response
 	 */
 	async streamMessage(
 		params: {
@@ -162,6 +269,10 @@ export class ClaudeService {
 			system?: string;
 			temperature?: number;
 			tools?: any[];
+			thinking?: {
+				type: 'enabled';
+				budget_tokens: number;
+			};
 			[key: string]: any;
 		},
 		options: StreamingOptions = {},
@@ -174,232 +285,121 @@ export class ClaudeService {
 			onToolCallComplete = () => {},
 			onComplete = () => {},
 			onError = () => {},
-			knowledgePhase = false, // New option to indicate knowledge gathering phase
-			messageId = '', // Track message ID for knowledge updates
+			onThinkingProgress = () => {}, // New callback for thinking progress
+			onThinkingChunk = () => {}, // New callback for thinking content chunks
+			messageId = '',
+			enableExtendedThinking = false,
+			thinkingBudget: initialThinkingBudget = 16000,
 		} = options;
+
+		// Reset content blocks map for this request
+		this.contentBlocksMap = new Map();
+
+		let actualThinkingBudget = initialThinkingBudget;
 
 		let retries = 0;
 		let lastError: Error | null = null;
 
-		// Check for empty messages and fix them (prevent API errors)
-		// The Claude API expects system content as a top-level parameter
-		let systemContent = params.system || '';
+		// Generate a unique request ID for tracking
+		const requestId = uuidv4().substring(0, 8);
+
+		logger.info(
+			`Starting Claude request ${requestId} ${enableExtendedThinking ? 'with extended thinking' : 'standard mode'}`,
+		);
+
+		// Prepare system message
+		let systemContent = params.system || LIORA_SYSTEM_PROMPT;
 		params.messages = params.messages.filter((msg) => {
 			if (msg.role === 'system') {
-				// Append system message content to the existing system parameter
 				if (typeof msg.content === 'string' && msg.content.trim()) {
 					systemContent = systemContent
 						? `${systemContent}\n\n${msg.content}`
 						: msg.content;
 				}
-				// Filter this message out of the array
 				return false;
 			}
 			return true;
 		});
 
-		// Set the combined system content as the top-level system parameter
+		// Set the combined system content
 		if (systemContent) {
 			params.system = systemContent;
 		}
 
-		params.messages = params.messages.map((msg) => {
-			// Handle string content
-			if (typeof msg.content === 'string') {
-				if (!msg.content || msg.content.trim() === '') {
-					logger.warn(
-						`Found empty string message content, replacing with placeholder`,
-					);
-					return {
-						...msg,
-						content: 'Help me with real estate information.',
-					};
-				}
-				return msg;
-			}
+		// Setup extended thinking if enabled
+		if (enableExtendedThinking) {
+			logger.info(
+				`Enabling extended thinking for request ${requestId} with budget ${actualThinkingBudget} tokens`,
+			);
 
-			// Handle array content (structured content blocks)
-			if (Array.isArray(msg.content)) {
-				// If array is empty, replace with a placeholder text block
-				if (msg.content.length === 0) {
-					logger.warn(
-						`Found message with empty content array, replacing with placeholder`,
-					);
-					return {
-						...msg,
-						content: [
-							{
-								type: 'text',
-								text: 'Help me with real estate information.',
-							},
-						],
-					};
-				}
-
-				// Fix or remove empty text blocks
-				const fixedContent = msg.content.filter((block: any) => {
-					// Skip null or undefined blocks
-					if (!block) {
-						logger.warn(
-							`Found null/undefined block in message content, filtering out`,
-						);
-						return false;
-					}
-
-					// Ensure all text blocks have non-empty text
-					if (block.type === 'text') {
-						if (!block.text || block.text.trim() === '') {
-							logger.warn(
-								`Found text block with empty text, filtering out`,
-							);
-							return false;
-						}
-					}
-
-					// Keep the block
-					return true;
-				});
-
-				// If we filtered out all blocks, add a placeholder
-				if (fixedContent.length === 0) {
-					logger.warn(
-						`All content blocks were invalid, adding placeholder block`,
-					);
-					fixedContent.push({
-						type: 'text',
-						text: 'Help me with real estate information.',
-					});
-				}
-
-				return { ...msg, content: fixedContent };
-			}
-
-			// Handle null/undefined content with more meaningful placeholder
-			if (msg.content === null || msg.content === undefined) {
+			// Validate thinkingBudget is at least 1024 tokens (Anthropic's minimum requirement)
+			if (actualThinkingBudget < 1024) {
+				actualThinkingBudget = 1024;
 				logger.warn(
-					`Found null/undefined message content, replacing with placeholder`,
-				);
-				return { ...msg, content: 'Help me with real estate information.' };
-			}
-
-			// If we get here, content is in an unexpected format
-			logger.warn(
-				`Found message with unexpected content format: ${typeof msg.content}, replacing with placeholder`,
-			);
-			return { ...msg, content: 'Help me with real estate information.' };
-		});
-
-		// Event emitter for tool call coordination
-		const toolEvents = new EventEmitter();
-
-		// Enhanced logging for knowledge phases
-		if (knowledgePhase) {
-			logger.info(
-				`Claude API request for KNOWLEDGE PHASE with ${params.max_tokens} max tokens, model: ${params.model}`,
-			);
-			if (messageId) {
-				logger.info(
-					`Knowledge phase linked to message ID: ${messageId}`,
+					`Adjusting thinking budget to minimum required: 1024 tokens`,
 				);
 			}
-		} else {
-			logger.info(
-				`Claude API request to ${params.model} with ${params.max_tokens} max tokens (standard phase)`,
-			);
-		}
 
-		logger.debug(`Message count: ${params.messages.length}`);
-
-		// Check if we're using Claude 3.7 Sonnet, which might have different behavior
-		const isClaudeSonnet =
-			params.model && params.model.includes('claude-3-7-sonnet');
-		logger.info(`Claude 3.7 Sonnet detected: ${isClaudeSonnet}`);
-
-		// Log the system message for context
-		if (params.system) {
-			logger.debug(
-				`System message (first 100 chars): ${params.system.substring(0, 100)}...`,
-			);
-
-			// Log knowledge phase specific information
-			if (knowledgePhase) {
-				// Check what type of knowledge phase this is
-				if (params.system.includes('INITIAL EXPLORATION')) {
-					logger.info(`Knowledge Phase: Initial Exploration`);
-				} else if (
-					params.system.includes('DEEP KNOWLEDGE EXPLORATION')
-				) {
-					logger.info(`Knowledge Phase: Deep Exploration`);
-				} else if (params.system.includes('KNOWLEDGE SYNTHESIS')) {
-					logger.info(`Knowledge Phase: Synthesis`);
-				} else {
-					logger.info(`Knowledge Phase: Generic Knowledge Gathering`);
-				}
-
-				// Log tools being used
-				if (params.tools) {
-					logger.info(
-						`Knowledge gathering with ${params.tools.length} available tools`,
-					);
-				}
+			// Ensure thinking budget is less than max_tokens
+			if (actualThinkingBudget >= params.max_tokens) {
+				logger.warn(
+					`Thinking budget (${actualThinkingBudget}) must be less than max_tokens (${params.max_tokens}). Adjusting thinking budget.`,
+				);
+				actualThinkingBudget = Math.floor(params.max_tokens * 0.8); // Set to 80% of max_tokens as a fallback
 			}
-		}
 
-		// Enhanced tools logging
-		if (params.tools) {
-			logger.info(`Request includes ${params.tools.length} tools:`);
-			const toolsByCategory = {
-				knowledge: params.tools.filter(
-					(tool) =>
-						tool.name === 'retrieve_real_estate_knowledge' ||
-						tool.name === 'lookup_property_data' ||
-						tool.name === 'retrieve_document_content',
-				),
-				action: params.tools.filter(
-					(tool) =>
-						tool.name === 'generate_ui_controls' ||
-						tool.name === 'manage_client_information',
-				),
-				other: params.tools.filter(
-					(tool) =>
-						![
-							'retrieve_real_estate_knowledge',
-							'lookup_property_data',
-							'retrieve_document_content',
-							'generate_ui_controls',
-							'manage_client_information',
-						].includes(tool.name),
-				),
+			// Use the correct structure for the thinking parameter
+			params.thinking = {
+				type: 'enabled',
+				budget_tokens: actualThinkingBudget,
 			};
 
-			logger.info(
-				`Tool breakdown: ${toolsByCategory.knowledge.length} knowledge tools, ` +
-					`${toolsByCategory.action.length} action tools, ` +
-					`${toolsByCategory.other.length} other tools`,
-			);
+			params.temperature = 1.0; // Set temperature to 1.0 for extended thinking
 
-			params.tools.forEach((tool, idx) => {
-				logger.debug(
-					`Tool ${idx + 1}: ${tool.name} - ${tool.description?.substring(0, 50) || '[no description]'}...`,
-				);
-			});
+			// Create or update database entry to track thinking phase
+			if (messageId) {
+				try {
+					await this.updateThinkingStatus(
+						messageId,
+						'thinking_started',
+						0,
+					);
+				} catch (error) {
+					logger.warn(
+						`Failed to update thinking status in database: ${error}`,
+					);
+				}
+			}
+		} else {
+			// Ensure thinking is not passed when not enabled
+			delete params.thinking;
+		}
+
+		// Set beta headers for additional features
+		const betaHeaders: Record<string, string> = {};
+
+		// Enable long output capability if needed for extended tokens
+		if (params.max_tokens > 8192) {
+			betaHeaders['anthropic-beta'] = 'output-128k-2025-02-19';
+			logger.info(
+				`Enabling extended output capability for response tokens > 8192`,
+			);
 		}
 
 		while (retries <= this.maxRetries) {
 			try {
-				// Validate API key before making request
+				// Validate required parameters
 				if (!this.anthropic.apiKey) {
 					throw new Error('Claude API key is missing');
 				}
 
-				// Ensure required fields are present
 				if (!params.model || !params.max_tokens || !params.messages) {
 					throw new Error(
 						'Required parameters missing: model, max_tokens, or messages',
 					);
 				}
 
-				// Use original params and ensure streaming is enabled
+				// Ensure streaming is enabled and all parameters are properly formatted
 				const streamParams = {
 					...params,
 					stream: true,
@@ -409,85 +409,24 @@ export class ClaudeService {
 				onStart();
 
 				logger.info(
-					`Starting Claude API stream with model ${params.model}${knowledgePhase ? ' for knowledge phase' : ''}`,
+					`Starting Claude API stream for request ${requestId}`,
 				);
 
-				// Final pre-flight check for empty content blocks
-				let hasValidationIssues = false;
-				streamParams.messages.forEach((msg, idx) => {
-					if (Array.isArray(msg.content)) {
-						const hasEmptyTextBlock = msg.content.some(
-							(block: any) =>
-								block?.type === 'text' &&
-								(!block.text || block.text.trim() === ''),
-						);
+				// Set adjusted timeout based on thinking budget and max tokens
+				const calculatedTimeout = enableExtendedThinking
+					? Math.max(600000, actualThinkingBudget * 20) // 20ms per token for extended thinking
+					: this.streamTimeout; // default for standard
 
-						if (hasEmptyTextBlock || msg.content.length === 0) {
-							hasValidationIssues = true;
-							logger.error(
-								`Message ${idx} has empty content blocks or empty array just before API call`,
-							);
-
-							// Fix the issue directly
-							const validBlocks = msg.content.filter(
-								(block: any) =>
-									!(
-										block?.type === 'text' &&
-										(!block.text ||
-											block.text.trim() === '')
-									),
-							);
-
-							if (validBlocks.length === 0) {
-								streamParams.messages[idx].content = [
-									{
-										type: 'text',
-										text: 'Processing request...',
-									},
-								];
-								logger.info(
-									`Fixed message ${idx} by adding placeholder block`,
-								);
-							} else {
-								streamParams.messages[idx].content =
-									validBlocks;
-								logger.info(
-									`Fixed message ${idx} by filtering invalid blocks`,
-								);
-							}
-						}
-					} else if (
-						typeof msg.content === 'string' &&
-						(!msg.content || msg.content.trim() === '')
-					) {
-						hasValidationIssues = true;
-						logger.error(
-							`Message ${idx} has empty string content just before API call`,
-						);
-						streamParams.messages[idx].content =
-							'Processing request...';
-						logger.info(
-							`Fixed message ${idx} by adding placeholder text`,
-						);
-					}
-				});
-
-				if (hasValidationIssues) {
-					logger.warn(
-						`Fixed validation issues in messages just before API call`,
-					);
-				}
-
-				// Initialize the stream with increased timeout for knowledge phases
+				// Initialize the stream with appropriate timeout and headers
 				const stream = (await this.anthropic.messages.create(
-					streamParams,
+					streamParams as any,
 					{
-						timeout: knowledgePhase ? 180000 : 120000, // 3 minutes for knowledge, 2 minutes for standard
+						timeout: calculatedTimeout,
+						headers: betaHeaders, // Ensure headers are passed here
 					},
-				)) as unknown as AsyncIterable<MessageStreamEvent>;
+				)) as unknown as AsyncIterable<any>;
 
-				// Track the full message as it's built from stream events
-				const fullContent: (TextBlock | ClaudeToolCall)[] = [];
+				// Track response content
 				const fullMessage: ClaudeResponse = {
 					id: '',
 					content: [],
@@ -497,1244 +436,511 @@ export class ClaudeService {
 					usage: { input_tokens: 0, output_tokens: 0 },
 				};
 
-				// Track tool calls with state management
-				const activeToolCalls = new Map<string, ClaudeToolCall>();
-				const activeTextBlocks = new Map<string, TextBlock>();
-				const pendingToolDeltas = new Map<
-					string,
-					Record<string, unknown>[]
-				>();
+				// Track thinking content for database storage
+				const thinkingContent: string[] = [];
+				let thinkingProgress = 0;
+				let totalThinkingChars = 0;
+				let activeThinkingBlock = '';
+				let hasSafetyRedactions = false;
 
-				// Track JSON deltas for tool calls
-				const pendingJsonDeltas = new Map<string, string>();
+				// Set timeout protection
+				const streamTimeout = setTimeout(() => {
+					logger.warn(
+						`Claude API stream timeout reached for request ${requestId}`,
+					);
+					onError(
+						new Error(
+							`Stream timeout reached for request ${requestId}`,
+						),
+					);
+				}, calculatedTimeout);
 
-				// Enhanced tracking for knowledge phase
-				let processedToolCalls = 0;
-				let totalKnowledgeGathered = 0;
-
-				// Process the stream with timeout protection
-				const streamTimeout = setTimeout(
-					() => {
-						logger.warn(
-							`Claude API stream timeout reached${knowledgePhase ? ' in knowledge phase' : ''}`,
-						);
-						onError(
-							new Error(
-								`Stream timeout reached${knowledgePhase ? ' during knowledge gathering' : ''}`,
-							),
-						);
-					},
-					knowledgePhase
-						? this.streamTimeout * 1.5
-						: this.streamTimeout,
-				); // Extended timeout for knowledge phases
-
-				logger.info(
-					`Stream started with ${knowledgePhase ? 'extended' : 'standard'} timeout`,
-				);
+				let heartbeatInterval: NodeJS.Timeout | null = null;
 
 				try {
 					// Process stream events
 					let eventCount = 0;
+					let lastProgressUpdate = Date.now();
 
-					// Log summary of key events
-					const eventSummary = {
-						message_start: 0,
-						content_block_start: 0,
-						content_block_delta: 0,
-						content_block_stop: 0,
-						message_delta: 0,
-						message_stop: 0,
-						tool_use_events: 0,
-						text_events: 0,
-						error_events: 0,
-						input_json_delta_events: 0,
-					};
-
-					logger.info(
-						`Beginning stream event processing${knowledgePhase ? ' for knowledge phase' : ''}`,
-					);
+					// Setup heartbeat for long-running extended thinking operations
+					if (enableExtendedThinking) {
+						heartbeatInterval = setInterval(() => {
+							logger.debug(
+								`Heartbeat for request ${requestId}, thinking in progress`,
+							);
+							// Send thinking progress update every 5 seconds
+							if (messageId) {
+								this.updateThinkingStatus(
+									messageId,
+									'thinking_in_progress',
+									thinkingProgress,
+								).catch((err) => {
+									logger.warn(
+										`Failed to update thinking heartbeat: ${err}`,
+									);
+								});
+							}
+						}, 5000);
+					}
 
 					for await (const event of stream) {
 						eventCount++;
 
-						// Log stream event for debugging
-						const isSignificantEvent =
-							eventCount % 50 === 0 ||
-							event.type === 'message_start' ||
-							event.type === 'message_stop' ||
-							(event.type === 'content_block_start' &&
-								(event.content_block as any).type ===
-									'tool_use');
-
-						if (isSignificantEvent) {
-							logger.debug(
-								`Stream event ${eventCount}: ${event.type}`,
-							);
-						}
-
-						// Update event summary
-						if (event.type in eventSummary) {
-							eventSummary[
-								event.type as keyof typeof eventSummary
-							]++;
-						}
-
-						// Process event based on type
+						// Process events based on type
 						switch (event.type) {
 							case 'message_start':
 								fullMessage.id = event.message.id;
 								logger.info(
-									`Message started: ${event.message.id}${knowledgePhase ? ' (knowledge phase)' : ''}`,
+									`Message started: ${event.message.id} for request ${requestId}`,
 								);
-
-								// Log more details about the message
-								if (event.message) {
-									logger.debug(
-										`Message metadata: ${safeJsonStringify({
-											id: event.message.id,
-											model: event.message.model,
-											role: event.message.role,
-											type: event.message.type,
-											has_content: Array.isArray(
-												event.message.content,
-											),
-											content_length: Array.isArray(
-												event.message.content,
-											)
-												? event.message.content.length
-												: 0,
-										})}`,
-									);
-								}
 								break;
 
 							case 'content_block_start':
-								if (event.content_block.type === 'tool_use') {
-									const blockId = event.content_block.id;
+								// Track the content block
+								this.contentBlocksMap.set(
+									event.content_block.id,
+									{
+										type: event.content_block.type,
+										index:
+											event.index ||
+											this.contentBlocksMap.size,
+										id: event.content_block.id,
+										// Additional properties depend on block type
+										...(event.content_block.type ===
+										'tool_use'
+											? {
+													name: event.content_block
+														.name,
+													input: {},
+													status: 'starting',
+												}
+											: {}),
+										...(event.content_block.type ===
+										'thinking'
+											? {
+													thinking: '',
+													signature: '',
+												}
+											: {}),
+										...(event.content_block.type ===
+										'redacted_thinking'
+											? {
+													redacted_thinking: '',
+													signature: '',
+												}
+											: {}),
+										...(event.content_block.type === 'text'
+											? {
+													text: '',
+												}
+											: {}),
+									},
+								);
+
+								if (event.content_block.type === 'thinking') {
 									logger.info(
-										`Tool use block started: ${event.content_block.name} (${blockId})${knowledgePhase ? ' in knowledge phase' : ''}`,
+										`Thinking block started for request ${requestId}`,
 									);
+									activeThinkingBlock = '';
 
-									// Log detailed information about the tool use block
-									logger.debug(
-										`Tool block details: ${safeJsonStringify(
-											{
-												id: blockId,
-												name: event.content_block.name,
-												type: event.content_block.type,
-												index: event.index,
-											},
-										)}`,
+									// Update database with thinking start if we have a message ID
+									if (messageId && enableExtendedThinking) {
+										thinkingProgress = 5; // Just started
+										await this.updateThinkingStatus(
+											messageId,
+											'thinking_in_progress',
+											thinkingProgress,
+										);
+
+										// Call thinking progress callback
+										onThinkingProgress({
+											progress: thinkingProgress,
+											status: 'thinking_in_progress',
+											totalChars: totalThinkingChars,
+										});
+									}
+								} else if (
+									event.content_block.type ===
+									'redacted_thinking'
+								) {
+									logger.info(
+										`Redacted thinking block detected for request ${requestId}`,
 									);
-
-									eventSummary.tool_use_events++;
-
-									// Create new tool call with 'starting' status
-									const newToolCall: ClaudeToolCall = {
-										id: blockId,
+									hasSafetyRedactions = true;
+								} else if (
+									event.content_block.type === 'tool_use'
+								) {
+									logger.info(
+										`Tool use block started: ${event.content_block.name} for request ${requestId}`,
+									);
+									onToolCall({
+										id: event.content_block.id,
 										name: event.content_block.name,
 										input: {},
 										type: 'tool_use',
 										status: 'starting',
-									};
-
-									// Track it
-									activeToolCalls.set(blockId, newToolCall);
-									pendingToolDeltas.set(blockId, []);
-
-									// Initialize JSON delta tracking for this tool call
-									pendingJsonDeltas.set(blockId, '');
-
-									logger.info(
-										`Tool call created and tracked: ${newToolCall.name} (${blockId})`,
-									);
-
-									// Increment processed tool calls in knowledge phase
-									if (knowledgePhase) {
-										processedToolCalls++;
-
-										// Update message if we have an ID
-										if (messageId) {
-											try {
-												// Update knowledge progress based on tools processed
-												// This is an approximation
-												const estimatedProgress =
-													Math.min(
-														Math.floor(
-															(processedToolCalls /
-																5) *
-																100,
-														), // Assuming ~5 tool calls per phase
-														95, // Cap at 95% until complete
-													);
-
-												// Update progress in database
-												Message.update(
-													{
-														knowledgeProgress:
-															estimatedProgress,
-														knowledgeSummary: `Gathering information (${processedToolCalls} sources)...`,
-													},
-													{
-														where: {
-															id: messageId,
-														},
-													},
-												);
-											} catch (dbError) {
-												logger.error(
-													`Error updating knowledge progress: ${dbError}`,
-												);
-											}
-										}
-									}
-
-									// Notify listeners
-									onToolCall(newToolCall);
-								} else if (
-									event.content_block.type === 'text'
-								) {
-									eventSummary.text_events++;
-
-									// Add type assertion for safety
-									const blockId = (event.content_block as any)
-										.id;
-									// Initialize text block
-									activeTextBlocks.set(blockId, {
-										type: 'text',
-										text: '',
-										id: blockId,
 									});
-
-									logger.debug(
-										`Text block started: ${blockId}`,
-									);
 								}
 								break;
 
-							case 'content_block_delta': {
-								const indexStr = String(event.index);
+							case 'content_block_delta':
 								const delta = event.delta as Record<
 									string,
 									any
 								>;
 
-								// Update event summary for different delta types
-								if (delta.type === 'input_json_delta') {
-									eventSummary.input_json_delta_events++;
-								}
+								if (delta.type === 'thinking_delta') {
+									// Process thinking delta for extended thinking mode
+									const thinkingText = delta.thinking || '';
+									activeThinkingBlock += thinkingText;
+									totalThinkingChars += thinkingText.length;
 
-								if (delta.type === 'text_delta') {
-									// Get or create the text block
-									let textBlock =
-										activeTextBlocks.get(indexStr);
-									if (!textBlock) {
-										textBlock = {
-											type: 'text',
-											text: '',
-											id: indexStr,
-										};
-										activeTextBlocks.set(
-											indexStr,
-											textBlock,
-										);
-										logger.debug(
-											`Created missing text block: ${indexStr}`,
-										);
-									}
-
-									// Update the text
-									textBlock.text += delta.text;
-
-									// Track total knowledge gathered in knowledge phase
-									if (knowledgePhase) {
-										totalKnowledgeGathered +=
-											delta.text.length;
-
-										// Every 500 characters, update the knowledge summary if we have a message ID
-										if (
-											messageId &&
-											totalKnowledgeGathered % 500 <
-												delta.text.length
-										) {
-											try {
-												// Extract a snippet of the current knowledge
-												const knowledgeSnippet =
-													textBlock.text.length > 150
-														? textBlock.text.substring(
-																textBlock.text
-																	.length -
-																	150,
-															)
-														: textBlock.text;
-
-												// Update the message with latest knowledge snippet
-												Message.update(
-													{
-														gatheredKnowledge:
-															textBlock.text.substring(
-																0,
-																1000,
-															), // Store partial knowledge
-														knowledgeSummary: `Gathering information: "${knowledgeSnippet.trim()}..."`,
-													},
-													{
-														where: {
-															id: messageId,
-														},
-													},
-												);
-											} catch (dbError) {
-												logger.error(
-													`Error updating knowledge snippet: ${dbError}`,
-												);
-											}
-										}
-									}
-
-									// Call onChunk callback with updates
-									onChunk(delta.text, textBlock.text);
-								}
-
-								// Handle input_json_delta events (specific to Claude 3.7 Sonnet)
-								else if (delta.type === 'input_json_delta') {
-									try {
-										// Get the partial JSON fragment
-										const partialJson =
-											delta.partial_json || '';
-										logger.info(
-											`JSON DELTA received: index=${indexStr}, content=${partialJson}`,
-										);
-
-										// First, try to find the tool call by index
-										let toolCall =
-											activeToolCalls.get(indexStr);
-
-										// If not found by index, try to find any active tool call
-										if (!toolCall) {
-											logger.info(
-												`No tool call found with index ${indexStr}, searching active tool calls...`,
-											);
-											for (const [
-												callId,
-												call,
-											] of activeToolCalls.entries()) {
-												logger.info(
-													`Checking active tool call: ${callId}, status: ${call.status}`,
-												);
-												// We want an in-progress tool call
-												if (call.status !== 'ready') {
-													toolCall = call;
-													logger.info(
-														`Using tool call ${callId} for JSON delta processing`,
-													);
-													break;
-												}
-											}
-										}
-
-										if (!toolCall) {
-											logger.warn(
-												`No active tool call found for JSON delta with index ${indexStr}`,
-											);
-											continue; // Skip this event but continue processing the stream
-										}
-
-										// Use tool call ID as key for accumulator
-										const accumulatorKey = toolCall.id;
-
-										// Get or create a JSON accumulator for this tool call
-										if (
-											!this.jsonAccumulators.has(
-												accumulatorKey,
-											)
-										) {
-											const accumulator =
-												new JsonAccumulator(
-													`${toolCall.name}-${accumulatorKey.substring(0, 6)}`,
-												);
-											this.jsonAccumulators.set(
-												accumulatorKey,
-												accumulator,
-											);
-											logger.info(
-												`Created new JSON accumulator for tool call ${accumulatorKey} (${toolCall.name})`,
-											);
-										}
-
-										// Add the fragment to the accumulator and log the current state
-										const accumulator =
-											this.jsonAccumulators.get(
-												accumulatorKey,
-											);
-										if (accumulator) {
-											logger.info(
-												`Adding JSON fragment to accumulator ${accumulatorKey}: '${partialJson}'`,
-											);
-											accumulator.add(partialJson);
-											logger.info(
-												`Current accumulated JSON: ${accumulator.getAccumulated()}`,
-											);
-										} else {
-											logger.warn(
-												`JSON accumulator for key ${accumulatorKey} not found`,
-											);
-										}
-
-										// Check if we have a valid JSON object
-										const result = accumulator?.getResult();
-										if (result) {
-											// Update the tool call with the parsed JSON
-											toolCall.input = result;
-											toolCall.status = 'in_progress';
-
-											logger.info(
-												`Updated tool input from JSON accumulator: ${JSON.stringify(toolCall.input)}`,
-											);
-											onToolCallUpdate(toolCall);
-										}
-									} catch (deltaError) {
-										logger.error(
-											'Error processing JSON delta:',
-											deltaError,
-										);
-										logger.error(
-											'Error stack:',
-											deltaError instanceof Error
-												? deltaError.stack
-												: 'No stack trace',
-										);
-									}
-								}
-
-								// Handle regular input deltas or other types
-								else if (activeToolCalls.has(indexStr)) {
-									// This is a delta for an active tool call - process it
-									logger.info(
-										`TOOL CALL DELTA for ${indexStr}: ${JSON.stringify(delta)}`,
+									console.log(
+										`CLAUDE THINKING: ${thinkingText}`,
 									);
 
-									try {
-										// Get the tool call
-										const toolCall =
-											activeToolCalls.get(indexStr);
-										if (toolCall) {
-											let didUpdate = false;
+									// Call thinking chunk callback with new content
+									onThinkingChunk(
+										thinkingText,
+										activeThinkingBlock,
+									);
 
-											// Try multiple ways to extract input data
-											if (delta.input) {
-												// Original approach
-												toolCall.input = {
-													...toolCall.input,
-													...delta.input,
-												};
-												logger.info(
-													`FOUND INPUT IN DELTA: ${JSON.stringify(delta.input)}`,
-												);
-												didUpdate = true;
-											} else if (delta.tool_input) {
-												// Alternative property name
-												toolCall.input = {
-													...toolCall.input,
-													...delta.tool_input,
-												};
-												logger.info(
-													`FOUND TOOL_INPUT IN DELTA: ${JSON.stringify(delta.tool_input)}`,
-												);
-												didUpdate = true;
-											} else if (delta.content) {
-												// Another possible property
-												toolCall.input = {
-													...toolCall.input,
-													...delta.content,
-												};
-												logger.info(
-													`FOUND CONTENT IN DELTA: ${JSON.stringify(delta.content)}`,
-												);
-												didUpdate = true;
-											} else if (
-												typeof delta === 'object'
+									// Log thinking content as it arrives
+									if (thinkingText.length > 0) {
+										logger.debug(
+											`Thinking content received: ${thinkingText.substring(0, 50)}${thinkingText.length > 50 ? '...' : ''}`,
+										);
+									}
+
+									// Update thinking progress in database periodically
+									const now = Date.now();
+									if (
+										now - lastProgressUpdate > 1000 &&
+										messageId &&
+										enableExtendedThinking
+									) {
+										thinkingProgress = Math.min(
+											95,
+											5 +
+												Math.floor(
+													totalThinkingChars / 100,
+												),
+										);
+										await this.updateThinkingStatus(
+											messageId,
+											'thinking_in_progress',
+											thinkingProgress,
+										);
+
+										// Call thinking progress callback
+										onThinkingProgress({
+											progress: thinkingProgress,
+											status: 'thinking_in_progress',
+											totalChars: totalThinkingChars,
+										});
+
+										lastProgressUpdate = now;
+									}
+								} else if (delta.type === 'signature_delta') {
+									// Store signature for thinking blocks (needed for multi-turn conversations)
+									if (
+										event.content_block &&
+										event.content_block.id
+									) {
+										const blockId = event.content_block.id;
+										const block =
+											this.contentBlocksMap.get(blockId);
+										if (block) {
+											block.signature =
+												(block.signature || '') +
+												(delta.signature || '');
+											this.contentBlocksMap.set(
+												blockId,
+												block,
+											);
+											logger.debug(
+												`Received signature for block ${blockId}`,
+											);
+										}
+									}
+								} else if (delta.type === 'text_delta') {
+									// Update accumulated text
+									let accumulatedText = ''; // Properly declare the variable
+									const textContent = delta.text || '';
+									accumulatedText += textContent;
+
+									// Process text delta for response
+									onChunk(textContent, accumulatedText);
+
+									// Update the corresponding text block in contentBlocksMap
+									if (
+										event.content_block &&
+										event.content_block.id
+									) {
+										// Preferred approach: Update by content_block.id
+										const blockId = event.content_block.id;
+										const block =
+											this.contentBlocksMap.get(blockId);
+										if (block && block.type === 'text') {
+											block.text =
+												(block.text || '') +
+												textContent;
+											this.contentBlocksMap.set(
+												blockId,
+												block,
+											);
+											logger.debug(
+												`Updated text block ${blockId} with ${textContent.length} chars, now at ${block.text.length} total`,
+											);
+										}
+									} else if (event.index !== undefined) {
+										// Fallback: Find block by index
+										for (const [
+											blockId,
+											block,
+										] of this.contentBlocksMap.entries()) {
+											if (
+												block.index === event.index &&
+												block.type === 'text'
 											) {
-												// As a last resort, try the whole delta
-												// Create a new object instead of modifying the original
-												const cleanDelta: Record<
-													string,
-													any
-												> = {};
-
-												// Copy properties except 'type'
-												Object.entries(delta).forEach(
-													([key, value]) => {
-														if (key !== 'type') {
-															cleanDelta[key] =
-																value;
-														}
-													},
+												block.text =
+													(block.text || '') +
+													textContent;
+												this.contentBlocksMap.set(
+													blockId,
+													block,
 												);
-
-												if (
-													Object.keys(cleanDelta)
-														.length > 0
-												) {
-													toolCall.input = {
-														...toolCall.input,
-														...cleanDelta,
-													};
-													logger.info(
-														`USING ENTIRE DELTA AS INPUT: ${JSON.stringify(cleanDelta)}`,
-													);
-													didUpdate = true;
-												} else {
-													logger.info(
-														`EMPTY DELTA FOR TOOL CALL: ${JSON.stringify(delta)}`,
-													);
-												}
-											}
-
-											if (didUpdate) {
-												// Updated input after processing
-												logger.info(
-													`TOOL CALL INPUT AFTER UPDATE: ${JSON.stringify(toolCall.input)}`,
+												logger.debug(
+													`Updated text block by index ${event.index} with ${textContent.length} chars`,
 												);
-
-												// Mark as in progress and notify
-												toolCall.status = 'in_progress';
-												onToolCallUpdate(toolCall);
+												break;
 											}
 										}
-									} catch (deltaError) {
-										logger.error(
-											'Error processing possible tool call delta:',
-											deltaError,
-										);
-										logger.error(
-											'Problematic delta:',
-											JSON.stringify(delta),
-										);
-									}
-								} else {
-									// This doesn't look like a text delta or tool call delta we recognize
-									logger.info(
-										`UNRECOGNIZED DELTA: index=${indexStr}, data=${JSON.stringify(delta)}`,
-									);
-								}
-								break;
-							}
+									} else {
+										// Last resort: If no ID or index, try to find any text block
+										let textBlockFound = false;
+										for (const [
+											blockId,
+											block,
+										] of this.contentBlocksMap.entries()) {
+											if (block.type === 'text') {
+												block.text =
+													(block.text || '') +
+													textContent;
+												this.contentBlocksMap.set(
+													blockId,
+													block,
+												);
+												textBlockFound = true;
+												logger.debug(
+													`Updated first available text block with ${textContent.length} chars`,
+												);
+												break;
+											}
+										}
 
-							case 'content_block_stop': {
-								const blockIndexStr = String(event.index);
-
-								if (activeToolCalls.has(blockIndexStr)) {
-									const toolCall =
-										activeToolCalls.get(blockIndexStr);
-									if (toolCall) {
-										// Check if we have valid input
-										const hasInput =
-											toolCall.input &&
-											Object.keys(toolCall.input).length >
-												0;
-
-										// If we don't have valid input yet, do one final parse
-										if (!hasInput) {
-											logger.info(
-												`Final parsing attempt for tool call ${blockIndexStr}`,
+										// If no text block exists yet, create one
+										if (!textBlockFound && textContent) {
+											const newBlockId = `generated-text-${Date.now()}`;
+											this.contentBlocksMap.set(
+												newBlockId,
+												{
+													type: 'text',
+													index: this.contentBlocksMap
+														.size,
+													id: newBlockId,
+													text: textContent,
+												},
 											);
-
-											// Get the accumulator if it exists
-											const accumulator =
-												this.jsonAccumulators.get(
-													blockIndexStr,
-												);
-											if (accumulator) {
-												// Log the current state of the accumulator
-												logger.info(
-													`Final accumulated JSON: ${accumulator.getAccumulated()}`,
-												);
-
-												// Try final parsing with more aggressive cleaning
-												const result =
-													accumulator.finalParse();
-												// Log the result of final parse
-												logger.info(
-													`Final parse result: ${result ? JSON.stringify(result) : 'null'}`,
-												);
-
-												if (
-													result &&
-													Object.keys(result).length >
-														0
-												) {
-													toolCall.input = result;
-													logger.info(
-														`Final parse successful: ${JSON.stringify(toolCall.input)}`,
-													);
-												} else {
-													// Use minimal defaults based on tool type
-													toolCall.input =
-														this.getMinimalDefaults(
-															toolCall.name,
-														);
-													logger.warn(
-														`Final parse failed, using minimal defaults for ${toolCall.name}`,
-													);
-												}
-											} else {
-												// Check if there's an accumulator with the tool call ID
-												const toolAccumulator =
-													this.jsonAccumulators.get(
-														toolCall.id,
-													);
-												if (toolAccumulator) {
-													logger.info(
-														`Found accumulator by tool call ID: ${toolCall.id}`,
-													);
-													logger.info(
-														`Final accumulated JSON: ${toolAccumulator.getAccumulated()}`,
-													);
-
-													// Try final parsing with more aggressive cleaning
-													const result =
-														toolAccumulator.finalParse();
-													// Log the result of final parse
-													logger.info(
-														`Final parse result: ${result ? JSON.stringify(result) : 'null'}`,
-													);
-
-													if (
-														result &&
-														Object.keys(result)
-															.length > 0
-													) {
-														toolCall.input = result;
-														logger.info(
-															`Final parse successful: ${JSON.stringify(toolCall.input)}`,
-														);
-													} else {
-														// Use minimal defaults based on tool type
-														toolCall.input =
-															this.getMinimalDefaults(
-																toolCall.name,
-															);
-														logger.warn(
-															`Final parse failed, using minimal defaults for ${toolCall.name}`,
-														);
-													}
-												} else {
-													// No accumulator, use minimal defaults
-													toolCall.input =
-														this.getMinimalDefaults(
-															toolCall.name,
-														);
-													logger.warn(
-														`No JSON accumulator found for tool call ${blockIndexStr}, using minimal defaults`,
-													);
-												}
-											}
-										}
-
-										// Clean up the accumulator
-										this.jsonAccumulators.delete(
-											blockIndexStr,
-										);
-
-										// Set status to 'ready' for processing
-										toolCall.status = 'ready';
-
-										// Log the complete tool call data
-										logger.info(
-											`Tool call completed: ${toolCall.name} (${toolCall.id})`,
-										);
-										logger.info(
-											`COMPLETE TOOL CALL INPUT: ${JSON.stringify(toolCall.input)}`,
-										);
-
-										// Add to final message content
-										fullContent.push(toolCall);
-
-										// Notify listeners
-										onToolCallComplete(toolCall);
-										toolEvents.emit(
-											'tool_call_complete',
-											toolCall,
-										);
-
-										logger.info(
-											`Tool call ${blockIndexStr} ready for processing`,
-										);
-									}
-								} else if (
-									activeTextBlocks.has(blockIndexStr)
-								) {
-									// Text block is complete - finalize it
-									const textBlock =
-										activeTextBlocks.get(blockIndexStr);
-									if (textBlock) {
-										// Log content length and preview
-										logger.debug(
-											`Text block ${blockIndexStr} completed with ${textBlock.text.length} characters`,
-										);
-										logger.debug(
-											`Text preview: "${textBlock.text.substring(0, 50)}${textBlock.text.length > 50 ? '...' : ''}"`,
-										);
-
-										fullContent.push(textBlock);
-										activeTextBlocks.delete(blockIndexStr);
-
-										// In knowledge phase, update database if we have a message ID
-										if (
-											knowledgePhase &&
-											messageId &&
-											textBlock.text.length > 0
-										) {
-											try {
-												// Update the knowledge content
-												Message.update(
-													{
-														gatheredKnowledge:
-															textBlock.text,
-													},
-													{
-														where: {
-															id: messageId,
-														},
-													},
-												);
-											} catch (dbError) {
-												logger.error(
-													`Error updating knowledge content: ${dbError}`,
-												);
-											}
+											logger.debug(
+												`Created new text block ${newBlockId} with ${textContent.length} chars`,
+											);
 										}
 									}
+								} else if (event.index && delta.input) {
+									// Process tool call input updates
+									const toolCall: ClaudeToolCall = {
+										id: String(event.index),
+										name: '', // Will be filled from previous context
+										input: delta.input,
+										// Explicitly cast as a valid literal type to satisfy TypeScript
+										type: 'tool_use' as const,
+										status: 'in_progress',
+									};
+
+									onToolCallUpdate(toolCall);
 								}
 								break;
-							}
 
-							case 'message_delta': {
+							case 'content_block_stop':
+								const blockIndex = String(event.index);
+
+								// Check if this is a thinking block that's completed
+								if (
+									activeThinkingBlock &&
+									messageId &&
+									enableExtendedThinking
+								) {
+									thinkingContent.push(activeThinkingBlock);
+
+									console.log(
+										`COMPLETE THINKING BLOCK:\n${activeThinkingBlock}\n${'='.repeat(80)}`,
+									);
+
+									// Store the thinking block in the database
+									thinkingProgress = Math.min(
+										98,
+										thinkingProgress + 3,
+									);
+									await this.updateThinkingContent(
+										messageId,
+										thinkingContent.join('\n\n'),
+										thinkingProgress,
+									);
+
+									// Call thinking progress callback
+									onThinkingProgress({
+										progress: thinkingProgress,
+										status: 'thinking_block_complete',
+										totalChars: totalThinkingChars,
+										completedBlocks: thinkingContent.length,
+									});
+
+									// Reset active thinking block
+									activeThinkingBlock = '';
+								}
+								break;
+
+							case 'message_delta':
 								// Update usage stats
-								const delta = event.delta as {
+								const usageDelta = event.delta as {
 									usage?: {
 										input_tokens: number;
 										output_tokens: number;
 									};
 								};
-								if (delta?.usage) {
-									fullMessage.usage = delta.usage;
-									logger.debug(
-										`Updated usage: ${JSON.stringify(delta.usage)}`,
-									);
+								if (usageDelta?.usage) {
+									fullMessage.usage = usageDelta.usage;
 								}
 								break;
-							}
 
 							case 'message_stop':
-								logger.info('Message stop event received');
+								logger.info(
+									`Message stop event received for request ${requestId}`,
+								);
 
-								// Clean up all JSON accumulators
-								this.jsonAccumulators.clear();
+								// Complete thinking storage if enabled
+								if (messageId && enableExtendedThinking) {
+									const finalThinkingContent =
+										thinkingContent.join('\n\n');
+									await this.updateThinkingContent(
+										messageId,
+										finalThinkingContent,
+										100,
+									);
 
-								// Finalize any active tool calls that haven't been completed
-								for (const [
-									callId,
-									toolCall,
-								] of activeToolCalls.entries()) {
-									if (toolCall.status !== 'ready') {
-										logger.info(
-											`Finalizing incomplete tool call: ${toolCall.name} (${callId})`,
-										);
-
-										// Last attempt to parse any JSON delta
-										const jsonDelta =
-											pendingJsonDeltas.get(callId);
-										if (
-											jsonDelta &&
-											Object.keys(toolCall.input)
-												.length === 0
-										) {
-											try {
-												// Process JSON one more time to ensure we didn't miss anything
-												logger.info(
-													`Final attempt to parse JSON delta during message_stop: ${jsonDelta}`,
-												);
-
-												// Extract the JSON from the accumulated delta
-												let potentialJson = jsonDelta;
-												const startIdx =
-													potentialJson.indexOf('{');
-												const endIdx =
-													potentialJson.lastIndexOf(
-														'}',
-													) + 1;
-
-												if (
-													startIdx >= 0 &&
-													endIdx > startIdx
-												) {
-													potentialJson =
-														potentialJson.substring(
-															startIdx,
-															endIdx,
-														);
-
-													// Thoroughly clean the JSON string
-													potentialJson =
-														potentialJson
-															.replace(
-																/\\"/g,
-																'"',
-															) // Replace \" with "
-															.replace(/"{/g, '{') // Replace "{ with {
-															.replace(/}"/g, '}') // Replace }" with }
-															.replace(
-																/\\\\/g,
-																'\\',
-															) // Replace \\ with \
-															.replace(
-																/,\s*}/g,
-																'}',
-															); // Remove trailing commas
-
-													try {
-														const parsedJson =
-															JSON.parse(
-																potentialJson,
-															);
-														logger.info(
-															`Successfully parsed final JSON during message_stop: ${JSON.stringify(parsedJson)}`,
-														);
-														toolCall.input =
-															parsedJson;
-													} catch (parseError) {
-														logger.warn(
-															`Failed to parse JSON during message_stop: ${parseError instanceof Error ? parseError.message : String(parseError)}`,
-														);
-
-														// If parsing fails, try regex extraction for property lookups
-														if (
-															toolCall.name ===
-																'lookup_property_data' &&
-															jsonDelta.includes(
-																'"action"',
-															)
-														) {
-															const actionMatch =
-																jsonDelta.match(
-																	/"action"\s*:\s*"([^"]+)"/,
-																);
-															if (
-																actionMatch &&
-																actionMatch[1]
-															) {
-																// Create a minimal valid input with at least the action
-																const action =
-																	actionMatch[1];
-																logger.info(
-																	`Manually extracted action "${action}" from delta`,
-																);
-
-																const manualInput: any =
-																	{ action };
-
-																// Extract other common parameters
-																const cityMatch =
-																	jsonDelta.match(
-																		/"city"\s*:\s*"([^"]+)"/,
-																	);
-																if (cityMatch)
-																	manualInput.city =
-																		cityMatch[1];
-
-																const stateMatch =
-																	jsonDelta.match(
-																		/"state"\s*:\s*"([^"]+)"/,
-																	);
-																if (stateMatch)
-																	manualInput.state =
-																		stateMatch[1];
-
-																const minPriceMatch =
-																	jsonDelta.match(
-																		/"minPrice"\s*:\s*(\d+)/,
-																	);
-																if (
-																	minPriceMatch
-																)
-																	manualInput.minPrice =
-																		parseInt(
-																			minPriceMatch[1],
-																		);
-
-																const maxPriceMatch =
-																	jsonDelta.match(
-																		/"maxPrice"\s*:\s*(\d+)/,
-																	);
-																if (
-																	maxPriceMatch
-																)
-																	manualInput.maxPrice =
-																		parseInt(
-																			maxPriceMatch[1],
-																		);
-
-																const minBedroomsMatch =
-																	jsonDelta.match(
-																		/"minBedrooms"\s*:\s*(\d+)/,
-																	);
-																if (
-																	minBedroomsMatch
-																)
-																	manualInput.minBedrooms =
-																		parseInt(
-																			minBedroomsMatch[1],
-																		);
-
-																const minBathroomsMatch =
-																	jsonDelta.match(
-																		/"minBathrooms"\s*:\s*(\d+)/,
-																	);
-																if (
-																	minBathroomsMatch
-																)
-																	manualInput.minBathrooms =
-																		parseInt(
-																			minBathroomsMatch[1],
-																		);
-
-																logger.info(
-																	`Manually extracted property tool input: ${JSON.stringify(manualInput)}`,
-																);
-																toolCall.input =
-																	manualInput;
-															} else {
-																// If we can't extract action but know it's a property tool, use a safe default
-																toolCall.input =
-																	{
-																		action: 'get_active_listings',
-																	};
-																logger.info(
-																	'Using default action get_active_listings for property tool',
-																);
-															}
-														} else if (
-															toolCall.name ===
-																'generate_ui_controls' &&
-															Object.keys(
-																toolCall.input,
-															).length === 0
-														) {
-															// Default UI control handling as before
-															toolCall.input = {
-																commands: [
-																	{
-																		type: 'TOGGLE_SIDEBAR',
-																		state: true,
-																	},
-																],
-															};
-															logger.info(
-																`Added default UI command input: ${JSON.stringify(toolCall.input)}`,
-															);
-														}
-													}
-												}
-											} catch (e) {
-												const errorMessage =
-													e instanceof Error
-														? e.message
-														: String(e);
-												logger.warn(
-													`Failed to process final JSON delta during message_stop: ${errorMessage}`,
-												);
-
-												// Last resort for property tool: use a safe default action
-												if (
-													toolCall.name ===
-														'lookup_property_data' &&
-													Object.keys(toolCall.input)
-														.length === 0
-												) {
-													toolCall.input = {
-														action: 'get_active_listings',
-													};
-													logger.info(
-														'Using default action get_active_listings as last resort',
-													);
-												}
-											}
-										}
-
-										toolCall.status = 'ready';
-
-										// Only add if not already in fullContent
-										if (
-											!fullContent.some(
-												(item) =>
-													'id' in item &&
-													item.id === callId,
-											)
-										) {
-											fullContent.push(toolCall);
-											onToolCallComplete(toolCall);
-											logger.debug(
-												`Added incomplete tool call to final content: ${callId}`,
-											);
-										}
-									}
-								}
-
-								// IMPROVED: Save and retain all text blocks with higher priority
-								// This ensures knowledge content isn't lost when transitioning to response phase
-								for (const [
-									blockId,
-									textBlock,
-								] of activeTextBlocks.entries()) {
+									// Store token usage statistics if available
 									if (
-										!fullContent.some(
-											(item) =>
-												'id' in item &&
-												item.id === blockId,
-										)
+										fullMessage.usage &&
+										fullMessage.usage.output_tokens
 									) {
-										fullContent.push(textBlock);
-										logger.debug(
-											`Added remaining text block to final content: ${blockId}`,
-										);
-
-										// Log text content length for debugging
-										if (
-											textBlock.text &&
-											textBlock.text.length > 0
-										) {
-											logger.info(
-												`Text block ${blockId} has ${textBlock.text.length} chars: "${textBlock.text.substring(0, 50)}${textBlock.text.length > 50 ? '...' : ''}"`,
-											);
-										}
-									}
-
-									// In knowledge phase, update database with final text if we have a message ID
-									if (
-										knowledgePhase &&
-										messageId &&
-										textBlock.text &&
-										textBlock.text.length > 0
-									) {
-										try {
-											// Ensure text is meaningful (not just "Processing request...")
-											if (
-												textBlock.text !==
-													'Processing request...' &&
-												textBlock.text.length > 25
-											) {
-												// Update the final knowledge content with higher priority
-												logger.info(
-													`Updating message ${messageId} with ${textBlock.text.length} chars of knowledge content`,
-												);
-
-												// Use update instead of raw query for better type safety and error handling
-												await Message.update(
-													{
-														gatheredKnowledge:
-															textBlock.text,
-														knowledgeProgress: 100,
-														knowledgeSummary:
-															textBlock.text.substring(
-																0,
-																150,
-															) + '...',
-													},
-													{
-														where: {
-															id: messageId,
-														},
-													},
-												);
-
-												logger.info(
-													`Successfully updated knowledge content for message ${messageId}`,
-												);
-											} else {
-												logger.warn(
-													`Text block for message ${messageId} contains only placeholder text, not updating`,
-												);
-											}
-										} catch (dbError) {
-											logger.error(
-												`Error updating final knowledge content: ${dbError}`,
-											);
-										}
-									}
-								}
-
-								// If this is a knowledge phase, update the message with 100% progress
-								if (knowledgePhase && messageId) {
-									try {
-										// Get current message to check content before updating
-										const currentMessage =
-											await Message.findByPk(messageId);
-										if (currentMessage) {
-											// Only update if we have meaningful knowledge
-											const hasKnowledge =
-												currentMessage.gatheredKnowledge &&
-												currentMessage.gatheredKnowledge
-													.length > 25 &&
-												currentMessage.gatheredKnowledge !==
-													'Processing request...';
-
-											if (hasKnowledge) {
-												logger.info(
-													`Message ${messageId} has valid knowledge content, marking as complete`,
-												);
-												await Message.update(
-													{
-														knowledgeProgress: 100,
-														knowledgeSummary:
-															currentMessage.knowledgeSummary ||
-															currentMessage.gatheredKnowledge?.substring(
-																0,
-																150,
-															) + '...' ||
-															'Knowledge gathering complete',
-													},
-													{
-														where: {
-															id: messageId,
-														},
-													},
-												);
-											} else {
-												// Try to extract knowledge from text blocks before giving up
-												const allTextContent =
-													Array.from(
-														activeTextBlocks.values(),
-													)
-														.map(
-															(block) =>
-																block.text,
-														)
-														.filter(
-															(text) =>
-																text &&
-																text.length >
-																	25 &&
-																text !==
-																	'Processing request...',
-														)
-														.join('\n\n');
-
-												if (allTextContent.length > 0) {
-													logger.info(
-														`Extracted ${allTextContent.length} chars of knowledge from text blocks for message ${messageId}`,
-													);
-													await Message.update(
-														{
-															gatheredKnowledge:
-																allTextContent,
-															knowledgeProgress: 100,
-															knowledgeSummary:
-																allTextContent.substring(
-																	0,
-																	150,
-																) + '...',
-														},
-														{
-															where: {
-																id: messageId,
-															},
-														},
-													);
-												} else {
-													logger.warn(
-														`No valid knowledge content found for message ${messageId}`,
-													);
-												}
-											}
-										}
-									} catch (dbError) {
-										logger.error(
-											`Error updating final knowledge progress: ${dbError}`,
+										await MessageModel.update(
+											{
+												thinkingTokens:
+													fullMessage.usage
+														.output_tokens,
+												hasSafetyRedactions:
+													hasSafetyRedactions,
+												thinkingCompletedAt: new Date(),
+												thinkingStatus:
+													'thinking_complete',
+											},
+											{ where: { id: messageId } },
 										);
 									}
-								}
 
+									// Call final thinking progress callback
+									onThinkingProgress({
+										progress: 100,
+										status: 'thinking_complete',
+										totalChars: totalThinkingChars,
+										completedBlocks: thinkingContent.length,
+									});
+
+									logger.info(
+										`Stored ${finalThinkingContent.length} chars of thinking content for message ${messageId}${hasSafetyRedactions ? ' (includes redacted content)' : ''}`,
+									);
+								}
 								break;
 						}
 					}
 
-					// Log event summary with added JSON delta count
-					logger.info(
-						`Stream completed with ${eventCount} total events${knowledgePhase ? ' in knowledge phase' : ''}`,
-					);
-					logger.info(
-						`Event summary: ${JSON.stringify(eventSummary)}`,
-					);
-
-					// Log tool calls summary
-					const toolCallsCount = fullContent.filter(
-						(item) => 'type' in item && item.type === 'tool_use',
-					).length;
-					logger.info(
-						`Total tool calls in response: ${toolCallsCount}`,
-					);
-
-					if (toolCallsCount > 0) {
-						// Log each tool call
-						fullContent.forEach((item, idx) => {
-							if ('type' in item && item.type === 'tool_use') {
-								const toolCall = item as ClaudeToolCall;
-								logger.info(
-									`Tool call ${idx + 1}/${toolCallsCount}: ${toolCall.name} (${toolCall.id})`,
-								);
-								logger.debug(
-									`Tool call input: ${safeJsonStringify(toolCall.input)}`,
-								);
-							}
-						});
-					}
-				} finally {
-					// Clear timeout if stream processing completed
+					// Clear timeout as stream completed successfully
 					clearTimeout(streamTimeout);
+
+					// Clear heartbeat interval if set
+					if (heartbeatInterval) {
+						clearInterval(heartbeatInterval);
+					}
+
+					// Extract full response content for return
+					fullMessage.content = await this.extractResponseContent();
+
+					logger.info(
+						`Claude API usage for request ${requestId}: ${fullMessage.usage.input_tokens} input tokens, ${fullMessage.usage.output_tokens} output tokens`,
+					);
+
+					// Call onComplete callback
+					onComplete(fullMessage);
+
+					logger.info(
+						`Claude stream completed successfully for request ${requestId}`,
+					);
+
+					return fullMessage;
+				} finally {
+					clearTimeout(streamTimeout);
+					if (heartbeatInterval) {
+						clearInterval(heartbeatInterval);
+					}
 				}
-
-				// Update the full message with complete content
-				fullMessage.content = fullContent;
-
-				// Log token usage
-				logger.info(
-					`Claude API usage: ${fullMessage.usage.input_tokens} input tokens, ${fullMessage.usage.output_tokens} output tokens`,
-				);
-
-				// Call onComplete callback with the full message
-				onComplete(fullMessage);
-
-				logger.info(
-					`Claude stream completed successfully${knowledgePhase ? ' for knowledge phase' : ''}`,
-				);
-
-				return fullMessage;
 			} catch (error: any) {
 				lastError = error;
 
-				// Enhance error with additional context
+				// Enhance error with context
 				const enhancedError = new Error(
-					`Claude API error: ${error.message || 'Unknown error'}`,
+					`Claude API error for request ${requestId}: ${error.message || 'Unknown error'}`,
 				);
 				(enhancedError as any).cause = error;
 
-				// Log detailed error information
-				logger.error('Error in Claude API call:', {
-					message: error.message,
-					status: error.status,
-					type: error.error?.error?.type,
-					retry: retries + 1,
-					model: this.model,
-					phase: knowledgePhase ? 'knowledge' : 'standard',
-				});
+				// Log detailed error
+				logger.error(
+					`Error in Claude API call for request ${requestId}:`,
+					{
+						message: error.message,
+						status: error.status,
+						type: error.error?.error?.type,
+						retry: retries + 1,
+						model: this.model,
+					},
+				);
 
 				// Call error callback
 				onError(enhancedError);
 
-				// Check if it's a retryable error
+				// Update database with error status if we have a message ID
+				if (messageId && enableExtendedThinking) {
+					await this.updateThinkingStatus(messageId, 'error', -1);
+
+					// Call thinking progress callback with error
+					onThinkingProgress({
+						progress: -1,
+						status: 'error',
+						error: error.message,
+					});
+				}
+
+				// Check if retryable
 				const isRetryable =
 					error?.status === 529 ||
 					error?.error?.error?.type === 'overloaded_error' ||
@@ -1748,9 +954,7 @@ export class ClaudeService {
 						(0.5 + Math.random() * 0.5);
 
 					logger.warn(
-						`Claude API overloaded. Retrying after ${Math.round(delay)}ms (attempt ${
-							retries + 1
-						}/${this.maxRetries})`,
+						`Claude API overloaded for request ${requestId}. Retrying after ${Math.round(delay)}ms (attempt ${retries + 1}/${this.maxRetries})`,
 					);
 
 					await new Promise((resolve) => setTimeout(resolve, delay));
@@ -1762,35 +966,187 @@ export class ClaudeService {
 			}
 		}
 
-		throw lastError || new Error('Maximum retries exceeded');
+		throw (
+			lastError ||
+			new Error(`Maximum retries exceeded for request ${requestId}`)
+		);
+	}
+
+	/**
+	 * Extract the complete response content from Claude's message stream
+	 * Aggregates all content blocks (text, tool calls, thinking) into their final format
+	 *
+	 * @returns Properly structured content blocks for Claude response
+	 */
+	private async extractResponseContent(): Promise<any[]> {
+		// Check contentBlocksMap is initialized
+		if (!this.contentBlocksMap || this.contentBlocksMap.size === 0) {
+			logger.warn(
+				'Content blocks map not initialized, returning empty content',
+			);
+			return [];
+		}
+
+		const contentBlocks: any[] = [];
+
+		// Convert the map of blocks to an array and sort by index to maintain correct order
+		const sortedBlockIds = [...this.contentBlocksMap.keys()].sort(
+			(a, b) => {
+				const indexA = this.contentBlocksMap.get(a)?.index || 0;
+				const indexB = this.contentBlocksMap.get(b)?.index || 0;
+				return indexA - indexB;
+			},
+		);
+
+		// Process each content block and format it correctly for the response
+		for (const blockId of sortedBlockIds) {
+			const block = this.contentBlocksMap.get(blockId);
+			if (!block) continue;
+
+			switch (block.type) {
+				case 'text':
+					contentBlocks.push({
+						type: 'text',
+						text: block.text,
+						id: blockId,
+						index: block.index,
+					});
+					break;
+
+				case 'tool_use':
+					contentBlocks.push({
+						type: 'tool_use',
+						id: blockId,
+						name: block.name,
+						input: block.input || {},
+						status: block.status || 'ready',
+						index: block.index,
+					});
+					break;
+
+				case 'thinking':
+					contentBlocks.push({
+						type: 'thinking',
+						thinking: block.thinking,
+						signature: block.signature,
+						id: blockId,
+						index: block.index,
+					});
+					break;
+
+				case 'redacted_thinking':
+					contentBlocks.push({
+						type: 'redacted_thinking',
+						redacted_thinking: block.redacted_thinking,
+						signature: block.signature,
+						id: blockId,
+						index: block.index,
+					});
+					break;
+			}
+		}
+
+		logger.info(
+			`Extracted ${contentBlocks.length} content blocks from stream response`,
+		);
+
+		// Log block type distribution for analytics
+		const blockTypes = contentBlocks.reduce(
+			(acc, block) => {
+				acc[block.type] = (acc[block.type] || 0) + 1;
+				return acc;
+			},
+			{} as Record<string, number>,
+		);
+
+		logger.debug(
+			`Content block distribution: ${JSON.stringify(blockTypes)}`,
+		);
+
+		return contentBlocks;
+	}
+
+	/**
+	 * Update thinking status in the database
+	 */
+	private async updateThinkingStatus(
+		messageId: string,
+		status: string,
+		progress: number,
+	): Promise<void> {
+		try {
+			await MessageModel.update(
+				{
+					thinkingStatus: status,
+					thinkingProgress: progress,
+					hasThinking: true,
+					thinkingUpdatedAt: new Date(),
+				},
+				{ where: { id: messageId } },
+			);
+		} catch (error) {
+			logger.error(
+				`Failed to update thinking status for message ${messageId}:`,
+				error,
+			);
+		}
+	}
+
+	/**
+	 * Update thinking content in the database
+	 */
+	private async updateThinkingContent(
+		messageId: string,
+		content: string,
+		progress: number,
+	): Promise<void> {
+		try {
+			// Log the thinking content being saved
+			logger.info(
+				`Saving ${content.length} chars of thinking content to message ${messageId}`,
+			);
+
+			// Log a sample of the thinking content
+			if (content.length > 0) {
+				const preview = content.substring(0, 100);
+				logger.debug(
+					`Thinking content preview: ${preview}${content.length > 100 ? '...' : ''}`,
+				);
+			}
+
+			await MessageModel.update(
+				{
+					thinkingContent: content,
+					thinkingProgress: progress,
+					hasThinking: true,
+					thinkingUpdatedAt: new Date(),
+				},
+				{ where: { id: messageId } },
+			);
+
+			logger.info(
+				`Successfully updated thinking content for message ${messageId} with progress ${progress}%`,
+			);
+		} catch (error) {
+			logger.error(
+				`Failed to update thinking content for message ${messageId}:`,
+				error,
+			);
+		}
 	}
 
 	/**
 	 * Extract tool calls from Claude response content
+	 * @param content Response content array
+	 * @returns Array of tool calls
 	 */
 	extractToolCalls(content: ClaudeResponse['content']): ClaudeToolCall[] {
 		if (!content || content.length === 0) {
-			logger.debug('No content to extract tool calls from');
 			return [];
 		}
 
 		try {
-			logger.info(
-				`Extracting tool calls from ${content.length} content blocks`,
-			);
-
-			// Log content block types for debugging
-			const contentTypes = content.map((block) => {
-				if (block === null) return 'null';
-				if (typeof block !== 'object') return typeof block;
-				return (block as any).type || 'unknown';
-			});
-
-			logger.debug(
-				`Content block types: ${JSON.stringify(contentTypes)}`,
-			);
-
-			// Type-safe extraction of tool calls
+			// Extract tool calls from content array
 			const toolCalls = content
 				.filter(
 					(block): block is ClaudeToolCall =>
@@ -1800,46 +1156,13 @@ export class ClaudeService {
 						!!block.id &&
 						!!block.name,
 				)
-				.map((block) => {
-					// Make sure we have at least an empty object for input
-					const input = block.input || {};
-
-					// For UI controls, ensure there's a valid structure if empty
-					if (
-						block.name === 'generate_ui_controls' &&
-						Object.keys(input).length === 0
-					) {
-						logger.info(
-							`Adding default UI commands structure for extracted tool call ${block.id}`,
-						);
-						input.commands = [
-							{
-								type: 'TOGGLE_SIDEBAR',
-								state: true,
-							},
-						];
-					}
-
-					return {
-						id: block.id,
-						name: block.name,
-						input: input,
-						type: block.type,
-						status: block.status || 'ready',
-					};
-				});
-
-			logger.info(`Extracted ${toolCalls.length} tool calls`);
-
-			// Log each extracted tool call
-			toolCalls.forEach((toolCall, idx) => {
-				logger.info(
-					`Extracted tool call ${idx + 1}/${toolCalls.length}: ${toolCall.name} (${toolCall.id})`,
-				);
-				logger.debug(
-					`EXTRACTED TOOL CALL INPUT: ${safeJsonStringify(toolCall.input)}`,
-				);
-			});
+				.map((block) => ({
+					id: block.id,
+					name: block.name,
+					input: block.input || {},
+					type: block.type,
+					status: block.status || 'ready',
+				}));
 
 			return toolCalls;
 		} catch (error) {
@@ -1849,58 +1172,110 @@ export class ClaudeService {
 	}
 
 	/**
-	 * Extract text content from Claude response
+	 * Extract thinking content from Claude response
 	 */
-	extractTextContent(content: ClaudeResponse['content']): string {
-		if (!content || content.length === 0) {
-			logger.debug('No content to extract text from');
+	extractThinkingContent(content: ClaudeResponse['content']): string {
+		if (!content || !Array.isArray(content) || content.length === 0) {
 			return '';
 		}
 
 		try {
-			logger.debug(
-				`Extracting text from ${content.length} content blocks`,
-			);
+			// Extract thinking blocks from the content
+			const thinkingContent: string[] = [];
 
-			// Count text blocks
-			const textBlockCount = content.filter(
-				(block) =>
+			content.forEach((block) => {
+				if (
 					block !== null &&
 					typeof block === 'object' &&
-					(block as any).type === 'text',
-			).length;
+					'type' in block &&
+					block.type === 'thinking' &&
+					'thinking' in block &&
+					typeof block.thinking === 'string'
+				) {
+					thinkingContent.push(block.thinking);
+				}
+			});
 
-			logger.debug(`Found ${textBlockCount} text blocks to extract`);
+			if (thinkingContent.length === 0) {
+				return '';
+			}
 
+			// Join all thinking blocks
+			return thinkingContent.join('\n\n');
+		} catch (error) {
+			logger.error('Error extracting thinking content:', error);
+			return '';
+		}
+	}
+
+	/**
+	 * Process response content to ensure proper citation formatting
+	 * This ensures that antml:cite tags are properly structured
+	 */
+	processCitationsInResponse(content: string): string {
+		if (!content || content.length === 0) {
+			return content;
+		}
+
+		try {
+			// Ensure all cite tags are properly formed
+			const processedContent = content.replace(
+				/([\s\S]*?)<\/antml:cite>/g,
+				(match, index, text) => {
+					// Validate index format
+					const indexPattern =
+						/^(\d+-\d+(?::\d+)?(?:,\d+-\d+(?::\d+)?)*)$/;
+					if (!indexPattern.test(index)) {
+						// Fix malformed indices
+						const fixedIndex = index
+							.split(',')
+							.map((part: any) => part.trim())
+							.filter((part: any) => /^\d+-\d+(?::\d+)?$/.test(part))
+							.join(',');
+
+						if (fixedIndex) {
+							return `${text}`;
+						}
+
+						// If can't fix, return text without citation
+						return text;
+					}
+
+					// Return properly formatted citation
+					return `${text}`;
+				},
+			);
+
+			return processedContent;
+		} catch (error) {
+			logger.error('Error processing citations in response:', error);
+			return content; // Return original content if processing fails
+		}
+	}
+
+	/**
+	 * Extract text content from Claude response
+	 */
+	extractTextContent(content: ClaudeResponse['content']): string {
+		if (!content || content.length === 0) {
+			return '';
+		}
+
+		try {
 			// Type-safe extraction of text blocks
 			const textParts = content
 				.filter(
-					(block): block is TextBlock =>
+					(
+						block,
+					): block is { type: 'text'; text: string; id: string } =>
 						block !== null &&
 						typeof block === 'object' &&
 						block.type === 'text' &&
 						typeof block.text === 'string',
 				)
-				.map((block) => {
-					logger.debug(
-						`Extracting text block ${block.id}: ${block.text.length} characters`,
-					);
-					return block.text;
-				});
+				.map((block) => block.text);
 
-			const combinedText = textParts.join('\n');
-			logger.debug(
-				`Extracted total text: ${combinedText.length} characters`,
-			);
-
-			// Log preview of extracted text
-			if (combinedText.length > 0) {
-				logger.debug(
-					`Text preview: "${combinedText.substring(0, 100)}${combinedText.length > 100 ? '...' : ''}"`,
-				);
-			}
-
-			return combinedText;
+			return textParts.join('\n');
 		} catch (error) {
 			logger.error('Error extracting text content:', error);
 			return '';
@@ -1908,19 +1283,11 @@ export class ClaudeService {
 	}
 
 	/**
-	 * Convert tools to Claude format with enhanced categorization
-	 *
-	 * @param tools Array of tool definitions
-	 * @param toolType Optional filter for specific tool types ('knowledge' or 'action')
-	 * @returns Formatted Claude tool definitions
+	 * Convert tools to Claude format with enhanced descriptions
 	 */
-	convertToolsToClaudeFormat(
-		tools: any[],
-		toolType?: string,
-	): ClaudeToolDefinition[] {
+	convertToolsToClaudeFormat(tools: any[], toolType?: string): any[] {
 		try {
 			if (!Array.isArray(tools) || tools.length === 0) {
-				logger.debug('No tools to convert to Claude format');
 				return [];
 			}
 
@@ -1930,43 +1297,7 @@ export class ClaudeService {
 				filteredTools = tools.filter(
 					(tool) => tool.toolType === toolType,
 				);
-				logger.info(
-					`Filtered tools by type '${toolType}': ${filteredTools.length} of ${tools.length} tools selected`,
-				);
 			}
-
-			// Enhanced logging for knowledge vs action tools
-			const toolCategories = {
-				knowledge: filteredTools.filter(
-					(tool) =>
-						tool?.function?.name ===
-							'retrieve_real_estate_knowledge' ||
-						tool?.function?.name === 'lookup_property_data' ||
-						tool?.function?.name === 'retrieve_document_content',
-				),
-				action: filteredTools.filter(
-					(tool) =>
-						tool?.function?.name === 'generate_ui_controls' ||
-						tool?.function?.name === 'manage_client_information',
-				),
-				other: filteredTools.filter(
-					(tool) =>
-						tool?.function?.name &&
-						![
-							'retrieve_real_estate_knowledge',
-							'lookup_property_data',
-							'retrieve_document_content',
-							'generate_ui_controls',
-							'manage_client_information',
-						].includes(tool?.function?.name),
-				),
-			};
-
-			logger.info(
-				`Converting tools to Claude format: ${toolCategories.knowledge.length} knowledge tools, ` +
-					`${toolCategories.action.length} action tools, ` +
-					`${toolCategories.other.length} other tools`,
-			);
 
 			// Convert filtered tools to Claude format
 			const claudeTools = filteredTools
@@ -1977,31 +1308,16 @@ export class ClaudeService {
 				.map((tool) => {
 					const { name, description, parameters } = tool.function;
 
-					// Enhance description for knowledge tools to encourage specificity
-					let enhancedDescription = description || `Tool for ${name}`;
-
-					if (name === 'retrieve_real_estate_knowledge') {
-						enhancedDescription = `${description || 'Retrieve real estate knowledge'} - BE SPECIFIC in your query to get precise information. For example, use "median home prices in Austin TX 2024 Q1" instead of "housing prices".`;
-					} else if (name === 'lookup_property_data') {
-						enhancedDescription = `${description || 'Look up property data'} - Include SPECIFIC parameters like location, property type, price range, etc. to get relevant results.`;
-					}
-
-					// Ensure parameters.type is 'object' as required by Claude
-					const input_schema = {
-						...parameters,
-						type: 'object', // Explicitly required by Claude
-					};
-
 					return {
 						name,
-						description: enhancedDescription,
-						input_schema,
+						description: description || `Tool for ${name}`,
+						input_schema: {
+							...parameters,
+							type: parameters.type || 'object', // Required by Claude
+						},
 					};
 				});
 
-			logger.info(
-				`Successfully converted ${claudeTools.length} tools to Claude format`,
-			);
 			return claudeTools;
 		} catch (error) {
 			logger.error('Error converting tools to Claude format:', error);

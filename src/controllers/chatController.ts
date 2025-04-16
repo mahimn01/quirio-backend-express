@@ -1,17 +1,20 @@
-// controllers/chatController.ts
+// chatController.ts
 import { Request, Response } from 'express';
 import { Chat } from '../models/chat.model';
 import {
-	Message,
-	MessageStatus,
-	KnowledgeSource,
+    Message,
+    MessageStatus,
+    KnowledgeSource,
 } from '../models/message.model';
 import { Op } from 'sequelize';
-import { generateClaudeResponseWithTools } from '../services/ai/assistantService';
+// Update the imports to get the proper service instances
+import assistantService from '../services/ai/assistantService';
+import knowledgeGatheringService from '../services/ai/knowledgeGatheringService';
+import responseGeneratorService from '../services/ai/responseGenerator';
 import {
-	MessageAttachment,
-	StreamingOptions,
-	ClaudeToolCall,
+    MessageAttachment,
+    StreamingOptions,
+    ClaudeToolCall,
 } from '../services/ai/types';
 import { processAIMessage } from '../utils/aiMessageProcessor';
 import threadManager from '../services/ai/threadManagerService';
@@ -19,18 +22,14 @@ import logger from '../lib/logger';
 import websocketService from '../services/websocketService';
 import { AuthenticatedRequest } from '../middleware/auth';
 import streamingService from '../services/streamingService';
-import { claudeService } from '../services/ai/claudeService';
 import clientContextService from '../services/client/clientContextService';
 import { classifyIntent } from '../services/ai/intentClassificationService';
 import { formatUserMessage } from '../services/ai/formatters/messageFormatter';
 import { formatMessagesWithAttachments } from '../services/ai/formatters/messageFormatter';
 import { createExpertPrompt } from '../services/ai/expertPromptService';
 import { convertAttachmentsToClaudeFormat } from '../services/ai/utils/attachmentHandler';
-import {
-	processToolResults,
-	gatherKnowledgeForQuery,
-} from '../services/ai/assistantService';
 import { getActionTools } from '../services/ai/tools/definitions';
+import { v4 as uuidv4 } from 'uuid';
 
 /**
  * Create a new message in the database for real-time streaming
@@ -408,295 +407,290 @@ async function createUserMessage(
 }
 
 /**
- * Handle the real-time streaming response from Claude
- */
-/**
- * Handle the real-time streaming response from Claude with two-phase approach
- */
-/**
- * Enhanced handleStreamingResponse function with advanced knowledge gathering
- * and response phases for a more seamless user experience
- */
-/**
- * Enhanced handleStreamingResponse function with knowledge synchronization
- * Ensures knowledge gathering completes before response generation
+ * Enhanced handleStreamingResponse function to integrate with the new enhanced services
+ * Implements improved knowledge gathering and extended thinking phases
  */
 async function handleStreamingResponse(
-	req: AuthenticatedRequest,
-	res: Response,
-	chatId: string,
-	text: string,
-	attachments: MessageAttachment[],
-	userMessage: Message,
+    req: AuthenticatedRequest,
+    res: Response,
+    chatId: string,
+    text: string,
+    attachments: MessageAttachment[],
+    userMessage: Message,
 ): Promise<void> {
-	try {
-		// Get thread ID and other context data needed for processing
-		const threadId = await threadManager.getThreadId(chatId);
-		const clientDetails =
-			await clientContextService.getClientDetailsForChat(chatId);
+    const requestId = uuidv4().substring(0, 8);
+    
+    try {
+        logger.info(
+            `[${requestId}] Starting streaming response for chat ${chatId}: "${text.substring(0, 50)}..."`
+        );
 
-		// Step 1: Get conversation history for intent classification
-		const conversationHistory =
-			await threadManager.getConversationHistory(threadId);
+        // Get thread ID and other context data needed for processing
+        const threadId = await threadManager.getThreadId(chatId);
+        const clientDetails = await clientContextService.getClientDetailsForChat(chatId);
 
-		// Step 2: Classify user intent and transaction stage with needsKnowledgeGathering assessment
-		const intentClassification = await classifyIntent(
-			text,
-			attachments,
-			conversationHistory.map((msg) => ({
-				role: msg.role,
-				content:
-					typeof msg.content === 'string'
-						? msg.content
-						: 'Content unavailable',
-			})),
-		);
+        // Step 1: Get conversation history for intent classification
+        const conversationHistory = await threadManager.getConversationHistory(threadId);
 
-		logger.info(
-			`Intent classified as: ${intentClassification.primaryIntent}, Stage: ${intentClassification.transactionStage}, Needs Knowledge Gathering: ${intentClassification.needsKnowledgeGathering}`,
-		);
+        // Step 2: Classify user intent and transaction stage
+        const intentClassification = await classifyIntent(
+            text,
+            attachments,
+            conversationHistory.map((msg) => ({
+                role: msg.role,
+                content: typeof msg.content === 'string' ? msg.content : 'Content unavailable',
+            }))
+        );
 
-		// Step 3: Format the user message with attachment details
-		const formattedUserMessage = formatUserMessage(text, attachments);
+        logger.info(
+            `[${requestId}] Intent classified as: ${intentClassification.primaryIntent}, Stage: ${intentClassification.transactionStage}`
+        );
 
-		// Step 4: Add message to thread history before generating response
-		await threadManager.addMessageToThread(
-			threadId,
-			formattedUserMessage,
-			'user',
-		);
+        // Step 3: Format the user message with attachment details
+        const formattedUserMessage = formatUserMessage(text, attachments);
 
-		// Check if knowledge gathering is needed based on intent classification
-		const needsKnowledgeGathering =
-			intentClassification.needsKnowledgeGathering === true;
+        // Step 4: Add message to thread history before generating response
+        await threadManager.addMessageToThread(
+            threadId,
+            formattedUserMessage,
+            'user'
+        );
 
-		// Initialize the bot message via streaming service in the appropriate phase
-		const initialPhase = needsKnowledgeGathering ? 'knowledge' : 'response';
-		const botMessage = await streamingService.initializeStream(
-			chatId,
-			initialPhase,
-		);
+        // Check if knowledge gathering is needed based on our enhanced service determination
+        const needsKnowledgeGathering = assistantService.shouldUseKnowledgeGathering(
+            text,
+            intentClassification
+        );
 
-		logger.info(
-			`Created streaming bot message ${botMessage.id} for chat ${chatId} in ${initialPhase} phase (knowledge gathering ${needsKnowledgeGathering ? 'needed' : 'NOT needed'})`,
-		);
+        // Initialize the bot message via streaming service in the appropriate phase
+        const initialPhase = needsKnowledgeGathering ? 'knowledge' : 'response';
+        const botMessage = await streamingService.initializeStream(
+            chatId,
+            initialPhase
+        );
 
-		// Send immediate response to client
-		res.json({
-			chatId: chatId,
-			userMessage: userMessage.toJSON(),
-			botMessage: botMessage.toJSON(),
-			streaming: true,
-			phase: initialPhase,
-		});
+        logger.info(
+            `[${requestId}] Created streaming bot message ${botMessage.id} for chat ${chatId} in ${initialPhase} phase (knowledge gathering ${needsKnowledgeGathering ? 'needed' : 'NOT needed'})`
+        );
 
-		// Variable declarations for knowledge content
-		let gatheredKnowledge = '';
-		let knowledgeSources: KnowledgeSource[] = [];
-		let knowledgeToolResults: any[] = [];
-		let knowledgeSummary = '';
+        // Send immediate response to client
+        res.json({
+            chatId: chatId,
+            userMessage: userMessage.toJSON(),
+            botMessage: botMessage.toJSON(),
+            streaming: true,
+            phase: initialPhase,
+        });
 
-		// Only perform knowledge gathering if needed
-		if (needsKnowledgeGathering) {
-			// Phase 1: Enhanced Knowledge Gathering (Background)
-			// -----------------------------------------
-			logger.info(
-				`Starting knowledge gathering for complex query: ${text.substring(0, 50)}...`,
-			);
+        // Variable declarations for knowledge content
+        let gatheredKnowledge = '';
+        let knowledgeSources: KnowledgeSource[] = [];
+        let knowledgeToolResults: any[] = [];
+        let knowledgeSummary = '';
 
-			// Enhanced knowledge gathering with multiple rounds
-			const knowledgeResult = await gatherKnowledgeForQuery(
-				text,
-				intentClassification,
-				attachments,
-				chatId,
-				threadId,
-				botMessage.id,
-				clientDetails,
-			);
+        // Only perform knowledge gathering if needed
+        if (needsKnowledgeGathering) {
+            // Phase 1: Enhanced Knowledge Gathering (Background)
+            // -----------------------------------------
+            logger.info(
+                `[${requestId}] Starting enhanced knowledge gathering for complex query: ${text.substring(0, 50)}...`
+            );
 
-			gatheredKnowledge = knowledgeResult.gatheredKnowledge;
-			knowledgeSources = knowledgeResult.knowledgeSources;
-			knowledgeToolResults = knowledgeResult.toolResults;
-			knowledgeSummary = knowledgeResult.knowledgeSummary;
+            // Use the enhanced knowledge gathering service
+            const knowledgeResult = await knowledgeGatheringService.gatherKnowledgeForQuery(
+                text,
+                intentClassification,
+                attachments,
+                chatId,
+                threadId,
+                botMessage.id,
+                clientDetails
+            );
 
-			// Update the message with final knowledge content
-			await streamingService.updateKnowledgeSources(
-				botMessage.id,
-				chatId,
-				knowledgeSources,
-				100, // 100% complete
-			);
+            gatheredKnowledge = knowledgeResult.gatheredKnowledge;
+            knowledgeSources = knowledgeResult.knowledgeSources;
+            knowledgeToolResults = knowledgeResult.toolResults;
+            knowledgeSummary = knowledgeResult.knowledgeSummary;
 
-			logger.info(
-				`Enhanced knowledge gathering complete with ${knowledgeSources.length} sources and ${knowledgeToolResults.length} tool results`,
-			);
+            // Update the message with final knowledge content
+            await streamingService.updateKnowledgeSources(
+                botMessage.id,
+                chatId,
+                knowledgeSources,
+                100 // 100% complete
+            );
 
-			// After transitionToResponsePhase
-			await streamingService.transitionToResponsePhase(
-				botMessage.id,
-				chatId,
-				knowledgeSummary,
-			);
+            logger.info(
+                `[${requestId}] Enhanced knowledge gathering complete with ${knowledgeSources.length} sources and ${knowledgeToolResults.length} tool results`
+            );
 
-			// Add this verification code
-			// Important: Add a stronger verification of knowledge transfer
-			const verificationWait = new Promise((resolve) =>
-				setTimeout(resolve, 800),
-			);
-			await verificationWait;
+            // Transition to response phase
+            await streamingService.transitionToResponsePhase(
+                botMessage.id,
+                chatId,
+                knowledgeSummary
+            );
 
-			// Verify knowledge was transferred successfully
-			const knowledgeData = await streamingService.getGatheredKnowledge(
-				botMessage.id,
-			);
-			logger.info(
-				`KNOWLEDGE VERIFICATION: ${knowledgeData.gatheredKnowledge ? knowledgeData.gatheredKnowledge.length : 0} chars available for response phase`,
-			);
+            // Add a verification step to ensure knowledge transfer
+            const verificationWait = new Promise((resolve) => setTimeout(resolve, 800));
+            await verificationWait;
 
-			// Important: Add a small delay to ensure transition completes before response generation
-			await new Promise((resolve) => setTimeout(resolve, 500));
-		} else {
-			logger.info(
-				`Skipping knowledge gathering for simple query: ${text.substring(0, 50)}...`,
-			);
-		}
+            // Verify knowledge was transferred successfully
+            const knowledgeData = await streamingService.getGatheredKnowledge(botMessage.id);
+            logger.info(
+                `[${requestId}] KNOWLEDGE VERIFICATION: ${knowledgeData.gatheredKnowledge ? knowledgeData.gatheredKnowledge.length : 0} chars available for response phase`
+            );
 
-		// Phase 2: Response Generation (Foreground)
-		// -----------------------------------------
+            // Important: Add a small delay to ensure transition completes before response generation
+            await new Promise((resolve) => setTimeout(resolve, 500));
+        } else {
+            logger.info(
+                `[${requestId}] Skipping knowledge gathering for simple query: ${text.substring(0, 50)}...`
+            );
+        }
 
-		logger.info(
-			`Starting response generation for ${botMessage.id} with knowledge integration`,
-		);
+        // Phase 2: Response Generation with Extended Thinking
+        // -----------------------------------------
+        logger.info(
+            `[${requestId}] Starting enhanced response generation for ${botMessage.id} with knowledge integration and extended thinking`
+        );
 
-		// Create streaming callbacks for response phase
-		const responseStreamingCallbacks =
-			streamingService.createStreamingCallbacks(
-				botMessage.id,
-				chatId,
-				'response',
-			);
+        // Create streaming callbacks for response phase
+        const responseStreamingCallbacks = streamingService.createStreamingCallbacks(
+            botMessage.id,
+            chatId,
+            'response'
+        );
 
-		// Enhance the expert prompt with direct answer directive
-		let responseSystemPrompt = await createExpertPrompt(
-			text,
-			intentClassification,
-			clientDetails,
-			threadId,
-			req.user.userId,
-		);
+        // Enhance the expert prompt with direct answer directive
+        let responseSystemPrompt = await createExpertPrompt(
+            text,
+            intentClassification,
+            clientDetails,
+            threadId,
+            req.user.userId
+        );
 
-		// Add direct answer requirement to the very start of the prompt
-		responseSystemPrompt = `DIRECT ANSWER REQUIREMENT: Start by directly answering the user's question with specific, concrete information. Do not ask clarifying questions before providing value. If the query is vague, provide your best answer based on the available context.\n\n${responseSystemPrompt}`;
+        // Add direct answer requirement to the start of the prompt
+        responseSystemPrompt = `DIRECT ANSWER REQUIREMENT: Start by directly answering the user's question with specific, concrete information. Do not ask clarifying questions before providing value. If the query is vague, provide your best answer based on the available context.\n\n${responseSystemPrompt}`;
 
-		// Prepare all messages for Claude
-		let allMessages = [];
-		const clientContextMessage =
-			await threadManager.getClientContextMessage(threadId);
-		if (clientContextMessage) {
-			allMessages.push(clientContextMessage);
-		}
-		allMessages.push(...conversationHistory);
-		allMessages.push({
-			role: 'user',
-			content: formattedUserMessage,
-		});
+        // Prepare all messages for Claude
+        let allMessages = [];
+        const clientContextMessage = await threadManager.getClientContextMessage(threadId);
+        if (clientContextMessage) {
+            allMessages.push(clientContextMessage);
+        }
+        allMessages.push(...conversationHistory);
+        allMessages.push({
+            role: 'user',
+            content: formattedUserMessage,
+        });
 
-		// Format messages with attachments
-		let attachmentBlocks = [];
-		if (attachments && attachments.length > 0) {
-			try {
-				attachmentBlocks =
-					await convertAttachmentsToClaudeFormat(attachments);
-			} catch (error) {
-				logger.error('Error processing attachments for Claude:', error);
-			}
-		}
+        // Format messages with attachments
+        let attachmentBlocks = [];
+        if (attachments && attachments.length > 0) {
+            try {
+                attachmentBlocks = await convertAttachmentsToClaudeFormat(attachments);
+            } catch (error) {
+                logger.error(`[${requestId}] Error processing attachments for Claude:`, error);
+            }
+        }
 
-		// Find this section preparing messages for Claude
-		const claudeMessages = formatMessagesWithAttachments(
-			allMessages,
-			attachmentBlocks,
-		);
+        // Format messages with attachments
+        const claudeMessages = formatMessagesWithAttachments(
+            allMessages,
+            attachmentBlocks
+        );
 
-		// Add this debugging code to see what's happening
-		logger.info(`Message count before formatting: ${allMessages.length}`);
-		logger.info(
-			`First few messages: ${JSON.stringify(allMessages.slice(0, 3))}`,
-		);
-		logger.info(`Message count after formatting: ${claudeMessages.length}`);
+        // Add debugging to verify message formatting
+        logger.info(`[${requestId}] Message count before formatting: ${allMessages.length}`);
+        logger.info(`[${requestId}] Message count after formatting: ${claudeMessages.length}`);
 
-		// Add a safety check to prevent empty messages
-		if (
-			claudeMessages.length === 0 ||
-			(claudeMessages.length > 0 &&
-				(!claudeMessages[0].content ||
-					claudeMessages[0].content === ''))
-		) {
-			// Add a minimum viable message to ensure Claude has something to respond to
-			claudeMessages.push({
-				role: 'user',
-				content: text || 'Tell me about real estate.', // Use the original user text if available
-			});
-			logger.info(`Added fallback message to empty claudeMessages array`);
-		}
+        // Add a safety check to prevent empty messages
+        if (
+            claudeMessages.length === 0 ||
+            (claudeMessages.length > 0 &&
+                (!claudeMessages[0].content || claudeMessages[0].content === ''))
+        ) {
+            // Add a minimum viable message to ensure Claude has something to respond to
+            claudeMessages.push({
+                role: 'user',
+                content: text || 'Tell me about real estate.',
+            });
+            logger.info(`[${requestId}] Added fallback message to empty claudeMessages array`);
+        }
 
-		// Generate AI response with action tools only
-		try {
-			const result = await generateClaudeResponseWithTools(
-				responseSystemPrompt,
-				claudeMessages,
-				attachments,
-				text,
-				responseStreamingCallbacks,
-				threadId,
-				intentClassification,
-				clientDetails,
-				botMessage.id,
-			);
+        // Generate AI response with enhanced response generator service
+        try {
+            // Use our new enhanced response generator with extended thinking
+            const result = await responseGeneratorService.generateClaudeResponseWithThinking(
+                responseSystemPrompt,
+                claudeMessages,
+                attachments,
+                text,
+                responseStreamingCallbacks,
+                threadId,
+                intentClassification,
+                clientDetails,
+                botMessage.id
+            );
 
-			logger.info(
-				`Response generation complete for ${botMessage.id} with result: ${JSON.stringify(result)}`,
-			);
-		} catch (error) {
-			logger.error('Error in response generation phase:', error);
+            logger.info(
+                `[${requestId}] Enhanced response generation complete for ${botMessage.id} with ${result.thinkingUsed ? 'extended thinking' : 'standard thinking'}`
+            );
+            
+            // Add message to thread history (assistant's response)
+            if (result.responseText) {
+                await threadManager.addMessageToThread(
+                    threadId,
+                    result.responseText,
+                    'assistant'
+                );
+            }
+            
+            // Update message count
+            await Chat.increment('messageCount', {
+                by: 2,
+                where: { id: chatId },
+            });
+            
+        } catch (error) {
+            logger.error(`[${requestId}] Error in enhanced response generation phase:`, error);
 
-			// Handle error and complete the stream with an error message
-			const errorMessage =
-				error instanceof Error
-					? error.message
-					: 'An unexpected error occurred while generating the response';
+            // Handle error and complete the stream with an error message
+            const errorMessage =
+                error instanceof Error
+                    ? error.message
+                    : 'An unexpected error occurred while generating the response';
 
-			await streamingService.completeStream(
-				botMessage.id,
-				chatId,
-				`I apologize, but I encountered an issue while processing your request: ${errorMessage}. Let's try again.`,
-				[],
-				null,
-				gatheredKnowledge,
-				knowledgeSummary,
-			);
+            await streamingService.completeStream(
+                botMessage.id,
+                chatId,
+                `I apologize, but I encountered an issue while processing your request: ${errorMessage}. Let's try again.`,
+                [],
+                null,
+                gatheredKnowledge,
+                knowledgeSummary
+            );
 
-			// Update message count despite error
-			await Chat.increment('messageCount', {
-				by: 2,
-				where: { id: chatId },
-			});
-		}
-	} catch (error) {
-		logger.error('Error in handleStreamingResponse:', error);
+            // Update message count despite error
+            await Chat.increment('messageCount', {
+                by: 2,
+                where: { id: chatId },
+            });
+        }
+    } catch (error) {
+        logger.error('Error in handleStreamingResponse:', error);
 
-		// Try to handle errors gracefully via streaming service
-		if (req.body.botMessageId) {
-			await streamingService.handleStreamError(
-				req.body.botMessageId,
-				chatId,
-				error instanceof Error
-					? error
-					: new Error('Unknown streaming error'),
-			);
-		}
-	}
+        // Try to handle errors gracefully via streaming service
+        if (req.body.botMessageId) {
+            await streamingService.handleStreamError(
+                req.body.botMessageId,
+                chatId,
+                error instanceof Error ? error : new Error('Unknown streaming error')
+            );
+        }
+    }
 }
 
 const chatController = {

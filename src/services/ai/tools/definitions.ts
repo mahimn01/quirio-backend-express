@@ -445,9 +445,9 @@ export const CLIENT_INFO_TOOL = {
 // Enhanced tool functions with filtering capability
 export const getAllTools = (toolType?: string) => {
   const tools = [
-    UI_CONTROL_TOOL,
+    // UI_CONTROL_TOOL,
     DOCUMENT_TOOL,
-    PROPERTY_DATA_TOOL,
+    // PROPERTY_DATA_TOOL,
     CLIENT_INFO_TOOL,
     retrieveRealEstateKnowledgeTool
   ];
