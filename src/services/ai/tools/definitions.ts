@@ -106,56 +106,7 @@ export const UI_CONTROL_TOOL = {
         }
       },
       required: ["commands"]
-    },
-    
-    // Add examples to help Claude understand proper usage
-    examples: [
-      // Example 1: Open sidebar and files tab
-      {
-        commands: [
-          { type: "TOGGLE_SIDEBAR", state: true },
-          { type: "OPEN_TAB", tab: "files" }
-        ]
-      },
-      
-      // Example 2: Open a specific file in the sidebar
-      {
-        commands: [
-          { type: "TOGGLE_SIDEBAR", state: true },
-          { type: "OPEN_TAB", tab: "files" },
-          { 
-            type: "SELECT_FILE", 
-            fileId: "8e7f1dc4-1b3a-4e3c-9d56-ddc4cbb2731f", 
-            isPdf: true,
-            autoExpand: true
-          }
-        ]
-      },
-      
-      // Example 3: Select a tool in the tools tab
-      {
-        commands: [
-          { type: "TOGGLE_SIDEBAR", state: true },
-          { type: "OPEN_TAB", tab: "tools" },
-          { type: "SELECT_TOOL", toolId: "calculator" }
-        ]
-      },
-      
-      // Example 4: Using batch commands for complex operations
-      {
-        commands: [
-          {
-            type: "BATCH_COMMANDS",
-            commands: [
-              { type: "TOGGLE_SIDEBAR", state: true },
-              { type: "OPEN_TAB", tab: "files" },
-              { type: "SELECT_FILE", fileId: "8e7f1dc4-1b3a-4e3c-9d56-ddc4cbb2731f" },
-              { type: "EXPAND_SIDEBAR", state: true }
-            ]
-          }
-        ]
-      }
-    ]
+    }
   }
 };
 
@@ -368,6 +319,7 @@ export const CLIENT_INFO_TOOL = {
     description: "Update client information and manage relationships with homes. Always specify both the clientId and action.",
     parameters: {
       type: "object",
+      required: ["action", "clientId"],
       properties: {
         action: {
           type: "string",
@@ -432,8 +384,62 @@ export const CLIENT_INFO_TOOL = {
           description: "Detailed buyer preferences as a JSON object (for update_buyer_preferences action)"
         }
       },
-      required: ["action", "clientId"]
-    }
+    },
+    Examples: [
+      {
+        action: "update_client_details",
+        clientId: "123",
+        clientData: {
+          fullName: "John Doe",
+          email: "john@example.com",
+          phoneNumber: "123-456-7890",
+          annualIncome: 75000,
+          creditScore: 780,
+          employmentStatus: "Employed",
+          desiredPropertyType: "Single Family Home",
+          budgetMin: 300000,
+          budgetMax: 500000,
+          preferredLocations: ["Los Angeles", "San Francisco"],
+          desiredBedrooms: 4,
+          desiredBathrooms: 3,
+          clientType: "Current Buyer",
+          currentStage: "Pre-Approval"
+        }
+      },
+      {
+        action: "add_client_note",
+        clientId: "123",
+        noteData: {
+          content: "Client is interested in buying a house in Los Angeles.",
+          author: "Assistant",
+          category: "Buyer Interest"
+        }
+      },
+      {
+        action: "add_suggested_home",
+        clientId: "123",
+        homeId: "456"
+      },
+      {
+        action: "remove_suggested_home",
+        clientId: "123",
+        homeId: "456"
+      },
+      {
+        action: "set_final_picked_home",
+        clientId: "123",
+        homeId: "456"
+      },
+      {
+        action: "update_buyer_preferences",
+        clientId: "123",
+        buyerPreferences: {
+          desiredBedrooms: 4,
+          desiredBathrooms: 3,
+          preferredLocations: ["Los Angeles", "San Francisco"]
+        }
+      }
+    ]
   }
 };
 
@@ -445,7 +451,7 @@ export const CLIENT_INFO_TOOL = {
 // Enhanced tool functions with filtering capability
 export const getAllTools = (toolType?: string) => {
   const tools = [
-    // UI_CONTROL_TOOL,
+    UI_CONTROL_TOOL,
     DOCUMENT_TOOL,
     // PROPERTY_DATA_TOOL,
     CLIENT_INFO_TOOL,
@@ -493,3 +499,5 @@ export const getDocumentTools = () => [
 export const getClientTools = () => [
   CLIENT_INFO_TOOL
 ];
+
+export { retrieveRealEstateKnowledgeTool };

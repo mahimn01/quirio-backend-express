@@ -297,17 +297,17 @@ export async function handleRetrieveRealEstateKnowledgeTool(
 					// Include optional fields based on flags and availability
 					...(includeSummary &&
 						result.metadata.summary && {
-							summary: result.metadata.summary,
-						}),
+						summary: result.metadata.summary,
+					}),
 					...(includeTopics &&
 						result.metadata.topics &&
 						result.metadata.topics.length > 0 && {
-							topics: result.metadata.topics,
-						}),
+						topics: result.metadata.topics,
+					}),
 					...(result.metadata.propertyFeatures &&
 						result.metadata.propertyFeatures.length > 0 && {
-							propertyFeatures: result.metadata.propertyFeatures,
-						}),
+						propertyFeatures: result.metadata.propertyFeatures,
+					}),
 					...(result.metadata.sentimentAndTone && {
 						sentiment: result.metadata.sentimentAndTone,
 					}),

@@ -648,6 +648,15 @@ async function handleStreamingResponse(
                 );
             }
             
+            // Persist final assistant response text and mark stream complete
+            await streamingService.completeStream(
+                botMessage.id,
+                chatId,
+                result.responseText,
+                result.toolResults || [],
+                result.uiControlCommands || null
+            );
+            
             // Update message count
             await Chat.increment('messageCount', {
                 by: 2,

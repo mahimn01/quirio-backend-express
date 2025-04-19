@@ -18,6 +18,7 @@ import { Op } from 'sequelize';
  *
  * Manages conversation history, client context, and threading
  * for Claude API integrations with enhanced context management.
+ * Now optimized for extended thinking and parallel tool usage patterns.
  */
 class ThreadManagerService {
 	// Cache for client context to avoid redundant generation
@@ -39,6 +40,13 @@ class ThreadManagerService {
 
 	// Max age for cached client context (5 minutes)
 	private readonly CONTEXT_CACHE_TTL = 5 * 60 * 1000;
+
+	// New: Keep track of extended thinking usage patterns
+	private extendedThinkingUsage: Map<string, {
+		count: number,
+		lastUsed: number,
+		queriesUsedFor: string[]
+	}> = new Map();
 
 	/**
 	 * Create a new thread record for a chat
@@ -268,6 +276,40 @@ class ThreadManagerService {
 			// For Claude implementation, we store messages in our database
 			// This method exists for backward compatibility
 
+			// New: Check for extended thinking patterns in assistant responses
+			if (role === 'assistant') {
+				// Track if this response likely used extended thinking
+				// Look for indicators in the content
+				const thinkingIndicators = [
+					/I carefully analyzed|thoroughly examined|considered multiple factors/i,
+					/Taking a step back to consider|Let me think through this systematically/i,
+					/Taking a comprehensive approach/i,
+					/Weighing all the factors/i,
+					/balance of multiple considerations/i,
+				];
+				
+				const usedExtendedThinking = thinkingIndicators.some(pattern => pattern.test(content));
+				
+				if (usedExtendedThinking) {
+					// Update the extended thinking usage tracking
+					const usageInfo = this.extendedThinkingUsage.get(threadId) || {
+						count: 0,
+						lastUsed: 0,
+						queriesUsedFor: [],
+					};
+					
+					usageInfo.count++;
+					usageInfo.lastUsed = Date.now();
+					
+					// To track the query, we'd need the user's last message
+					// This would require a separate DB query, so we'll skip for now
+					
+					this.extendedThinkingUsage.set(threadId, usageInfo);
+					
+					logger.info(`Thread ${threadId} utilized extended thinking in response`);
+				}
+			}
+
 			// If it's an assistant message that contains a tool call result,
 			// refresh the client context to ensure latest data is used
 			if (
@@ -329,8 +371,8 @@ class ThreadManagerService {
 			// Update each chat to remove the thread ID
 			for (const chat of chats) {
 				if (chat.claudeThreadId === threadId) {
-          chat.claudeThreadId = undefined; // Use null instead of undefined for database fields
-        }
+					chat.claudeThreadId = undefined; // Use null instead of undefined for database fields
+				}
 				await chat.save();
 
 				// Clear any cached context for this chat
@@ -340,6 +382,9 @@ class ThreadManagerService {
 					);
 				}
 			}
+
+			// Also remove extended thinking usage tracking
+			this.extendedThinkingUsage.delete(threadId);
 
 			logger.info(
 				`Thread reference ${threadId} removed from associated chats`,
@@ -352,6 +397,7 @@ class ThreadManagerService {
 
 	/**
 	 * Get client context for a chat formatted for Claude
+	 * Also includes tool instructions to encourage parallel tool usage
 	 * @param chatId ID of the chat
 	 * @returns Client context message or null if not available
 	 */
@@ -378,14 +424,14 @@ class ThreadManagerService {
 			}
 
 			logger.info(
-				`Client context retrieved for chat ${chatId}, Context: ${clientContext}`,
+				`Client context retrieved for chat ${chatId}, Context length: ${clientContext.length} chars`,
 			);
 
-			// Return as a system message for Claude with enhanced instructions
-      return {
-        role: 'system',
-        content: `## Client Information:\n${clientContext}\n\n## SYSTEM REFERENCE DATA:\nCLIENT_ID: "${chat.clientId}"\n\n## CRITICAL TOOL USAGE INSTRUCTIONS:\n\nWhen using the manage_client_information tool, you MUST ALWAYS format your tool call EXACTLY like this example:\n\n\`\`\`json\n{\n  "action": "update_client_details",\n  "clientId": "${chat.clientId}",\n  "clientData": {\n    // other parameters here\n  }\n}\n\`\`\`\n\nThe clientId MUST be "${chat.clientId}" in ALL tool calls.\nDo NOT omit the clientId.\nDo NOT change the clientId.\nDo NOT create a new clientId.\n\n## Instructions for Using Client Data:\n- Always reference client data when responding to questions about the client's preferences, history, or status\n- If the client's stage is updated, confirm the new stage and explain what it means for their journey\n- When suggesting properties, refer to the client's preferences and budget\n- Mention the client by name when appropriate to personalize responses\n- If updating client information, explicitly confirm what was changed`
-      };
+			// Return as a system message for Claude with enhanced instructions for parallel tool use
+			return {
+				role: 'system',
+				content: `## Client Information:\n${clientContext}\n\n## SYSTEM REFERENCE DATA:\nCLIENT_ID: "${chat.clientId}"\n\n## CRITICAL TOOL USAGE INSTRUCTIONS:\n\nWhen using the manage_client_information tool, you MUST ALWAYS format your tool call EXACTLY like this example:\n\n\`\`\`json\n{\n  "action": "update_client_details",\n  "clientId": "${chat.clientId}",\n  "clientData": {\n    // other parameters here\n  }\n}\n\`\`\`\n\nThe clientId MUST be "${chat.clientId}" in ALL tool calls.\nDo NOT omit the clientId.\nDo NOT change the clientId.\nDo NOT create a new clientId.\n\n## PARALLEL TOOL USE INSTRUCTIONS:\nWhen appropriate, make multiple tool calls simultaneously rather than sequentially. This is especially important when you need to gather different pieces of information or perform multiple actions that don't depend on each other's results. When making tool calls:\n- Generate all necessary tool calls in a single response\n- Don't wait for one tool's result before deciding to call another\n- Use parallel tool calls when working with different aspects of a request\n\n## Instructions for Using Client Data:\n- Always reference client data when responding to questions about the client's preferences, history, or status\n- If the client's stage is updated, confirm the new stage and explain what it means for their journey\n- When suggesting properties, refer to the client's preferences and budget\n- Mention the client by name when appropriate to personalize responses\n- If updating client information, explicitly confirm what was changed`
+			};
 		} catch (error) {
 			logger.error(
 				`Error getting client context for chat ${chatId}:`,
@@ -454,6 +500,31 @@ class ThreadManagerService {
 				);
 			}
 		}
+	}
+
+	/**
+	 * Get extended thinking usage statistics for a thread
+	 * This can be used to adapt system prompts over time
+	 * 
+	 * @param threadId The thread ID to check
+	 * @returns Extended thinking usage information
+	 */
+	getExtendedThinkingUsage(threadId: string): {
+		used: boolean;
+		count: number;
+		lastUsed: number;
+	} {
+		const usageInfo = this.extendedThinkingUsage.get(threadId);
+		
+		if (!usageInfo) {
+			return { used: false, count: 0, lastUsed: 0 };
+		}
+		
+		return {
+			used: true,
+			count: usageInfo.count,
+			lastUsed: usageInfo.lastUsed,
+		};
 	}
 }
 

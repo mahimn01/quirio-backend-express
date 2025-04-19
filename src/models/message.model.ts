@@ -25,6 +25,7 @@ export enum MessageStatus {
 	  // Add the missing statuses used in assistantService.ts
     RESPONDING = 'responding', // Used during response generation 
     COMPLETED = 'completed',   // Used to mark message as fully completed
+	CANCELLED = 'cancelled',
 }
 
 // Message phases for clearer frontend representation
@@ -133,7 +134,8 @@ export class Message extends Model {
 	public thinkingCompletedAt?: Date;
 	public thinkingUpdatedAt?: Date;
 	public thinkingTokens?: number;
-  
+	public toolCallPositions?: Map<string, number>;
+
 	// Enhanced toJSON method to ensure proper serialization
 	toJSON(): any {
 		const values = super.toJSON();
@@ -260,6 +262,49 @@ export function initMessageModel(sequelize: Sequelize): void {
 			errorMessage: {
 				type: DataTypes.STRING,
 				allowNull: true,
+			},
+			// Added fields to persist thinking, tool call positions, and parallel metrics
+			thinkingContent: {
+				type: DataTypes.TEXT,
+				allowNull: true,
+			},
+			thinkingStatus: {
+				type: DataTypes.STRING,
+				allowNull: true,
+			},
+			thinkingProgress: {
+				type: DataTypes.INTEGER,
+				defaultValue: 0,
+			},
+			thinkingTokens: {
+				type: DataTypes.INTEGER,
+				defaultValue: 0,
+			},
+			thinkingStartedAt: {
+				type: DataTypes.DATE,
+				allowNull: true,
+			},
+			thinkingCompletedAt: {
+				type: DataTypes.DATE,
+				allowNull: true,
+			},
+			thinkingUpdatedAt: {
+				type: DataTypes.DATE,
+				allowNull: true,
+			},
+			toolCallPositions: {
+				type: DataTypes.JSONB,
+				defaultValue: [],
+				get: getJsonGetter('toolCallPositions'),
+				set: getJsonSetter('toolCallPositions'),
+			},
+			parallelToolsUsed: {
+				type: DataTypes.BOOLEAN,
+				defaultValue: false,
+			},
+			parallelToolCount: {
+				type: DataTypes.INTEGER,
+				defaultValue: 0,
 			},
 		},
 		{

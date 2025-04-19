@@ -1,7 +1,7 @@
 /**
  * @file knowledgeGatheringService.ts
  * Optimized knowledge gathering service for Liora's advanced RAG capabilities
- * Designed for Claude 3.7 Sonnet with extended thinking integration
+ * Designed for Claude 3.7 Sonnet with extended thinking and parallel tool calls
  */
 
 import logger from '../../lib/logger';
@@ -28,13 +28,13 @@ import {
 	ThinkingProgress,
 } from './types';
 
-// Knowledge gathering phase definitions with optimized prompts
+// Knowledge gathering phase definitions with optimized prompts for parallel tool execution
 const KNOWLEDGE_GATHERING_PHASES = [
 	{
 		name: 'Initial Knowledge Exploration',
 		description:
 			'Broad exploration of key knowledge areas related to the query',
-		// Keep this prompt focused on initial, broad gathering. 3-5 calls reasonable here.
+		// Updated prompt to encourage parallel tool calls
 		prompt: `You are an expert real estate knowledge gathering system operating in the Initial Exploration phase.
 
 Your task is to IDENTIFY and GATHER ESSENTIAL BASELINE INFORMATION needed to understand the user's query context.
@@ -53,10 +53,12 @@ KNOWLEDGE GATHERING INSTRUCTIONS:
 5. Use appropriate parameters like 'documentType' or 'location' if clearly specified or implied in the user query or context.
 6. For each tool call, ensure the 'query' parameter contains a specific question. DO NOT call the tool without a specific 'query'.
 
-PRIORITIZE:
-- Foundational facts and data directly relevant to the query topic.
-- Information providing context for the client's situation if available.
-- Basic market/property/regulatory definitions or statistics needed for understanding.
+RECOMMENDED PARALLEL TOOL CALL STRUCTURE:
+- Tool 1: Focus on market overview/context
+- Tool 2: Focus on specific property details/requirements
+- Tool 3: Focus on relevant regulations/requirements
+- Tool 4: Focus on financial/investment aspects (if applicable)
+- Tool 5: Focus on local area information (if location is specified)
 
 FORMAT YOUR FINDINGS WITH CLEAR HEADERS and STRUCTURE for easy synthesis in later phases.
 DO NOT provide opinions, advice, or conclusions - focus ONLY on requesting factual information via tool calls.`,
@@ -69,7 +71,7 @@ DO NOT provide opinions, advice, or conclusions - focus ONLY on requesting factu
 		name: 'Deep Knowledge Exploration',
 		description:
 			'In-depth research based on initial findings to fill knowledge gaps',
-		// *** Updated Prompt for Deep Knowledge ***
+		// Updated prompt for parallel tool calls with extended thinking
 		prompt: `You are an expert real estate knowledge gathering system operating in the Deep Knowledge Exploration phase.
 
 Your task is to CONDUCT TARGETED, IN-DEPTH RESEARCH based on initial findings to build a comprehensive knowledge base.
@@ -102,6 +104,12 @@ DEEP KNOWLEDGE GATHERING INSTRUCTIONS:
 6. Focus on gathering SPECIFIC DATA POINTS, REQUIREMENTS, TRENDS, or COMPARATIVE DATA needed to fully answer the original user query.
 7. Structure the gathered information clearly, noting the source implicitly via the tool call results.
 
+PARALLEL KNOWLEDGE GATHERING STRATEGY:
+- Make all tool calls in parallel within this SINGLE response
+- Do not wait for the results of one tool call before deciding to make another
+- Ensure each tool call targets a different knowledge gap or information need
+- Distribute your tool calls across different aspects of the query
+
 **DO NOT summarize or provide conclusions yet.** Your SOLE TASK in this turn is to request the detailed information needed by generating multiple, specific tool calls. Ensure all calls are generated NOW in this response.`,
 		maxTools: 8, // Allows up to 8 parallel calls
 		maxTokens: 16000,
@@ -113,7 +121,7 @@ DEEP KNOWLEDGE GATHERING INSTRUCTIONS:
 		name: 'Knowledge Synthesis and Integration',
 		description:
 			'Organizing and synthesizing gathered information into a coherent knowledge base',
-		// Keep this prompt focused on synthesis, discouraging further tool use unless critical.
+		// Updated prompt with extended thinking for synthesis
 		prompt: `You are an expert real estate knowledge system operating in the Knowledge Synthesis phase.
 
 Your task is to ORGANIZE and SYNTHESIZE all gathered information from previous phases into a structured, comprehensive knowledge base.
@@ -138,6 +146,14 @@ SYNTHESIS INSTRUCTIONS:
 8. **DO NOT MAKE ADDITIONAL TOOL CALLS unless a critical piece of information, absolutely essential for answering the core query, is clearly missing from {allKnowledge}. If you must make a call, limit it to 1-2 highly targeted requests.**
 9. Create a concise EXECUTIVE SUMMARY (200-300 words) of the most critical findings and insights.
 
+EXTENDED THINKING APPROACH FOR SYNTHESIS:
+- Take time to deeply analyze the complex relationships between different pieces of information
+- Consider how various data points may complement or contradict each other
+- Identify patterns and trends across multiple sources
+- Evaluate the reliability and relevance of each piece of information
+- Connect insights from different domains (e.g., market data with financial implications)
+- Structure your thinking to build a coherent "big picture" from diverse information sources
+
 FORMAT YOUR SYNTHESIS CLEARLY (example sections):
 - EXECUTIVE SUMMARY: Key findings.
 - DETAILED KNOWLEDGE: Organized by topic (e.g., Market Conditions, Property Specifics, Financial Aspects, Legal Considerations).
@@ -155,7 +171,7 @@ Your output should be a well-structured body of synthesized text, ready to be us
 
 /**
  * Enhanced knowledge gathering service with improved multi-phase knowledge collection
- * and deep integration with Claude 3.7's extended thinking capabilities
+ * and deep integration with Claude 3.7's extended thinking capabilities and parallel tool execution
  */
 export class knowledgeGatheringService {
 	private knowledgeTools: any[];
@@ -168,7 +184,7 @@ export class knowledgeGatheringService {
 
 	/**
 	 * Execute the enhanced knowledge gathering process with multiple phases
-	 * and extended thinking integration
+	 * and extended thinking integration, optimized for parallel tool execution
 	 *
 	 * @param userQuery The user's query text
 	 * @param intentData Intent classification information
@@ -218,6 +234,12 @@ export class knowledgeGatheringService {
 				extractedConcepts: new Set<string>(),
 				extractedQuestions: new Set<string>(),
 				topicPriorities: new Map<string, number>(),
+				// New tracking for parallel tool calls
+				parallelToolCalls: {
+					initialPhase: 0,
+					deepPhase: 0,
+					synthesisPhase: 0,
+				},
 			};
 
 			// Initialize knowledge gathering metrics
@@ -263,7 +285,14 @@ export class knowledgeGatheringService {
 
 				// Set up phase execution
 				phaseState.phaseStartTime = currentPhaseStartTime; // Use current phase start time for heartbeat
-				// Removed setupPhaseHeartbeat call for brevity, assume it works as before
+				// Setup phase heartbeat monitoring
+				this.setupPhaseHeartbeat(
+					phase.name,
+					phaseState,
+					messageId,
+					requestId,
+					phaseIndex
+				);
 
 				// Update message with current phase progress
 				const phaseProgress = Math.floor(
@@ -283,7 +312,7 @@ export class knowledgeGatheringService {
 				logger.info(
 					`[${requestId}] Starting knowledge gathering phase: ${phase.name} (${phaseIndex + 1}/${KNOWLEDGE_GATHERING_PHASES.length})`,
 				);
-
+ 
 				// Prepare prompt with dynamic replacements
 				let phasePrompt = phase.prompt
 					.replace('{query}', userQuery)
@@ -340,16 +369,40 @@ export class knowledgeGatheringService {
 				}
 
 				// Prepare system message for this phase
-				// Refined system message for Deep Knowledge to be less ambiguous
+				// Refined system messages with clear instructions for each phase
 				let phaseSystemMessage = `You are in the ${phase.name} knowledge gathering phase.`;
-				if (phase.name === 'Deep Knowledge Exploration') {
-					phaseSystemMessage = `You are in the Deep Knowledge Exploration phase. Your task is to identify knowledge gaps based on the INITIAL KNOWLEDGE provided relative to the user's original query, and generate specific tool calls to fill ONLY those gaps using the 'retrieve_real_estate_knowledge' tool. Follow the instructions in the user message precisely. Do NOT attempt to answer the user's query directly. Focus SOLELY on generating the required tool calls.`;
-				} else if (phase.name === 'Initial Knowledge Exploration') {
-					phaseSystemMessage = `You are in the Initial Knowledge Exploration phase. Your task is to identify core knowledge areas for the user query: "${userQuery}" and generate tool calls using 'retrieve_real_estate_knowledge' to gather baseline information. Follow the instructions in the user message. Do NOT answer the query. Focus ONLY on generating the required tool calls.`;
-				} else if (
-					phase.name === 'Knowledge Synthesis and Integration'
-				) {
-					phaseSystemMessage = `You are in the Knowledge Synthesis and Integration phase. Your task is to synthesize the provided {allKnowledge} into a structured knowledge base according to the instructions in the user message. Avoid making tool calls unless absolutely critical information is missing. Your output should be the synthesized text ONLY.`;
+				
+				if (phase.name === 'Initial Knowledge Exploration') {
+					phaseSystemMessage = `You are in the Initial Knowledge Exploration phase. Your task is to generate MULTIPLE tool calls in parallel to gather baseline information for the user query: "${userQuery}". 
+
+IMPORTANT INSTRUCTION: Generate AT LEAST 3-5 tool calls simultaneously in a SINGLE response. Do not wait for results from one call before making others. Distribute your tool calls to cover different aspects of the query.
+
+Follow the detailed instructions in the user message. Do NOT answer the query directly. Focus ONLY on generating the required parallel tool calls.`;
+				}
+				else if (phase.name === 'Deep Knowledge Exploration') {
+					phaseSystemMessage = `You are in the Deep Knowledge Exploration phase. Your task is to identify knowledge gaps based on the INITIAL KNOWLEDGE provided, and generate MULTIPLE specific tool calls in parallel to fill ONLY those gaps.
+
+IMPORTANT INSTRUCTION: Generate 5-8 tool calls simultaneously in a SINGLE response. Each tool call should address a different knowledge gap. Do not wait for results between calls.
+
+Follow the instructions in the user message precisely. Do NOT attempt to answer the user's query directly. Focus SOLELY on generating the required parallel tool calls.`;
+				}
+				else if (phase.name === 'Knowledge Synthesis and Integration') {
+					phaseSystemMessage = `You are in the Knowledge Synthesis and Integration phase. Your task is to synthesize the provided knowledge into a structured knowledge base according to the instructions in the user message.
+
+IMPORTANT: Use extended thinking to deeply analyze relationships between information pieces, identify patterns across sources, and build a coherent "big picture".
+
+Avoid making tool calls unless absolutely critical information is missing. Your output should be the synthesized text ONLY.`;
+				}
+
+				// Add parallel tool use instruction for relevant phases
+				if (phase.name !== 'Knowledge Synthesis and Integration') {
+					phaseSystemMessage += `\n\n# PARALLEL TOOL USE INSTRUCTIONS
+When using the 'retrieve_real_estate_knowledge' tool:
+1. Generate MULTIPLE tool calls in a SINGLE response
+2. Make each call specific and targeted to different aspects of the information need
+3. Vary parameters between calls (documentType, precisenessLevel, etc.)
+4. Do NOT wait for the result of one call before making others
+5. Aim for comprehensive coverage through parallel, specialized calls`;
 				}
 
 				// Prepare messages for Claude
@@ -414,7 +467,7 @@ export class knowledgeGatheringService {
 				let phaseToolCallsRequested: ClaudeToolCall[] = [];
 				let phaseToolResultsExecuted: ToolResult[] = []; // Store results from handleToolCalls
 
-				// Enhanced streaming options for this phase
+				// Enhanced streaming options for this phase with parallel tool support
 				const enhancedStreamingOptions: StreamingOptions = {
 					// Use existing messageId
 					messageId,
@@ -448,8 +501,18 @@ export class knowledgeGatheringService {
 					},
 					onToolCall: (toolCall) => {
 						phaseToolCallsRequested.push(toolCall); // Collect requested calls
+						
+						// Track parallel tool call metrics
+						if (phase.name === 'Initial Knowledge Exploration') {
+							phaseState.parallelToolCalls.initialPhase++;
+						} else if (phase.name === 'Deep Knowledge Exploration') {
+							phaseState.parallelToolCalls.deepPhase++;
+						} else if (phase.name === 'Knowledge Synthesis and Integration') {
+							phaseState.parallelToolCalls.synthesisPhase++;
+						}
+						
 						logger.info(
-							`[${requestId}] Phase ${phase.name}: Knowledge tool call requested: ${toolCall.name} (ID: ${toolCall.id})`,
+							`[${requestId}] Phase ${phase.name}: Knowledge tool call requested: ${toolCall.name} (ID: ${toolCall.id}) - Total calls in this phase: ${phaseToolCallsRequested.length}`,
 						);
 						// Log input for debugging the empty call issue
 						logger.debug(
@@ -463,9 +526,37 @@ export class knowledgeGatheringService {
 							false, // isComplete = false
 						);
 					},
+					onToolCallUpdate: (toolCall) => {
+						// Update the tracked tool call if it exists
+						const index = phaseToolCallsRequested.findIndex(tc => tc.id === toolCall.id);
+						if (index >= 0) {
+							phaseToolCallsRequested[index] = {
+								...phaseToolCallsRequested[index],
+								...toolCall,
+								status: 'in_progress'
+							};
+						}
+						
+						logger.debug(
+							`[${requestId}] Tool call ${toolCall.id} updated with additional input`,
+						);
+					},
 					onToolCallComplete: (toolCall) => {
-						// This callback might be less useful now that handleToolCalls runs after onComplete
-						// We will update the status based on handleToolCalls results later
+						// This is now less important as handleToolCalls will be used for bulk processing,
+						// but we still want to track completions for UI updates
+						logger.debug(
+							`[${requestId}] Tool call ${toolCall.id} stream complete, waiting for execution`,
+						);
+						
+						// Update the tracked tool call status
+						const index = phaseToolCallsRequested.findIndex(tc => tc.id === toolCall.id);
+						if (index >= 0) {
+							phaseToolCallsRequested[index] = {
+								...phaseToolCallsRequested[index],
+								...toolCall,
+								status: 'ready_for_execution'
+							};
+						}
 					},
 					onThinkingProgress: (progress: ThinkingProgress) => {
 						if (phase.enableExtendedThinking) {
@@ -473,11 +564,20 @@ export class knowledgeGatheringService {
 								`[${requestId}] ${phase.name} thinking progress: ${progress.progress}% (${progress.status})`,
 							);
 							// Update DB via claudeService's internal handling using messageId
+							// Also update the UI with thinking progress
+							websocketService.emitMessageUpdate(chatId, messageId, {
+								thinkingProgress: progress.progress,
+								thinkingStatus: progress.status,
+								phaseInfo: phase.name
+							});
 						}
 					},
 					onThinkingChunk: (chunk, fullThinking) => {
 						if (phase.enableExtendedThinking) {
 							// handled internally by claudeService if needed for DB update
+							logger.debug(
+								`[${requestId}] Thinking chunk received: ${chunk.substring(0, 50)}${chunk.length > 50 ? '...' : ''}`,
+							);
 						}
 					},
 					onComplete: async (fullMessage) => {
@@ -489,17 +589,18 @@ export class knowledgeGatheringService {
 							claudeService.extractToolCalls(fullMessage.content);
 						phaseToolCallsRequested = requestedToolCalls; // Update with final list
 
+						// Log parallel tool call metrics for this phase
 						logger.info(
-							`[${requestId}] Phase ${phase.name} API call completed. Requested ${requestedToolCalls.length} tool calls. Generated ${phaseGeneratedText.length} chars of text.`,
+							`[${requestId}] Phase ${phase.name} generated ${requestedToolCalls.length} parallel tool calls`,
 						);
 
-						// *** Execute the requested tool calls ***
+						// *** Execute the requested tool calls in parallel using handleToolCalls ***
 						if (requestedToolCalls.length > 0) {
 							logger.info(
-								`[${requestId}] Phase ${phase.name}: Executing ${requestedToolCalls.length} tool calls via handleToolCalls...`,
+								`[${requestId}] Phase ${phase.name}: Executing ${requestedToolCalls.length} tool calls in parallel via handleToolCalls...`,
 							);
 							try {
-								// Use the central handler
+								// Use the central handler which supports parallel execution
 								const handlerResult = await handleToolCalls(
 									requestedToolCalls,
 									attachments,
@@ -507,11 +608,10 @@ export class knowledgeGatheringService {
 									enhancedStreamingOptions, // Pass callbacks if needed by specific handlers
 								);
 
-								phaseToolResultsExecuted =
-									handlerResult.toolResults; // Store the actual results
+								phaseToolResultsExecuted = handlerResult.toolResults; // Store the actual results
 
 								logger.info(
-									`[${requestId}] Phase ${phase.name}: Successfully executed ${phaseToolResultsExecuted.length} tool calls.`,
+									`[${requestId}] Phase ${phase.name}: Successfully executed ${phaseToolResultsExecuted.length} tool calls in parallel.`,
 								);
 
 								// Update DB with the actual tool results from this phase
@@ -608,7 +708,7 @@ export class knowledgeGatheringService {
 						const phaseDuration =
 							Date.now() - currentPhaseStartTime;
 						logger.info(
-							`[${requestId}] Knowledge phase ${phase.name} processing completed in ${phaseDuration}ms. Requested ${phaseToolCallsRequested.length} tools, Executed ${phaseToolResultsExecuted.length}. Gathered ${newSources.length} sources.`,
+							`[${requestId}] Knowledge phase ${phase.name} processing completed in ${phaseDuration}ms. Requested ${phaseToolCallsRequested.length} tools in parallel, Executed ${phaseToolResultsExecuted.length}. Gathered ${newSources.length} sources.`,
 						);
 					},
 					onError: (error) => {
@@ -624,7 +724,6 @@ export class knowledgeGatheringService {
 							chatId,
 							MessageStatus.ERROR,
 						);
-						// Throw or handle error appropriately
 					},
 				};
 
@@ -652,6 +751,9 @@ export class knowledgeGatheringService {
 					break; // Exit loop on critical phase failure
 				} finally {
 					// Clean up phase-specific resources if any (e.g., timeouts)
+					if (phaseState.phaseTimeouts[phase.name]) {
+						clearTimeout(phaseState.phaseTimeouts[phase.name]);
+					}
 				}
 			} // End phase loop
 
@@ -665,6 +767,11 @@ export class knowledgeGatheringService {
 			const totalDuration = Date.now() - startTime;
 			logger.info(
 				`[${requestId}] Total knowledge gathering process completed in ${totalDuration}ms. Total sources: ${allKnowledgeSources.length}. Total executed tool results: ${allToolResults.length}.`,
+			);
+			
+			// Log parallel tool call metrics
+			logger.info(
+				`[${requestId}] Parallel tool call metrics - Initial: ${phaseState.parallelToolCalls.initialPhase}, Deep: ${phaseState.parallelToolCalls.deepPhase}, Synthesis: ${phaseState.parallelToolCalls.synthesisPhase}`,
 			);
 
 			// Update final knowledge sources in the message
@@ -1077,6 +1184,15 @@ private setupPhaseHeartbeat(
         const currentPhaseActivity = Math.min(maxPhaseProgress, (currentContentLength / 500) * (baseProgressPerPhase/5)); // Example heuristic
         progress += currentPhaseActivity;
 
+        // Factor in parallel tool calls (more tool calls = more progress)
+        if (currentPhaseName === 'Initial Knowledge Exploration' && phaseState.parallelToolCalls.initialPhase > 0) {
+            // Add additional progress for each parallel tool call up to a reasonable limit
+            const toolCallProgress = Math.min(maxPhaseProgress * 0.4, phaseState.parallelToolCalls.initialPhase * 2);
+            progress += toolCallProgress;
+        } else if (currentPhaseName === 'Deep Knowledge Exploration' && phaseState.parallelToolCalls.deepPhase > 0) {
+            const toolCallProgress = Math.min(maxPhaseProgress * 0.5, phaseState.parallelToolCalls.deepPhase * 1.5);
+            progress += toolCallProgress;
+        }
 
         return Math.min(99, Math.floor(progress)); // Cap at 99 until truly complete
     }

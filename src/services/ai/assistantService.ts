@@ -2,6 +2,7 @@
  * @file assistantService.ts
  * Main orchestrator service for Liora's Claude 3.7 integration
  * Coordinates knowledge gathering, extended thinking, and response generation
+ * with parallel tool calls support
  */
 
 import logger from '../../lib/logger';
@@ -19,7 +20,7 @@ import { formatUserMessage } from './formatters/messageFormatter';
 import { Message } from '../../models/message.model';
 import websocketService from '../websocketService';
 import type { KnowledgeSource } from '../../models/message.model';
-import { handleRetrieveRealEstateKnowledgeTool } from './rag/ragToolDefinition';
+import handleToolCalls from './tools/handlers'; // Central handler for parallel tool calls
 
 // Import types
 import {
@@ -27,134 +28,23 @@ import {
 	AIResponse,
 	StreamingOptions,
 	ChatCompletionMessageParam,
+	ClaudeToolCall,
 } from './types';
 import { ClientDetails } from '../client/types';
-import { ClaudeToolCall } from './types';
-
-/**
- * Process tool calls from Claude and execute them
- *
- * @param toolCalls - Array of tool calls to process
- * @param attachments - Message attachments for context
- * @param text - Original user text for context
- * @param streamingCallbacks - Callbacks for streaming updates
- * @returns Object with processed tool results and UI controls
- */
-export async function processToolResults(
-	toolCalls: ClaudeToolCall[],
-	attachments: MessageAttachment[] = [],
-	text: string,
-	streamingCallbacks: StreamingOptions = {},
-): Promise<{ toolResults: any[]; uiControlCommands: any[] | null }> {
-	const toolResults: any[] = [];
-	let uiControlCommands: any[] | null = null;
-
-	try {
-		if (!toolCalls || toolCalls.length === 0) {
-			return { toolResults, uiControlCommands };
-		}
-
-		logger.info(`Processing ${toolCalls.length} tool calls`);
-
-		const { onToolCallComplete = () => {} } = streamingCallbacks;
-
-		// Process each tool call sequentially
-		for (const toolCall of toolCalls) {
-			// Inside the loop in processToolResults or equivalent logic:
-			try {
-				logger.info(`Executing REAL tool call: ${toolCall.name}`);
-				const toolStartTime = Date.now();
-				let output;
-
-				switch (toolCall.name) {
-					case 'retrieve_real_estate_knowledge':
-						// Assuming handleRetrieveRealEstateKnowledgeTool is imported
-						// And assuming it correctly interacts with your retrievalService
-						output = await handleRetrieveRealEstateKnowledgeTool(
-							toolCall.input,
-						);
-						break;
-					// case 'another_tool_name':
-					//  output = await handleAnotherTool(toolCall.input);
-					//  break;
-					default:
-						logger.warn(`Unknown tool called: ${toolCall.name}`);
-						output = JSON.stringify({
-							success: false,
-							error: `Unknown tool: ${toolCall.name}`,
-						});
-				}
-
-				const toolResult = {
-					tool_call_id: toolCall.id, // Use the ID from Claude's request
-					name: toolCall.name,
-					// Use the ACTUAL output from the tool handler function
-					output:
-						typeof output === 'string'
-							? output
-							: JSON.stringify(output),
-					execution_time: Date.now() - toolStartTime,
-				};
-
-				toolResults.push(toolResult); // Add the REAL result
-				if (streamingCallbacks.onToolCallComplete) {
-					streamingCallbacks.onToolCallComplete({
-						...toolCall, // Spread the original tool call info
-						status: 'complete', // Mark as complete
-						output: toolResult.output, // Include the actual output if needed by UI
-					});
-				}
-				logger.info(
-					`Tool call ${toolCall.name} completed successfully in ${toolResult.execution_time}ms`,
-				);
-			} catch (error) {
-				logger.error(`Error executing tool ${toolCall.name}:`, error);
-				const errorMessage =
-					error instanceof Error
-						? error.message
-						: 'Unknown tool execution error';
-				const errorOutput = JSON.stringify({
-					success: false,
-					error: errorMessage,
-				});
-
-				toolResults.push({
-					tool_call_id: toolCall.id,
-					name: toolCall.name,
-					output: errorOutput, // Send error back to Claude
-					execution_time: 0, // Indicate failure time if relevant
-				});
-
-				if (streamingCallbacks.onToolCallComplete) {
-					streamingCallbacks.onToolCallComplete({
-						...toolCall,
-						status: 'error',
-						output: errorOutput, // Send error details if needed by UI
-					});
-				}
-			}
-		}
-
-		return { toolResults, uiControlCommands };
-	} catch (error) {
-		logger.error('Error processing tool results:', error);
-		return { toolResults, uiControlCommands };
-	}
-}
 
 /**
  * Enhanced Assistant Service
- * Orchestrates the entire AI response flow with advanced knowledge gathering
- * and Claude 3.7 Sonnet extended thinking integration
+ * Orchestrates the entire AI response flow with advanced knowledge gathering,
+ * Claude 3.7 Sonnet extended thinking integration, and parallel tool call support
  */
 export class assistantService {
 	constructor() {
-		logger.info('Enhanced Assistant Service initialized');
+		logger.info('Enhanced Assistant Service initialized with parallel tool support');
 	}
 
 	/**
-	 * Generate an AI response for a user message with enhanced knowledge gathering
-	 * and Claude 3.7 extended thinking capabilities
+	 * Generate an AI response for a user message with enhanced knowledge gathering,
+	 * Claude 3.7 extended thinking capabilities, and parallel tool execution
 	 *
 	 * @param chatId The chat ID
 	 * @param text The user's query text
@@ -334,7 +224,7 @@ ${text}
 					knowledgeProgress: 0,
 				});
 
-				// Start knowledge gathering process asynchronously
+				// Start knowledge gathering process asynchronously with parallel tool support
 				knowledgeGathering =
 					knowledgeGatheringService.gatherKnowledgeForQuery(
 						text,
@@ -347,12 +237,18 @@ ${text}
 					);
 			}
 
-			// Step 12: Generate response with integrated knowledge and extended thinking
+			// Step 12: Generate response with integrated knowledge, extended thinking, and parallel tool calls
 			const knowledgeResult = await knowledgeGathering;
 
 			logger.info(
 				`[${requestId}] Knowledge gathering completed with ${knowledgeResult.gatheredKnowledge.length} chars and ${knowledgeResult.knowledgeSources.length} sources`,
 			);
+
+			// Check if parallel tool calls were used during knowledge gathering
+			const parallelToolsUsed = this.detectParallelToolUse(knowledgeResult.toolResults);
+			if (parallelToolsUsed) {
+				logger.info(`[${requestId}] Parallel tool execution detected during knowledge gathering phase`);
+			}
 
 			// Generate the final response
 			const result =
@@ -384,6 +280,7 @@ ${text}
 								knowledgeGathered:
 									result.knowledgeGathered || false,
 								thinkingUsed: result.thinkingUsed || false,
+								parallelToolsUsed: parallelToolsUsed || this.detectParallelToolUse(result.toolResults) || false,
 								userQueryLength: text?.length || 0,
 							},
 						})
@@ -403,7 +300,7 @@ ${text}
 			// Calculate total duration and log completion
 			const totalDuration = Date.now() - startTime;
 			logger.info(
-				`[${requestId}] Total request handling completed in ${totalDuration}ms with knowledge integration: ${result.knowledgeGathered ? 'YES' : 'NO'}, extended thinking: ${result.thinkingUsed ? 'YES' : 'NO'}`,
+				`[${requestId}] Total request handling completed in ${totalDuration}ms with knowledge integration: ${result.knowledgeGathered ? 'YES' : 'NO'}, extended thinking: ${result.thinkingUsed ? 'YES' : 'NO'}, parallel tools: ${parallelToolsUsed ? 'YES' : 'NO'}`,
 			);
 
 			return processedResponse;
@@ -486,6 +383,49 @@ ${text}
 
 		// Default to not using knowledge gathering
 		return false;
+	}
+
+	/**
+	 * Detect if parallel tool calls were used in the response
+	 * 
+	 * @param toolResults Array of tool results
+	 * @returns Boolean indicating if parallel tool calls were used
+	 */
+	private detectParallelToolUse(toolResults: any[] | undefined): boolean {
+		if (!toolResults || !Array.isArray(toolResults) || toolResults.length <= 1) {
+			return false;
+		}
+
+		// Group tool calls by name
+		const toolCounts: Record<string, number> = {};
+		
+		// Count tool calls of each type
+		toolResults.forEach(tool => {
+			// Try to extract tool name from the tool_call_id if not directly available
+			let toolName = "unknown";
+			
+			// Typical pattern is tool-name-id
+			if (tool.tool_call_id && typeof tool.tool_call_id === 'string') {
+				const parts = tool.tool_call_id.split('-');
+				if (parts.length > 1) {
+					toolName = parts[0];
+				}
+			}
+			
+			// If we have a direct name property, use that instead
+			if (tool.name) {
+				toolName = tool.name;
+			}
+			
+			toolCounts[toolName] = (toolCounts[toolName] || 0) + 1;
+		});
+		
+		// Check if more than 3 tools were used or if any tool type was used multiple times
+		const totalTools = toolResults.length;
+		const multipleToolTypes = Object.keys(toolCounts).length > 1;
+		const anyToolTypeUsedMultipleTimes = Object.values(toolCounts).some(count => count > 1);
+		
+		return totalTools >= 3 || (multipleToolTypes && totalTools >= 2) || anyToolTypeUsedMultipleTimes;
 	}
 }
 

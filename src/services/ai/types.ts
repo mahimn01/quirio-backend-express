@@ -22,7 +22,7 @@ export interface ClaudeToolCall {
 	name: string;
 	input: any;
 	type: 'tool_use' | 'thinking' | 'tool_use_update' | 'tool_use_complete';
-	status: 'starting' | 'in_progress' | 'ready' | 'complete' | 'error';
+	status: 'starting' | 'in_progress' | 'ready' | 'complete' | 'error' | 'ready_for_execution';
 	output?: string;
 	toolResult?: ToolResult;
 	toolCallId?: string; // Added for tracking tool call ID
@@ -32,6 +32,10 @@ export interface ClaudeToolCall {
 	toolCallPositions?: ToolCallPosition[]; // Added for tracking all tool call positions
 	position?: number; // Added for tracking position in the message
 	sequence?: number; // Added for tracking sequence of tool calls
+	contentBlockId?: string; // Added for tracking content block ID
+	partialInputChunk?: string; // Added for tracking partial input chunk
+	accumulatedInput?: string; // Added for tracking accumulated input
+	iteration?: number; // Added for tracking iteration number
 }
 
 // Enhanced content block with position information
@@ -63,6 +67,8 @@ export interface ClaudeResponse {
 		input_tokens: number;
 		output_tokens: number;
 	};
+	stop_reason?: string; // Added for tracking stop reason
+	stop_sequence?: number; // Added for tracking stop sequence
 }
 
 // Enhanced tool call information with position tracking
@@ -71,17 +77,13 @@ export interface ToolCallPosition {
 	name: string;
 	position: number;
 	placeholder: string;
+	iteration?: number; // Added for tracking iteration number
 }
 
 // 3. Update StreamingOptions to include thinking-related callbacks
 export interface StreamingOptions {
 	onStart?: () => void;
-	onChunk?: (
-		chunk: string,
-		fullText: string,
-		isFollowUp?: boolean,
-		position?: number,
-	) => void;
+    onChunk?: (chunk: string, fullText: string, isFollowUp?: boolean, position?: number, requestId?: string) => void;
 	onToolCall?: (toolCall: ClaudeToolCall) => void;
 	onToolCallUpdate?: (toolCall: ClaudeToolCall) => void;
 	onToolCallComplete?: (toolCall: ClaudeToolCall) => void;
@@ -97,6 +99,10 @@ export interface StreamingOptions {
 	// Add the missing callbacks for thinking functionality
 	onThinkingProgress?: (progress: ThinkingProgress) => void;
 	onThinkingChunk?: (chunk: string, fullThinking: string) => void;
+
+	onContentBlock?: any;
+	toolExecutionHandler?: (toolCall: ClaudeToolCall) => Promise<ToolResult>;
+	iterationNumber?: number; // Added for tracking iteration number
 }
 /** House property model */
 export interface House {

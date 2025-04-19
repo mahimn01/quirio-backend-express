@@ -1,7 +1,7 @@
 /**
  * @file responseGeneratorService.ts
  * Optimized response generation service for Liora with Claude 3.7 Sonnet integration
- * Seamlessly combines knowledge gathering results with extended thinking
+ * Seamlessly combines knowledge gathering results with extended thinking and parallel tool calls
  */
 
 import logger from '../../lib/logger';
@@ -20,7 +20,7 @@ import { ClientDetails } from '../client/types';
 import { IntentClassification } from './intentClassificationService';
 import websocketService from '../websocketService';
 import streamingService from '../streamingService';
-import handleToolCalls from './tools/handlers'; // <--- IMPORT THE HANDLER
+import handleToolCalls from './tools/handlers'; // Central handler for parallel tool calls
 
 // Import types
 import {
@@ -35,7 +35,7 @@ import {
 } from './types';
 
 /**
- * Enhanced response generation with extended thinking and knowledge integration
+ * Enhanced response generation with extended thinking, knowledge integration, and parallel tool calls
  */
 export class responseGeneratorService {
 	// Claude context limit for generation
@@ -46,8 +46,8 @@ export class responseGeneratorService {
 	}
 
 	/**
-	 * Generate an optimized response using Claude 3.7 Sonnet with extended thinking
-	 * and seamless knowledge integration
+	 * Generate an optimized response using Claude 3.7 Sonnet with extended thinking,
+	 * parallel tool calls, and seamless knowledge integration
 	 *
 	 * @param systemMessage System prompt for Claude
 	 * @param messages Conversation history and user messages
@@ -81,12 +81,13 @@ export class responseGeneratorService {
 			const chatId = threadId; // For socket updates
 			let gatheredKnowledge = '';
 			let knowledgeSources: KnowledgeSource[] = [];
-			let thinkingUsed = false;
 			let thinkingTokens = 0;
 
-			// Declare these variables properly at the top level so they're accessible throughout
-			let processedToolResults: any[] = [];
-			let finalUiControlCommands: any[] | null = null;
+			// Initialize response tracking for the multi-turn loop
+			let finalText = '';
+			let currentMessages = [...messages]; // Copy initial messages array
+			let toolCallsIterations = 0;
+			const MAX_TOOL_ITERATIONS = 5; // Safety limit to prevent infinite loops
 
 			// PHASE 1: Check if knowledge gathering has been completed
 			if (messageId) {
@@ -125,6 +126,9 @@ export class responseGeneratorService {
 				intentData,
 				gatheredKnowledge,
 			);
+			let thinkingUsed = shouldUseThinking;
+			let thinkingContentBuffer = ''; // Moved buffer definition higher
+
 
 			if (shouldUseThinking) {
 				logger.info(
@@ -192,7 +196,7 @@ export class responseGeneratorService {
 					process.env.CLAUDE_MAX_TOKENS || '50000',
 					10,
 				),
-				messages: messages,
+				messages: currentMessages, // Use our copy that will be updated during the loop
 				system: enhancedSystemMessage,
 				temperature: 0.7,
 				tools: claudeTools.length > 0 ? claudeTools : undefined,
@@ -210,289 +214,252 @@ export class responseGeneratorService {
 				};
 			}
 
+			// Add parallel tool use encouragement in system message for appropriate queries
+			if (claudeTools.length > 0 && this.isQueryLikelyToNeedMultipleTools(userQuery, intentData)) {
+				apiParams.system = this.addParallelToolInstructions(apiParams.system);
+				logger.info(`[${requestId}] Added parallel tool instructions to system message`);
+			}
+
+			// --- MODIFICATION START: Tool Chain Processing ---
 			logger.info(
-				`[${requestId}] Starting response generation with ${claudeTools.length} action tools, ${thinkingUsed ? 'with' : 'without'} extended thinking, and ${gatheredKnowledge ? gatheredKnowledge.length : 0} chars of knowledge`,
+				`[${requestId}] Starting iterative response generation with ${claudeTools.length} tools, ${thinkingUsed ? 'with' : 'without'} thinking, knowledge: ${gatheredKnowledge.length > 0}`,
 			);
 
-			// PHASE 6: Setup enhanced callbacks to track thinking and update database
-			let currentResponseText = '';
-			const currentToolCalls: ClaudeToolCall[] = [];
-			let toolResults: any[] = [];
-			let uiControlCommands: any[] | null = null;
+			let currentMessagesForTools = [...messages]; // Use a mutable copy for the loop
+			let toolChainIteration = 0;
+			const MAX_TOOL_CHAIN_ITERATIONS = 5; // Safety limit
+			let shouldContinueToolChain = true;
+			let lastResponseText = ''; // Stores the text from the latest iteration
+			const allToolResults: ToolResult[] = [];
+			let finalUiControlCommands: any[] | null = null;
 
-			const enhancedStreamingOptions: StreamingOptions = {
-				onStart: () => {
-					logger.info(
-						`[${requestId}] Starting ${thinkingUsed ? 'extended thinking' : 'standard'} response for message ${messageId || 'unknown'}`,
-					);
 
-					if (streamingCallbacks.onStart) {
-						streamingCallbacks.onStart();
-					}
+			while (shouldContinueToolChain && toolChainIteration < MAX_TOOL_CHAIN_ITERATIONS) {
+				toolChainIteration++;
+				logger.info(`[${requestId}] Starting tool chain iteration #${toolChainIteration}`);
 
-					// Update database
-					if (messageId) {
-						MessageModel.update(
-							{
-								status: thinkingUsed
-									? MessageStatus.THINKING
-									: MessageStatus.RESPONDING,
-								responseStartedAt: new Date(),
-							},
-							{ where: { id: messageId } },
-						);
-					}
-				},
+				// Variables to capture results from this specific iteration's stream
+				let currentIterationText = '';
+				let currentIterationToolCalls: ClaudeToolCall[] = [];
+				let currentIterationError: Error | null = null;
 
-				onChunk: (chunk: string, fullText: string) => {
-					currentResponseText = fullText;
+				// Create a promise that the iteration's onComplete/onError will resolve/reject
+				const iterationStreamCompleted = new Promise<void>((resolve, reject) => {
+					// Define streaming options specific to THIS iteration
+					const iterationStreamingOptions: StreamingOptions = {
+						// Pass through base handlers, but override onComplete/onError
+						...streamingCallbacks, // Pass original onStart, onChunk etc.
 
-					// Forward to original callback
-					if (streamingCallbacks.onChunk) {
-						streamingCallbacks.onChunk(chunk, fullText);
-					}
-				},
+						// --- CRITICAL OVERRIDE: onComplete ---
+						onComplete: (fullMsg) => {
+							try {
+								logger.info(`[${requestId}] API Stream onComplete for Iteration #${toolChainIteration}`);
+								// Extract text and tool calls from this iteration's response
+								if (typeof fullMsg === 'string') {
+									currentIterationText = fullMsg;
+								} else if (Array.isArray((fullMsg as any).content)) {
+									currentIterationText = claudeService.extractTextContent((fullMsg as any).content);
+									currentIterationToolCalls = claudeService.extractToolCalls((fullMsg as any).content);
+									const thinkingChunk = claudeService.extractThinkingContent((fullMsg as any).content);
+									if (thinkingChunk) thinkingContentBuffer += thinkingChunk; // Append thinking
+								} else {
+									currentIterationText = String(fullMsg);
+								}
+								// DO NOT call streamingService.completeStream here
+								resolve(); // Signal this iteration's stream finished
+							} catch (completionError) {
+								logger.error(`[${requestId}] Error in onComplete handler: ${completionError}`);
+								currentIterationError = completionError instanceof Error ? completionError : new Error(String(completionError));
+								reject(currentIterationError); // Signal error
+							}
+						},
 
-				onThinkingProgress: (progress: ThinkingProgress) => {
-					// Update thinking progress in database
-					if (messageId && thinkingUsed) {
-						MessageModel.update(
-							{
-								thinkingProgress: progress.progress,
-								thinkingStatus: progress.status,
-								thinkingUpdatedAt: new Date(),
-							},
-							{ where: { id: messageId } },
-						).catch((err) => {
-							logger.warn(
-								`[${requestId}] Failed to update thinking progress: ${err}`,
+						// --- CRITICAL OVERRIDE: onError ---
+						onError: (err) => {
+							logger.error(`[${requestId}] API Stream onError for Iteration #${toolChainIteration}: ${err.message}`);
+							currentIterationError = err;
+							// Propagate original error handler if exists
+							streamingCallbacks.onError?.(err);
+							reject(err); // Signal error
+						},
+
+						// --- Pass Iteration Info to handleTextChunk ---
+						// Modify onChunk slightly to always pass the request ID
+						onChunk: (chunk, fullText, isFollowUp, position) => {
+							// Pass the main requestId and the isFollowUp flag correctly
+							streamingCallbacks.onChunk?.(
+								chunk,
+								fullText,
+								toolChainIteration > 1, // isFollowUp is true for iterations > 1
+								position,
+								requestId // Pass the consistent requestId for the whole process
 							);
-						});
+						},
 
-						// Log thinking progress
-						logger.info(
-							`[${requestId}] Thinking progress for message ${messageId}: ${progress.progress}% (${progress.status}) with ${progress.totalChars || 0} chars`,
-						);
+						// Handle thinking accumulation
+						onThinkingChunk: (chunk, fullThinking) => {
+							thinkingContentBuffer = fullThinking; // Keep track of full thinking
+							streamingCallbacks.onThinkingChunk?.(chunk, fullThinking);
+						},
+					};
 
-						// Emit thinking progress update via websocket
-						websocketService.emitMessageUpdate(chatId, messageId, {
-							thinkingProgress: progress.progress,
-							thinkingStatus: progress.status,
-						});
-					}
-
-					// Forward to original callback if exists
-					if (streamingCallbacks.onThinkingProgress) {
-						streamingCallbacks.onThinkingProgress(progress);
-					}
-				},
-
-				onThinkingChunk: (chunk: string, fullThinking: string) => {
-					// Log thinking chunk
-					if (chunk.length > 100) {
-						logger.debug(
-							`[${requestId}] Received thinking chunk (${chunk.length} chars): ${chunk.substring(0, 100)}${chunk.length > 100 ? '...' : ''}`,
-						);
-					}
-
-					// Forward to original callback if exists
-					if (streamingCallbacks.onThinkingChunk) {
-						streamingCallbacks.onThinkingChunk(chunk, fullThinking);
-					}
-				},
-
-				onToolCall: (toolCall) => {
-					// Track tool calls
-					currentToolCalls.push({ ...toolCall });
-
-					// Forward to original callback
-					if (streamingCallbacks.onToolCall) {
-						streamingCallbacks.onToolCall(toolCall);
-					}
-				},
-
-				onToolCallUpdate: (toolCall) => {
-					// Update tracked tool call
-					const index = currentToolCalls.findIndex(
-						(tc) => tc.id === toolCall.id,
-					);
-					if (index >= 0) {
-						currentToolCalls[index] = { ...toolCall };
-					}
-
-					// Forward to original callback
-					if (streamingCallbacks.onToolCallUpdate) {
-						streamingCallbacks.onToolCallUpdate(toolCall);
-					}
-				},
-
-				onToolCallComplete: (toolCall) => {
-					// Update tracked tool call status
-					const index = currentToolCalls.findIndex(
-						(tc) => tc.id === toolCall.id,
-					);
-					if (index >= 0) {
-						currentToolCalls[index] = {
-							...toolCall,
-							status: 'ready',
-						};
-					} else {
-						currentToolCalls.push({ ...toolCall, status: 'ready' });
-					}
-
-					// Forward to original callback
-					if (streamingCallbacks.onToolCallComplete) {
-						streamingCallbacks.onToolCallComplete(toolCall);
-					}
-				},
-
-				onComplete: async (fullMessage) => {
-					// Extract final content
-					currentResponseText = claudeService.extractTextContent(
-						fullMessage.content,
-					);
-
-					// Extract tool calls from the completed message stream
-					const toolCalls = claudeService.extractToolCalls(
-						fullMessage.content,
-					);
-
-					// Process tool calls using handleToolCalls if any are present
-					if (toolCalls && toolCalls.length > 0) {
-						try {
-							logger.info(
-								`[${requestId}] Processing ${toolCalls.length} tool calls from response generation phase using handleToolCalls`,
-							);
-
-							// Call the central tool handler
-							const handlerResult = await handleToolCalls(
-								toolCalls,
-								attachments, // Pass necessary context
-								userQuery, // Pass necessary context
-								enhancedStreamingOptions, // Pass callbacks if needed by handlers
-							);
-
-							// Store the results and UI commands from the handler
-							processedToolResults = handlerResult.toolResults;
-							finalUiControlCommands =
-								handlerResult.uiControlCommands; // Capture UI commands
-
-							logger.info(
-								`[${requestId}] Successfully processed ${processedToolResults.length} tool calls from response generation. UI Commands: ${!!finalUiControlCommands}`,
-							);
-						} catch (toolError) {
-							logger.error(
-								`[${requestId}] Error processing tool results via handleToolCalls during response generation: ${toolError}`,
-							);
-							// Add error results if needed
-							processedToolResults = toolCalls.map((tc) => ({
-								tool_call_id: tc.id,
-								output: JSON.stringify({
-									success: false,
-									error: `Failed to execute tool ${tc.name}: ${toolError instanceof Error ? toolError.message : 'Unknown error'}`,
-								}),
-							}));
-							finalUiControlCommands = null;
+					// Prepare messages, filtering out any invalid ones (e.g., empty content)
+					const safeMessages = currentMessagesForTools.filter(m => {
+						if (!m || typeof m !== 'object') return false;
+						const content = (m as any).content;
+						// Allow empty string for assistant message if it contains tool_calls
+						if ((m as any).role === 'assistant' && Array.isArray(content) && content.some(block => block.type === 'tool_use')) {
+							return true;
 						}
-					} else {
-						logger.info(
-							`[${requestId}] No tool calls to process from response generation.`,
-						);
-						processedToolResults = []; // Ensure it's an empty array
-						finalUiControlCommands = null; // Ensure it's null
-					}
+						// Otherwise, content should be a non-empty string or a valid array
+						return (typeof content === 'string' && content.trim().length > 0) || (Array.isArray(content) && content.length > 0);
+					});
 
-					// Update message as completed
+
+					// Make the Claude API call for this iteration
+					claudeService.streamMessage(
+						{
+							...apiParams, // Use base params
+							messages: safeMessages, // Use current, safe message list
+							system: enhancedSystemMessage, // Use the enhanced system message
+						},
+						iterationStreamingOptions, // Use the iteration-specific callbacks
+					).catch(streamError => {
+						// Catch errors initiating the stream itself
+						logger.error(`[${requestId}] Error calling streamMessage: ${streamError}`);
+						currentIterationError = streamError;
+						reject(streamError); // Reject the promise if stream initiation fails
+					});
+				});
+
+				// Wait for the stream part of this iteration to finish (or fail)
+				try {
+					await iterationStreamCompleted;
+				} catch (iterationError) {
+					logger.error(`[${requestId}] Iteration ${toolChainIteration} failed during streaming. Aborting chain.`);
+					// Rethrow or handle error state appropriately
+					throw iterationError;
+				}
+
+
+				// Update the latest known text response
+				lastResponseText = currentIterationText;
+
+				// Check if tool calls were returned in this iteration
+				if (currentIterationToolCalls.length > 0) {
+					logger.info(`[${requestId}] Processing ${currentIterationToolCalls.length} tool calls from iteration ${toolChainIteration}`);
+
+					// Update message state to indicate tool execution (optional but good UX)
 					if (messageId) {
-						try {
-							await MessageModel.update(
-								{
-									status: MessageStatus.COMPLETED,
-									content: currentResponseText,
-									responseCompletedAt: new Date(),
-									phase: MessagePhase.COMPLETE,
-									toolResults: processedToolResults, // Save actual tool results
-									uiControls: finalUiControlCommands
-										? { commands: finalUiControlCommands }
-										: null, // Save UI controls
-								},
-								{ where: { id: messageId } },
-							);
-							logger.info(
-								`[${requestId}] Message ${messageId} updated successfully in DB with final content and tool results.`,
-							);
-						} catch (dbError) {
-							logger.error(
-								`[${requestId}] FAILED to update message ${messageId} in DB:`,
-								dbError,
-							);
-						}
-					} else {
-						logger.warn(
-							`[${requestId}] No messageId provided, cannot update message in DB.`,
-						);
+						MessageModel.update({ status: MessageStatus.TOOL_RUNNING }, { where: { id: messageId } });
+						websocketService.emitMessageUpdate(chatId, messageId, { status: MessageStatus.TOOL_RUNNING });
 					}
 
-					// Call original onComplete if provided
-					if (streamingCallbacks.onComplete) {
-						await streamingCallbacks.onComplete(fullMessage);
-					}
-				},
-
-				onError: (error) => {
-					logger.error(
-						`[${requestId}] Error in Claude API response: ${error}`,
+					// Execute tools using the central handler
+					const { toolResults, uiControlCommands } = await handleToolCalls(
+						currentIterationToolCalls,
+						attachments, // Pass necessary context
+						userQuery,
+						streamingCallbacks // Pass base callbacks for potential tool-specific streaming
 					);
 
-					// Update message with error status
-					if (messageId) {
-						MessageModel.update(
-							{
-								status: MessageStatus.ERROR,
-								error: error.message,
-							},
-							{ where: { id: messageId } },
-						);
+					// Accumulate results
+					allToolResults.push(...toolResults);
+					if (uiControlCommands?.length) finalUiControlCommands = uiControlCommands;
+
+					// --- Prepare messages for the *next* iteration ---
+					// 1. Add the Assistant's message (text + tool_calls)
+					const assistantMessageContent: any[] = [];
+					if (lastResponseText && lastResponseText.trim().length > 0) {
+						assistantMessageContent.push({ type: 'text', text: lastResponseText });
 					}
+					// Add the tool *use* blocks, not the results
+					currentIterationToolCalls.forEach(tc => {
+						assistantMessageContent.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.input });
+					});
+					currentMessagesForTools.push({ role: 'assistant', content: assistantMessageContent });
 
-					if (streamingCallbacks.onError) {
-						streamingCallbacks.onError(error);
+					// 2. Add the User's message containing tool results
+					const toolResultsMessageContent: any[] = toolResults.map(tr => ({
+						type: 'tool_result',
+						tool_use_id: tr.tool_call_id, // Use tool_call_id from the result which matches the use ID
+						content: tr.output, // Can be string or JSON block
+						// is_error: tr.is_error // Add if your ToolResult includes this
+					}));
+					// Optionally add guidance for the next step
+					// toolResultsMessageContent.push({type: 'text', text: "Based on these results, please continue if necessary."})
+
+					currentMessagesForTools.push({ role: 'user', content: toolResultsMessageContent });
+
+
+					// Check if we've hit the iteration limit
+					if (toolChainIteration >= MAX_TOOL_CHAIN_ITERATIONS) {
+						logger.warn(`[${requestId}] Reached max tool iterations (${MAX_TOOL_CHAIN_ITERATIONS}). Finalizing.`);
+						shouldContinueToolChain = false;
 					}
-				},
+					// Otherwise, the loop continues naturally
+				} else {
+					// No tool calls in this iteration, the chain is complete
+					logger.info(`[${requestId}] No tool calls in iteration ${toolChainIteration}. Response chain finished.`);
+					shouldContinueToolChain = false;
+				}
+			} // End of while loop
 
-				// Pass messageId through for database updates
-				messageId,
-				enableExtendedThinking: thinkingUsed,
-				thinkingBudget: thinkingUsed
-					? this.calculateOptimalThinkingBudget(
-							userQuery,
-							intentData,
-							gatheredKnowledge,
-						)
-					: undefined,
-			};
+			// --- MODIFICATION END: Tool Chain Processing ---
 
-			// PHASE 7: Make the API call with enhanced streaming options
-			await claudeService.streamMessage(
-				apiParams,
-				enhancedStreamingOptions,
-			);
 
-			// PHASE 8: Return enhanced response
+			// --- Finalization Step (AFTER the loop) ---
 			const totalDuration = Date.now() - startTime;
-			logger.info(
-				`[${requestId}] Total response generation completed in ${totalDuration}ms`,
-			);
+			logger.info(`[${requestId}] Response generation completed in ${totalDuration}ms with ${toolChainIteration} iterations and ${allToolResults.length} tool calls.`);
 
+			// Save final thinking content and tokens if thinking was used
+			if (thinkingUsed && messageId) {
+				const finalThinkingTokens = Math.round(thinkingContentBuffer.length / 4);
+				await MessageModel.update(
+					{
+						thinkingContent: thinkingContentBuffer,
+						thinkingTokens: finalThinkingTokens,
+						thinkingCompletedAt: new Date(),
+						thinkingStatus: 'thinking_complete',
+						// Update status if it wasn't already error/cancelled
+						status: (await MessageModel.findByPk(messageId))?.status === MessageStatus.TOOL_RUNNING
+							? MessageStatus.THINKING_COMPLETE // Or FORMING if needed
+							: undefined // Don't override final status yet
+					},
+					{ where: { id: messageId } },
+				).catch(err => logger.warn(`[${requestId}] Failed to save final thinking content: ${err}`));
+			}
+
+
+			// **CRITICAL**: Call completeStream ONCE, AFTER the loop is finished.
+			// This ensures the stream state (accumulated text, final tool calls etc.) is finalized correctly.
+			if (messageId) {
+				logger.info(`[${requestId}] Finalizing stream state for message ${messageId}`);
+				await streamingService.completeStream(
+					messageId,
+					chatId,
+					lastResponseText, // Pass the final text from the last iteration
+					allToolResults, // Pass all accumulated tool results
+					finalUiControlCommands,
+					gatheredKnowledge,
+					undefined, // knowledgeSummary (can be generated in completeStream if needed)
+					false // IMPORTANT: Set preserveStream to false to allow cleanup now
+				);
+			} else {
+				// Handle case where no messageId was provided (e.g., direct API call without DB persistence)
+				logger.warn(`[${requestId}] No messageId provided, cannot finalize stream state via streamingService.`);
+			}
+
+			// Return the final compiled response
 			return {
-				responseText: currentResponseText.trim(),
+				responseText: lastResponseText.trim(),
 				uiControlCommands: finalUiControlCommands,
-				toolResults: processedToolResults,
-				toolCallPositions: [],
+				toolResults: allToolResults,
+				// toolCallPositions: [], // Let completeStream handle saving final positions
 				knowledgeGathered: gatheredKnowledge.length > 0,
-				knowledgeToolResults: knowledgeSources.length,
+				knowledgeToolResults: knowledgeSources.length, // Or count from actual knowledge tools if different
 				thinkingUsed,
-				thinkingTokens,
+				thinkingTokens: Math.round(thinkingContentBuffer.length / 4),
 			};
 		} catch (error) {
 			logger.error(
@@ -502,7 +469,79 @@ export class responseGeneratorService {
 			throw error;
 		}
 	}
-    
+	/**
+	 * Determine if the query is likely to need multiple tool calls
+	 * This helps decide when to add parallel tool use instructions
+	 */
+	private isQueryLikelyToNeedMultipleTools(
+		query: string,
+		intentData?: IntentClassification
+	): boolean {
+		if (!query) return false;
+
+		// Check for intents that typically require multiple tools
+		if (intentData) {
+			const multiToolIntents = [
+				'investment_analysis',
+				'market_analysis',
+				'property_evaluation',
+				'financing_advice'
+			];
+
+			if (multiToolIntents.includes(intentData.primaryIntent)) {
+				return true;
+			}
+		}
+
+		// Look for indicators of multiple requirements
+		const multiRequestIndicators = [
+			/and also/i,
+			/additionally/i,
+			/as well as/i,
+			/compare/i,
+			/versus|vs\./i,
+			/multiple|several|various/i,
+			/first.*then.*finally/i,
+			/step by step/i,
+		];
+
+		for (const pattern of multiRequestIndicators) {
+			if (pattern.test(query)) {
+				return true;
+			}
+		}
+
+		// Complex or detailed queries often need multiple tools
+		if (query.length > 300) {
+			return true;
+		}
+
+		return false;
+	}
+
+	/**
+	 * Add instructions to encourage parallel tool use when appropriate
+	 */
+	private addParallelToolInstructions(systemMessage: string): string {
+		// Only add if not already present
+		if (systemMessage.includes('PARALLEL TOOL USE INSTRUCTIONS')) {
+			return systemMessage;
+		}
+
+		const parallelToolInstructions = `
+# PARALLEL TOOL USE INSTRUCTIONS
+When appropriate, you should make multiple tool calls at once to gather information efficiently:
+
+1. If a user query requires data from multiple sources, make all necessary tool calls simultaneously in your first response.
+2. Do not wait for the result of one tool call before deciding to make another related call.
+3. Generate all the tool calls you need in a single response when they address different aspects of the query.
+4. When analyzing data with multiple components, call tools for each component in parallel.
+
+Think carefully about what combination of tool calls would most efficiently address the user's needs.`;
+
+		return `${systemMessage}\n\n${parallelToolInstructions}`;
+	}
+
 	/**
 	 * Determine if extended thinking should be used based on query complexity,
 	 * intent, and knowledge availability
@@ -704,6 +743,20 @@ When analyzing this query with extended thinking:
 5. Consider both financial and practical implications of your analysis
 6. When appropriate, note limitations or uncertainties in your reasoning
 7. Structure your final response to clearly communicate your analysis in an accessible way
+`;
+		}
+
+		// Add parallel tool use instructions if the response may need multiple tools
+		if (this.isQueryLikelyToNeedMultipleTools(gatheredKnowledge, intentData)) {
+			enhancedMessage += `
+## PARALLEL TOOL USE INSTRUCTIONS
+
+If you need to use tools to respond to this query:
+1. Make multiple tool calls simultaneously when needed rather than one at a time
+2. Do not wait for the result of one tool before deciding to call another related tool
+3. For data-heavy queries, use multiple specialized tool calls rather than one general call
+4. If you need different pieces of information, get them all at once with parallel tool calls
+5. When analyzing complex data, break it down and use parallel calls for different components
 `;
 		}
 
