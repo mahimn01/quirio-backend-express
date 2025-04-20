@@ -346,7 +346,9 @@ export class ClaudeService {
 		}
 
 		// Prepare system message
-		let systemContent = LIORA_SYSTEM_PROMPT;
+		logger.info(`System message: ${params.system}`);
+
+		let systemContent = params.system || LIORA_SYSTEM_PROMPT;
 		params.messages = params.messages.filter((msg) => {
 			if (msg.role === 'system') {
 				if (typeof msg.content === 'string' && msg.content.trim()) {
