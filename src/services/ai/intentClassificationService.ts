@@ -96,7 +96,7 @@ export async function classifyIntent(
 
 		// Get classification from OpenAI
 		const classificationResponse = await openai.chat.completions.create({
-			model: 'gpt-3.5-turbo-0125',
+			model: 'gpt-4o',
 			messages: [{ role: 'user', content: classificationPrompt }],
 			response_format: { type: 'json_object' },
 			temperature: 0.3,

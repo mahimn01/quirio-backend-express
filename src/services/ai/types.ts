@@ -197,6 +197,7 @@ export interface IntentClassification {
 export interface ToolResult {
 	tool_call_id: string;
 	output: string;
+	is_error?: boolean;
 }
 
 /** AI response type with positioned tool calls */
@@ -373,7 +374,7 @@ export interface AttachmentSummary {
  */
 export interface ChatCompletionMessageParam {
 	role: 'user' | 'assistant' | 'system' | 'tool';
-	content: string | null;
+	content: string | object | null; // allow structured content (tool blocks)
 	name?: string;
 	tool_call_id?: string;
 	tool_calls?: any[];

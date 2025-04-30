@@ -12,7 +12,7 @@ import {
 	MessagePhase,
 	KnowledgeSource,
 } from '../../models/message.model';
-import { getActionTools } from './tools/definitions';
+import { getActionTools, getAllTools } from './tools/definitions';
 import { convertAttachmentsToClaudeFormat } from './utils/attachmentHandler';
 import { formatMessagesWithAttachments } from './formatters/messageFormatter';
 import { claudeService } from './claudeService';
@@ -128,6 +128,7 @@ export class responseGeneratorService {
 			);
 			let thinkingUsed = shouldUseThinking;
 			let thinkingContentBuffer = ''; // Moved buffer definition higher
+			let  thinkingBudget = 0;
 
 
 			if (shouldUseThinking) {
@@ -137,7 +138,7 @@ export class responseGeneratorService {
 				thinkingUsed = true;
 
 				// Calculate optimal thinking budget based on query complexity, intent, and knowledge
-				const thinkingBudget = this.calculateOptimalThinkingBudget(
+				thinkingBudget = this.calculateOptimalThinkingBudget(
 					userQuery,
 					intentData,
 					gatheredKnowledge,
@@ -186,6 +187,7 @@ export class responseGeneratorService {
 
 			// PHASE 4: Prepare tools for response generation
 			const actionTools = getActionTools();
+			// const tools = getAllTools();
 			const claudeTools =
 				claudeService.convertToolsToClaudeFormat(actionTools);
 
@@ -198,7 +200,7 @@ export class responseGeneratorService {
 				),
 				messages: currentMessages, // Use our copy that will be updated during the loop
 				system: enhancedSystemMessage,
-				temperature: 0.7,
+				temperature: thinkingUsed ? 1 : 0.7,
 				tools: claudeTools.length > 0 ? claudeTools : undefined,
 			};
 
@@ -249,6 +251,10 @@ export class responseGeneratorService {
 					const iterationStreamingOptions: StreamingOptions = {
 						// Pass through base handlers, but override onComplete/onError
 						...streamingCallbacks, // Pass original onStart, onChunk etc.
+
+						// *** ADD THESE LINES ***
+						enableExtendedThinking: thinkingUsed, // Explicitly pass the flag
+						thinkingBudget: thinkingBudget,       // Pass the calculated budget						
 
 						// --- CRITICAL OVERRIDE: onComplete ---
 						onComplete: (fullMsg) => {
@@ -301,6 +307,8 @@ export class responseGeneratorService {
 							thinkingContentBuffer = fullThinking; // Keep track of full thinking
 							streamingCallbacks.onThinkingChunk?.(chunk, fullThinking);
 						},
+
+						messageId: messageId, // Ensure messageId is passed for DB updates within claudeService
 					};
 
 					// Prepare messages, filtering out any invalid ones (e.g., empty content)
@@ -742,7 +750,7 @@ When analyzing this query with extended thinking:
 4. Identify key insights most relevant to the user's specific situation
 5. Consider both financial and practical implications of your analysis
 6. When appropriate, note limitations or uncertainties in your reasoning
-7. Structure your final response to clearly communicate your analysis in an accessible way
+7. Structure your final response to clearly communicate your analysis in an accessible way, however when the task is complex, you may not need to be as accessible
 `;
 		}
 
@@ -842,6 +850,8 @@ If you need to use tools to respond to this query:
 - Structure analysis to highlight key decision factors
 - Include both short and long-term financial perspectives
 - When possible, provide comparative context for metrics
+- Provide Advice on what do to for the investment, with examples and real life scenarios, and backed by granularly intense reasoning
+- Also give definitive advice, however when this is provided, add a note that this is not investment advice and should not be used as a substitute for investment counsel
 `;
 
 			case 'market_analysis':
@@ -852,6 +862,8 @@ If you need to use tools to respond to this query:
 - Balance quantitative data with qualitative insights
 - Acknowledge market uncertainties where appropriate
 - Focus on forward-looking implications rather than just historical data
+- Provide Advice on what do to for the market, with examples and real life scenarios, and backed by granularly intense reasoning
+- Also give definitive advice, however when this is provided, add a note that this is not financial advice and should not be used as a substitute for financial counsel
 `;
 
 			case 'property_evaluation':
@@ -862,6 +874,8 @@ If you need to use tools to respond to this query:
 - Address both current value and future potential
 - Note significant property advantages and disadvantages
 - Consider location factors and their long-term implications
+- Provide Advice on what do to for the property, with examples and real life scenarios, and backed by granularly intense reasoning
+- Also give definitive advice, however when this is provided, add a note that this is not property advice and should not be used as a substitute for legal counsel
 `;
 
 			case 'legal_compliance':
@@ -872,6 +886,8 @@ If you need to use tools to respond to this query:
 - Highlight critical compliance requirements clearly
 - Balance compliance details with practical implementation guidance
 - Note jurisdictional factors where relevant
+- Provide Advice on how to comply with the regulations, what to do if you are not compliant, and what to do if you are compliant, with examples and real life scenarios
+- Also give definitive advice, however when this is provided, add a note that this is not legal advice and should not be used as a substitute for legal counsel
 `;
 
 			case 'financing_advice':
@@ -882,6 +898,8 @@ If you need to use tools to respond to this query:
 - Emphasize key decision factors rather than exhaustive details
 - Balance short-term considerations with long-term implications
 - Include qualifying factors for financing options when relevant
+- Provide Advice their financial situation, what they should or should not do, with examples and real life scenarios, and backed by granularly intense reasoning
+- Also give definitive advice, however when this is provided, add a note that this is not financial advice and should not be used as a substitute for financial counsel
 `;
 
 			default:

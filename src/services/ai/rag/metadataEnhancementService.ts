@@ -16,11 +16,11 @@ export interface EnhancedMetadata {
 
 	// Document characteristics
 	complexityLevel:
-		| 'basic'
-		| 'intermediate'
-		| 'advanced'
-		| 'technical'
-		| 'expert';
+	| 'basic'
+	| 'intermediate'
+	| 'advanced'
+	| 'technical'
+	| 'expert';
 	contentFormat: string;
 	toneAndStyle: string;
 	targetAudience: string[];
@@ -187,85 +187,76 @@ class MetadataEnhancementService {
 	 */
 	private generateMetadataPrompt(
 		textContent: string,
-		documentType: string,
-		existingMetadata: Partial<DocumentMetadata>,
+		documentType: string, // The basic type determined during upload/processing
+		existingMetadata: Partial<DocumentMetadata>, // e.g., source, realtorId, etc.
 	): string {
-		return `You are an expert metadata generator for a real estate knowledge system. Your task is to analyze the provided document and generate rich, detailed metadata that will enhance document retrieval and relevance in a vector database.
+		// --- Helper: Sanitize content slightly for the prompt ---
+		// Remove excessive newlines/whitespace but preserve structure
+		const sanitizedContent = textContent
+			.replace(/(\r\n|\r|\n){3,}/g, '\n\n') // Limit consecutive newlines to 2
+			.replace(/[ \t]{2,}/g, ' ') // Replace multiple spaces/tabs with one space
+			.trim();
 
-DOCUMENT TYPE: ${documentType || 'Unknown'}
+		// Truncate if necessary (keep this logic)
+		const truncatedContent =
+			sanitizedContent.length > this.config.maxContentLength
+				? sanitizedContent.substring(0, this.config.maxContentLength) +
+				'... [CONTENT TRUNCATED]'
+				: sanitizedContent;
 
-DOCUMENT CONTENT:
-${textContent}
+		// --- Construct the Prompt ---
+		return `You are an expert Metadata AI for a sophisticated Real Estate knowledge system (Liora). Your task is to meticulously analyze the provided DOCUMENT CONTENT and generate rich, structured metadata in JSON format. This metadata is CRITICAL for accurate document retrieval and relevance assessment in a vector database.
 
-${
-	this.config.enableRealEstateSpecific
-		? `
-EXISTING METADATA:
+--- INPUT DATA ---
+
+INITIAL DOCUMENT TYPE: ${documentType || 'Unknown'}
+
+EXISTING METADATA HINTS (Use for context, but verify against content):
 ${JSON.stringify(existingMetadata, null, 2)}
-`
-		: ''
-}
 
-INSTRUCTIONS:
-Analyze the content thoroughly and generate comprehensive metadata in JSON format according to the following schema:
+DOCUMENT CONTENT TO ANALYZE:
+\`\`\`
+${truncatedContent}
+\`\`\`
+
+--- METADATA GENERATION INSTRUCTIONS ---
+
+Analyze the DOCUMENT CONTENT thoroughly and generate a JSON object containing the following fields. Be specific, factual, and focus on terms/concepts likely used in real estate queries.
 
 {
-  "documentSummary": "A concise summary of the document's key information (max 200 characters)",
-  "keyTopics": ["List of 3-7 main topics covered in the document"],
-  "contentTags": ["List of 5-10 relevant tags that describe the content"],
-  "complexityLevel": "One of: basic, intermediate, advanced, technical, expert",
-  "contentFormat": "The format/type of the document (e.g., article, report, listing, contract, etc.)",
-  "toneAndStyle": "Description of the document's tone and writing style",
-  "targetAudience": ["List of intended audiences for this document"],
-  "primaryKeywords": ["List of 5-8 most important keywords from the document"],
-  "secondaryKeywords": ["List of 8-12 supporting keywords from the document"],
-  "synonymsAndRelatedTerms": ["List of synonyms and related terms for better search relevance"],
-  "industryTerminology": ["List of industry-specific terms found in the document"],
-  ${
-		this.config.enableRealEstateSpecific
-			? `
-  "propertyFeatures": ["If applicable, list of property features mentioned"],
-  "locationCharacteristics": ["If applicable, list of location characteristics mentioned"],
-  "marketInsights": ["If applicable, list of market trends or insights mentioned"],
-  "financialDetails": {
-    "priceRangesMentioned": ["Any price ranges mentioned"],
-    "financialTerms": ["Financial terms or concepts mentioned"],
-    "investmentMetrics": ["Any investment metrics or calculations mentioned"]
-  },
-  "legalConsiderations": ["If applicable, list of legal aspects mentioned"],
-  "transactionType": "If applicable, the type of transaction discussed (e.g., purchase, sale, rental, etc.)",
-  `
-			: ''
-  }
-  ${
-		this.config.enableEntities
-			? `
-  "peopleReferenced": ["List of people mentioned or referenced"],
-  "organizationsReferenced": ["List of organizations mentioned or referenced"],
-  "locationsReferenced": ["List of specific locations mentioned"],
-  "timeReferences": ["List of time periods, dates, or time-related references"],
-  "numericalData": {
-    "statistics": ["Statistical figures mentioned"],
-    "measurements": ["Measurements mentioned"],
-    "percentages": ["Percentage figures mentioned"]
-  },
-  `
-			: ''
-  }
-  "sentimentAndTone": "Overall sentiment and tone of the document",
-  "relevanceScore": 0.95, // A float between 0-1 indicating how relevant and well-structured the document is
-  "confidenceLevel": 0.9 // A float between 0-1 indicating your confidence in this metadata extraction
+  "documentSummary": "string // Concise, factual summary of the document's main purpose and key information (max 250 characters).",
+  "primaryIntent": "string // The main purpose or user need this document addresses (e.g., 'Contract Explanation', 'Market Analysis', 'Listing Details', 'Legal Requirements', 'Financing Options', 'Property Valuation', 'Investment Strategy', 'Neighborhood Guide'). Choose the MOST specific intent.",
+  "keyTopics": ["string"] // List of 3-7 specific, granular topics covered (e.g., 'TREC 1-4 Contract', 'Seller Disclosure Requirements', 'Austin Market Trends Q1 2024', 'FHA Loan Qualifications', 'HOA Regulations', 'Property Tax Assessment'). Be more specific than the primaryIntent.",
+  "contentTags": ["string"] // List of 5-12 relevant keywords or phrases describing the content, useful for filtering (e.g., 'promulgated forms', 'earnest money', 'contingency clause', 'cap rate calculation', 'flood zone disclosure', 'Harris County', 'buyer representation'). Include specific names, locations, or form numbers mentioned.",
+  "complexityLevel": "string // Assess content complexity: 'Basic Introduction', 'General Overview', 'Detailed Explanation', 'Technical/Legal', 'Expert Analysis'.",
+  "geographicScope": {
+    "country": "string // e.g., 'USA'",
+    "state": "string // e.g., 'Texas', 'TX' (Be consistent!)",
+    "county": "string // e.g., 'Harris County', 'Travis County'",
+    "city": "string // e.g., 'Houston', 'Austin'",
+    "zipCode": "string // e.g., '77007'",
+    "neighborhood": "string // e.g., 'The Heights', 'Downtown'"
+  }, // Extract the MOST specific applicable scope. Leave fields null if not mentioned or applicable. Use standard abbreviations where appropriate (e.g., TX). Prioritize state/city if mentioned.
+  "propertyTypeContext": "string // If applicable, the type of property discussed (e.g., 'Residential Single-Family', 'Condominium', 'Multi-Family Investment', 'Commercial Lease', 'Vacant Land', 'Mixed Use'). Default to 'General Real Estate' if not specific.",
+  "transactionStageContext": ["string"] // If applicable, list transaction stages the content relates to (e.g., 'Offer Negotiation', 'Inspection Period', 'Closing Process', 'Buyer Representation Agreement', 'Property Listing'). Can be multiple.",
+  "mentionedForms": ["string"] // Explicitly list any specific form names or numbers mentioned (e.g., 'TREC One to Four Family Residential Contract (Resale)', 'OP-L Lead Paint Addendum', 'TXR 1406 Seller's Disclosure').",
+  "keyEntities": {
+      "organizations": ["string"] // List specific organizations mentioned (e.g., 'Texas Real Estate Commission', 'Houston Association of Realtors', 'Fannie Mae').",
+      "lawsRegs": ["string"] // List specific laws or regulations cited (e.g., 'TRELA Section 1101.155', 'Texas Property Code Sec 5.008', 'RESPA')."
+  }, // Populate only if clearly mentioned.
+  "dataFocus": ["string"] // If the document primarily presents data, list the types (e.g., 'Market Statistics', 'Financial Projections', 'Property Comparables', 'Demographics'). Leave empty if primarily textual.",
+  "confidenceScore": "number // Your confidence (0.0-1.0) that this metadata accurately reflects the core essence of the document content. Higher score for clear, focused documents."
 }
 
-IMPORTANT:
-- Focus on creating metadata that will maximize retrieval accuracy for relevant queries
-- Be specific and detailed, especially for real estate domain knowledge
-- Ensure all property names use camelCase
-- Leave arrays empty if no relevant information is found
-- Only include information actually present in the document
-- For confidenceLevel, assess how well you could extract meaningful metadata from the content
+--- IMPORTANT GUIDELINES ---
+- **Accuracy is paramount:** Base all metadata strictly on the provided DOCUMENT CONTENT. Do not infer or add external knowledge.
+- **Relevance Focus:** Prioritize terms, topics, and entities that would be useful for searching and filtering in a real estate context. Think about how a user might query for this information.
+- **Specificity:** Be as specific as possible, especially for \`keyTopics\`, \`contentTags\`, \`mentionedForms\`, and \`geographicScope\`. Avoid overly broad terms.
+- **Consistency:** Use consistent terminology and formatting (e.g., always use 'TX' or 'Texas', choose one). Use Title Case for topics and tags where appropriate.
+- **Handle Absence:** If information for a field isn't present in the content, represent it appropriately (e.g., empty array \`[]\`, \`null\` for optional strings/objects, do not invent data).
+- **JSON Output ONLY:** Your entire response must be a single, valid JSON object conforming to the schema above. Do not include any introductory text, explanations, or markdown formatting around the JSON.
 
-Return ONLY valid JSON with no other text or explanations.`;
+Generate the JSON metadata object now based on the provided document content.`;
 	}
 
 	/**
@@ -299,7 +290,7 @@ Return ONLY valid JSON with no other text or explanations.`;
 			const truncatedContent =
 				textContent.length > this.config.maxContentLength
 					? textContent.substring(0, this.config.maxContentLength) +
-						'... [CONTENT TRUNCATED]'
+					'... [CONTENT TRUNCATED]'
 					: textContent;
 
 			// Generate prompt for metadata extraction

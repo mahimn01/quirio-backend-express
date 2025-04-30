@@ -3,7 +3,6 @@
  * Central access point for all AI-related functionality
  */
 
-import * as assistantService from './assistantService';
 import * as intentClassificationService from './intentClassificationService';
 import * as expertPromptService from './expertPromptService';
 import threadManagerService from './threadManagerService';
@@ -20,7 +19,6 @@ export * from './tools';
 
 // Export services
 export {
-  assistantService,
   intentClassificationService,
   expertPromptService,
   threadManagerService
@@ -34,7 +32,5 @@ export {
 };
 
 // Export main methods for backward compatibility
-export const generateAIResponseForChat = assistantService.generateAIResponseForChat;
 export const classifyIntent = intentClassificationService.classifyIntent;
 export const createExpertPrompt = expertPromptService.createExpertPrompt;
-export const getResponsePrefix = expertPromptService.getResponsePrefix;

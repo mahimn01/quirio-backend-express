@@ -55,41 +55,29 @@ class RetrievalService {
 	): Promise<RetrievalResult[]> {
 		try {
 			const startTime = Date.now();
-			logger.info(
-				`Retrieving content for query: "${query}", intent: ${intent}`,
-			);
+			logger.info(`Retrieving content for query: "${query}", intent: ${intent}`);
 
-			// Set default options
-			const limit = options.limit || 5;
-			const filterByIntent = options.filterByIntent !== false;
+			// const limit = options.limit || 7; // Let's aim for up to 7 results per call by default
+			const limit = 10;
 			const rerank = options.rerank !== false;
-			const minScore = options.minScore || 0.65; // Lower default threshold
-			const userId = options.userId; // Get userId from options
+			const filterByIntent = options.filterByIntent !== false; // Still useful for initial filtering
+			// **RELAXED BASE MIN SCORE FURTHER**
+			// const minScore = options.minScore || 0.55; // Allow lower base relevance initially
+			const minScore = 0.55;
+			const userId = options.userId;
 
-			// Generate query embedding
-			const queryEmbedding =
-				await documentProcessingService.generateQueryEmbeddings(query);
+			const queryEmbedding = await documentProcessingService.generateQueryEmbeddings(query);
+			const filter = filterByIntent ? vectorDatabaseService.createFilter(intent, options.filterParams, userId) : null;
 
-			// Create filter based on intent if needed
-			const filter = filterByIntent
-				? vectorDatabaseService.createFilter(
-						intent,
-						options.filterParams,
-						userId, // Pass userId to filter creation
-					)
-				: null;
+			// **INCREASE INITIAL FETCH FOR RERANKING EVEN MORE**
+			// Fetch significantly more initially to give reranker and adaptive score more options
+			const searchLimit = rerank ? Math.max(limit * 4, 25) : limit; // Fetch up to 25-28
 
-			// Search vector database - retrieve more results if reranking will be applied
-			const searchLimit = rerank ? Math.max(limit * 2, 10) : limit;
-
-			const searchResults = await vectorDatabaseService.search(
-				queryEmbedding,
-				filter,
-				searchLimit,
-			);
+			const searchResults = await vectorDatabaseService.search(queryEmbedding, filter, searchLimit);
+			logger.info(`Retrieved ${searchResults.length} initial results from DB (Limit: ${searchLimit})`);
 
 			logger.info(
-				`Retrieved ${searchResults.length} initial results for query`,
+				`Retrieved ${searchResults.length} initial results for query (Limit: ${searchLimit})`,
 			);
 
 			// Map to identify the original document IDs from the vector IDs
@@ -107,57 +95,67 @@ class RetrievalService {
 				};
 			});
 
-			// Rerank results if needed
 			let results: RetrievalResult[];
-
 			if (rerank && resultsWithDocumentIds.length > 0) {
-				// If we have search context, include it in reranking
-				results = await this.rerankResults(
-					query,
-					resultsWithDocumentIds,
-					options.searchContext,
-				);
-				logger.info(
-					`Reranked results, best score: ${results[0]?.score}`,
-				);
+				results = await this.rerankResults(query, resultsWithDocumentIds, options.searchContext);
+				logger.info(`Reranked results. ${results.length} results after reranking. Best score: ${results[0]?.score ?? 'N/A'}`);
+
 			} else {
-				results = resultsWithDocumentIds.map((result) => ({
+				// Map directly if not reranking
+				results = resultsWithDocumentIds.map(result => ({
 					content: result.content,
 					metadata: result.metadata,
 					score: result.score,
 				}));
+				// Sort by score if not reranked
+				if (!rerank) {
+					results.sort((a, b) => b.score - a.score);
+				}
 			}
 
-			// Apply adaptive quality filtering based on result count
-			// If we have many results, we can be more selective
-			let adaptiveMinScore = minScore;
-			if (results.length > limit * 2) {
-				adaptiveMinScore = Math.max(minScore, 0.8); // More selective
-			} else if (results.length <= limit / 2) {
-				adaptiveMinScore = Math.max(minScore * 0.7, 0.5); // Much less selective
+			// **MUCH MORE LENIENT ADAPTIVE SCORING**
+			// **REVISED ADAPTIVE SCORING**
+			let adaptiveMinScore = minScore; // Start with the base score (now defaults lower, e.g., 0.55 or 0.65)
+			const initialResultCount = results.length;
+
+			if (initialResultCount === 0) {
+				// If absolutely nothing found, maybe the threshold was way too high
+				adaptiveMinScore = Math.min(minScore, 0.40); // Allow very low scores if initial search failed
+				logger.debug(`No initial results, setting adaptiveMinScore extremely low: ${adaptiveMinScore.toFixed(2)}`);
+			} else if (initialResultCount < limit) {
+				// If fewer results than desired limit found, be more lenient
+				adaptiveMinScore = Math.max(minScore * 0.85, 0.40); // Allow lower scores (e.g., 0.55*0.85 ≈ 0.47)
+				logger.debug(`Fewer than limit results (${initialResultCount}), setting adaptiveMinScore leniently: ${adaptiveMinScore.toFixed(2)}`);
+			} else if (initialResultCount > limit * 2) {
+				// If many results found, can afford to be slightly stricter than base
+				adaptiveMinScore = Math.max(minScore, 0.50); // Slightly raise floor if abundant (e.g., min 0.50 even if base was lower)
+				logger.debug(`Many results (${initialResultCount}), setting adaptiveMinScore slightly stricter: ${adaptiveMinScore.toFixed(2)}`);
 			} else {
-				adaptiveMinScore = Math.max(minScore * 0.9, 0.6); // Less selective
+				// Otherwise, use the base minScore passed in or the default
+				adaptiveMinScore = minScore;
+				logger.debug(`Moderate results (${initialResultCount}), using base minScore: ${adaptiveMinScore.toFixed(2)}`);
 			}
 
-			// Filter by adaptive minimum score
-			results = results.filter(
-				(result) => result.score >= adaptiveMinScore,
-			);
+			// Ensure score is not negative just in case
+			adaptiveMinScore = Math.max(0, adaptiveMinScore);
 
-			// Limit results
-			results = results.slice(0, limit);
+			const initiallyFilteredCount = results.length; // Results count *before* this filter
+			results = results.filter(result => result.score >= adaptiveMinScore);
+
+			// Apply limit *last*
+			const finalResults = results.slice(0, limit);
 
 			const duration = Date.now() - startTime;
-			logger.info(
-				`Retrieved ${results.length} results in ${duration}ms with minimum score ${adaptiveMinScore}`,
-			);
+			logger.info(`Retrieved ${finalResults.length} final results (filtered from ${initiallyFilteredCount}) in ${duration}ms with adaptive score >= ${adaptiveMinScore.toFixed(2)}`);
 
-			return results;
+			return finalResults;
+
 		} catch (error) {
 			logger.error('Error retrieving content:', error);
 			throw error;
 		}
 	}
+
 
 	/**
 	 * Rerank search results using OpenAI
@@ -168,11 +166,11 @@ class RetrievalService {
 		results:
 			| RetrievalResult[]
 			| {
-					id: string;
-					score: number;
-					content: string;
-					metadata: DocumentMetadata;
-			  }[],
+				id: string;
+				score: number;
+				content: string;
+				metadata: DocumentMetadata;
+			}[],
 		searchContext?: string,
 	): Promise<RetrievalResult[]> {
 		try {
@@ -198,12 +196,12 @@ ${searchContext ? `\nSearch Context: ${searchContext}` : ''}
 Below are passages that may contain relevant information. For each passage, provide a relevance score from 0.0 to 1.0, where 1.0 is perfectly relevant and 0.0 is completely irrelevant.
 
 ${results
-	.map(
-		(r, i) => `PASSAGE ${i + 1}:
+					.map(
+						(r, i) => `PASSAGE ${i + 1}:
 ${r.content}
 `,
-	)
-	.join('\n')}
+					)
+					.join('\n')}
 
 For each passage, return a JSON object with a 'rankings' array in this format:
 {
@@ -215,7 +213,7 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 
 			// Call OpenAI for reranking
 			const response = await this.openai.chat.completions.create({
-				model: 'gpt-3.5-turbo-0125',
+				model: 'gpt-4o',
 				messages: [{ role: 'user', content: prompt }],
 				temperature: 0.1,
 				response_format: { type: 'json_object' },
@@ -356,129 +354,119 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 		intent: RealEstateIntent,
 		options: RetrievalOptions = {},
 	): Promise<RetrievalResult[]> {
+		const startTime = Date.now(); // Add start time for duration tracking
 		try {
-			logger.info(
-				`Performing hybrid search for query: "${query}", intent: ${intent}`,
-			);
+			logger.info(`Performing hybrid search for query: "${query}", intent: ${intent}`);
+			const limit = options.limit || 10; // Use new default
+			const userId = options.userId;
+			const baseMinScore = options.minScore || 0.50; // Use NEW lower default for semantic fetch
 
-			// Set default options
-			const limit = options.limit || 5;
-			const userId = options.userId; // Get userId from options
-
-			// First, get semantic search results
-			const semanticResults = await this.retrieveRelevantContent(
-				query,
-				intent,
-				{
-					...options,
-					limit: limit * 2, // Get more results for merging
-					rerank: false, // Don't rerank yet
-					userId, // Pass userId to filter by permissions
-				},
-			);
-
-			logger.info(
-				`Semantic search returned ${semanticResults.length} results`,
-			);
-
-			// Extract important keywords for keyword search
-			const keywords = await this.extractKeywords(query);
-			logger.info(`Extracted keywords: ${keywords.join(', ')}`);
-
-			// Generate embeddings for the keywords and run separate searches
-			// This mimics keyword search by searching for embeddings of individual keywords
-			const keywordResults: RetrievalResult[] = [];
-
-			// Use semantic analysis to determine which keywords to prioritize
-			const keywordPromises = keywords
-				.slice(0, 3)
-				.map(async (keyword) => {
-					try {
-						const keywordSearchResults =
-							await this.retrieveRelevantContent(
-								keyword,
-								intent,
-								{
-									...options,
-									limit: Math.ceil(limit / 2),
-									rerank: false,
-									minScore: (options.minScore || 0.75) * 0.9, // Slightly lower threshold for keywords
-									userId, // Pass userId to filter by permissions
-									searchContext: query, // Pass original query as context
-								},
-							);
-						return keywordSearchResults;
-					} catch (error) {
-						logger.error(
-							`Error in keyword search for "${keyword}":`,
-							error,
-						);
-						return [];
-					}
-				});
-
-			// Wait for all keyword searches to complete
-			const keywordSearchResults = await Promise.all(keywordPromises);
-
-			// Flatten results
-			keywordSearchResults.forEach((results) => {
-				keywordResults.push(...results);
+			// --- Step 1: Semantic Search ---
+			const semanticResults = await this.retrieveRelevantContent(query, intent, {
+				...options,
+				limit: Math.max(limit * 2, 15), // Get more semantic results (adjust as needed)
+				rerank: false, // Don't rerank semantic search *yet*
+				minScore: baseMinScore, // Use the relaxed base score for initial fetch
+				userId,
+				searchContext: `Semantic search phase for query: ${query}`, // Add context
 			});
+			logger.info(`Hybrid: Semantic search returned ${semanticResults.length} results`);
 
-			logger.info(
-				`Keyword search returned ${keywordResults.length} results`,
-			);
+			// --- Step 2: Optimized Keyword Search (Single Filter-Based Search) ---
+			const keywords = await this.extractKeywords(query);
+			logger.info(`Hybrid: Extracted keywords: ${keywords.join(', ')}`);
 
-			// Merge results and remove duplicates using improved deduplication
-			const allResults = [...semanticResults, ...keywordResults];
-			const uniqueResults = this.deduplicateResults(allResults);
+			let keywordResults: RetrievalResult[] = [];
+			if (keywords.length > 0) {
+				try {
+					// Create a filter to match ANY of the keywords in the content
+					// This requires 'content' to be indexed as 'text' in Qdrant
+					const keywordFilter = {
+						should: keywords.slice(0, 5).map((keyword: string) => ({ // Limit to top 5 keywords for performance
+							key: 'content',
+							match: { text: keyword } // Use Qdrant's text matching
+						})),
+						// Optionally add min_should: 1 if supported and desired
+					};
 
-			logger.info(
-				`Combined ${allResults.length} results into ${uniqueResults.length} unique results`,
-			);
+					// Add user permission filter as well to the keyword filter
+					let finalKeywordFilter: any = keywordFilter;
+					if (userId) {
+						const permissionsCondition = {
+							should: [
+								{ key: 'metadata.isSystemDocument', match: { value: true } },
+								{ key: 'metadata.accessPermissions.read', match: { any: [userId] } },
+								{ key: 'metadata.realtorId', match: { value: userId } },
+							],
+						};
+						finalKeywordFilter = {
+							must: [permissionsCondition, keywordFilter] // Combine permission MUST with keyword SHOULD
+						};
+					}
 
-			// Rerank if requested
-			let finalResults: RetrievalResult[];
+					logger.debug(`Hybrid: Constructed keyword filter: ${JSON.stringify(finalKeywordFilter)}`);
 
-			if (options.rerank !== false && uniqueResults.length > 1) {
-				const uniqueResultsWithIds = uniqueResults.map(
-					(result, index) => ({
-						id: `result-${index}`, // Add mock IDs
-						...result,
-					}),
-				);
-				finalResults = await this.rerankResults(
-					query,
-					uniqueResultsWithIds,
-					options.searchContext,
-				);
-				logger.info(
-					`Reranked hybrid results, best score: ${finalResults[0]?.score}`,
-				);
-			} else {
-				finalResults = uniqueResults.map((result) => ({
-					content: result.content,
-					metadata: result.metadata,
-					score: result.score,
-				}));
+					// Use a specialized search method in vector DB service for filter-only search
+					// We pass 'null' for queryVector to indicate filter-only search
+					keywordResults = await vectorDatabaseService.filterSearch(
+						finalKeywordFilter,
+						Math.ceil(limit), // Limit results for keyword search
+						(options.minScore || 0.60) * 0.80 // Use a potentially lower threshold for pure keyword matches
+					);
+					logger.info(`Hybrid: Optimized keyword filter search returned ${keywordResults.length} results`);
+
+				} catch (kwError) {
+					logger.error(`Hybrid: Error during optimized keyword search:`, kwError);
+					// Continue without keyword results if this step fails
+				}
 			}
 
-			// Apply minimum score and limit
-			finalResults = finalResults
-				.filter((result) => result.score >= (options.minScore || 0.7))
-				.slice(0, limit);
+			// --- Step 3: Merge & Deduplicate ---
+			const allResults = [...semanticResults, ...keywordResults];
+			const uniqueResults = this.deduplicateResults(allResults); // Use content digest deduplication
+			logger.info(`Hybrid: Combined ${allResults.length} results into ${uniqueResults.length} unique results`);
 
-			logger.info(
-				`Hybrid search returning ${finalResults.length} results`,
-			);
+			// --- Step 4: Rerank Combined Results ---
+			let finalResults: RetrievalResult[];
+			if (options.rerank !== false && uniqueResults.length > 0) {
+				// Create temporary IDs for reranking if results don't have them
+				const resultsToRerank = uniqueResults.map((r, i) => ({
+					...r,
+					id: r.metadata?.documentId || `temp-${i}` // Use doc ID or temp ID
+				}));
+				finalResults = await this.rerankResults(query, resultsToRerank, options.searchContext);
+				logger.info(`Hybrid: Reranked combined results. ${finalResults.length} results remain. Best score: ${finalResults[0]?.score ?? 'N/A'}`);
+			} else {
+				// If not reranking combined, just sort unique results by original score
+				finalResults = uniqueResults;
+				finalResults.sort((a, b) => (b.score || 0) - (a.score || 0)); // Handle potentially missing scores
+			}
+
+			// --- Step 5: Apply Final Filtering and Limit ---
+			// const finalMinScore = options.minScore || 0.65; // <-- Original value causing issues
+			// const finalMinScore = 0.50; // Previous suggestion, still too high based on logs
+			const finalMinScore = 0.30; // <-- NEW VERY LENIENT value after reranking
+			logger.info(`Hybrid: Applying final minimum score post-reranking/sorting: ${finalMinScore.toFixed(2)}`); // Log the score being used
+
+			const countBeforeFinalFilter = finalResults.length; // Log count before filter
+			finalResults = finalResults.filter(r => r.score >= finalMinScore);
+			logger.info(`Hybrid: Kept ${finalResults.length} results out of ${countBeforeFinalFilter} after applying finalMinScore >= ${finalMinScore.toFixed(2)}`);
+
+			// Apply limit AFTER filtering
+			finalResults = finalResults.slice(0, limit);
+
+			const duration = Date.now() - startTime;
+			logger.info(`Hybrid search completed in ${duration}ms, returning ${finalResults.length} final results (Limit: ${limit}, Final Min Score Used: ${finalMinScore})`); // Log actual final count
 			return finalResults;
+
 		} catch (error) {
 			logger.error('Error in hybrid search:', error);
-			// Fallback to regular semantic search
-			logger.info('Falling back to regular semantic search');
-			return this.retrieveRelevantContent(query, intent, options);
+			logger.warn('Falling back to standard semantic search due to hybrid search error.');
+			// Fallback logic: just perform the standard semantic search
+			return this.retrieveRelevantContent(query, intent, { ...options, rerank: true }); // Ensure fallback uses reranking
 		}
 	}
+
 
 	/**
 	 * Extract important keywords from a query
@@ -494,7 +482,7 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 Query: ${query}`;
 
 			const response = await this.openai.chat.completions.create({
-				model: 'gpt-3.5-turbo-0125',
+				model: 'gpt-4o',
 				messages: [{ role: 'user', content: prompt }],
 				temperature: 0.1,
 				response_format: { type: 'json_object' },
@@ -749,7 +737,7 @@ Query: ${query}`;
 		const normalized = content
 			.toLowerCase()
 			.replace(/\s+/g, ' ')
-			.replace(/[^\w\s]/g, '')
+			.replace(/[^\w\s]/g, '') // Remove non-alphanumeric/whitespace
 			.trim();
 
 		// For very short content, use the whole content
@@ -758,11 +746,10 @@ Query: ${query}`;
 		}
 
 		// For longer content, take both beginning and end sections
-		// This helps distinguish documents that start the same but differ later
 		const start = normalized.substring(0, 70);
 		const end = normalized.substring(normalized.length - 30);
 
-		return start + end;
+		return start + end; // Combine start and end for a more robust digest
 	}
 }
 

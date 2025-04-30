@@ -40,7 +40,7 @@ export interface DocumentMetadata {
 		read: string[];
 	};
 	isSystemDocument?: boolean;  // Accessible to all users
-	
+
 	// Unstructured API and file processing fields
 	fileType?: string;           // Type of file (pdf, word, excel, etc.)
 	sourceUrl?: string;          // Original URL if source is 'url'
@@ -56,7 +56,7 @@ export interface DocumentMetadata {
 	};
 	contentError?: boolean;      // Flag for content extraction errors
 	errorMessage?: string;       // Error message if extraction failed
-	
+
 	// Enhanced metadata fields
 	enhanced?: EnhancedMetadata;    // Full enhanced metadata object
 	keywords?: string[];            // Combined primary and secondary keywords
@@ -452,203 +452,182 @@ class VectorDatabaseService {
 	 * Uses correct Qdrant filter syntax for complex conditions
 	 * Enhanced to leverage the rich metadata
 	 */
+	/**
+		 * Create filter for real estate queries based on intent and parameters
+		 * **REVISED** to use parameters from updated tool definition and target correct metadata fields.
+		 */
 	createFilter(intent: string, params: any = {}, userId?: string): any {
 		try {
-			// Initialize base filter structure
 			const filter: any = {};
 			const mustConditions: any[] = [];
+			const shouldConditions: any[] = [];
 
-			// Add document type filter based on intent
-			switch (intent) {
-				case 'property_search':
-					mustConditions.push({
-						key: 'metadata.documentType',
-						match: { value: 'listing' },
-					});
-					break;
-				case 'market_analysis': {
-					// For market analysis, create a condition with properly formatted min_should
-					const marketAnalysisCondition = {
-						should: [
-							{
-								key: 'metadata.documentType',
-								match: { value: 'market_report' },
-							},
-							{
-								key: 'metadata.documentType',
-								match: { value: 'neighborhood' },
-							},
-						],
-					};
-					// We'll add this to mustConditions instead of directly to filter
-					mustConditions.push(marketAnalysisCondition);
-					break;
-				}
-				case 'legal_compliance':
-					mustConditions.push({
-						key: 'metadata.documentType',
-						match: { value: 'legal' },
-					});
-					break;
-				case 'renovation_assessment':
-					mustConditions.push({
-						key: 'metadata.documentType',
-						match: { value: 'renovation' },
-					});
-					break;
-				case 'financing_advice':
-					mustConditions.push({
-						key: 'metadata.documentType',
-						match: { value: 'financing' },
-					});
-					break;
-			}
+			logger.debug(`Creating filter with params: ${JSON.stringify(params)} and userId: ${userId}`);
 
-			// Add user permissions filter if userId is provided
+			// --- User Permissions Filter (MUST HAVE) ---
 			if (userId) {
-				// Add permission checks directly to the must array using a should condition
-				// This creates: must contain document_type AND (is system OR has permission OR is owner)
 				const permissionsCondition = {
 					should: [
-						// Document is a system document (accessible to all)
-						{
-							key: 'metadata.isSystemDocument',
-							match: { value: true },
-						},
-						// User is in the read access list
-						{
-							key: 'metadata.accessPermissions.read',
-							match: { value: userId },
-						},
-						// User is the owner of the document
-						{
-							key: 'metadata.realtorId',
-							match: { value: userId },
-						},
+						{ key: 'metadata.isSystemDocument', match: { value: true } },
+						{ key: 'metadata.accessPermissions.read', match: { any: [userId] } }, // Use 'any' for array matching
+						{ key: 'metadata.realtorId', match: { value: userId } },
 					],
+					// min_count: 1 // Qdrant v1.10+
 				};
 				mustConditions.push(permissionsCondition);
+				logger.debug(`Added Permissions Filter to MUST`);
 			}
 
-			// Add location filters if provided
-			if (params.city) {
-				mustConditions.push({
-					key: 'metadata.city',
-					match: { value: params.city },
-				});
-			}
-
-			if (params.state) {
-				mustConditions.push({
-					key: 'metadata.state',
-					match: { value: params.state },
-				});
-			}
-
-			if (params.zipCode) {
-				mustConditions.push({
-					key: 'metadata.zipCode',
-					match: { value: params.zipCode },
-				});
-			}
-
-			// Add property characteristic filters
-			if (params.minBedrooms) {
-				mustConditions.push({
-					key: 'metadata.bedrooms',
-					range: { gte: params.minBedrooms },
-				});
-			}
-
-			if (params.minBathrooms) {
-				mustConditions.push({
-					key: 'metadata.bathrooms',
-					range: { gte: params.minBathrooms },
-				});
-			}
-
-			if (params.minPrice && params.maxPrice) {
-				mustConditions.push({
-					key: 'metadata.priceRange',
-					range: {
-						gte: params.minPrice,
-						lte: params.maxPrice,
-					},
-				});
-			} else if (params.minPrice) {
-				mustConditions.push({
-					key: 'metadata.priceRange',
-					range: { gte: params.minPrice },
-				});
-			} else if (params.maxPrice) {
-				mustConditions.push({
-					key: 'metadata.priceRange',
-					range: { lte: params.maxPrice },
-				});
-			}
-
-			// Enhanced metadata filters
-
-			// Keywords filter
-			if (params.keywords && params.keywords.length > 0) {
-				const keywordCondition = {
-					should: params.keywords.map((keyword: string) => ({
-						key: 'metadata.keywords',
-						match: { value: keyword.toLowerCase() },
-					})),
-				};
-				mustConditions.push(keywordCondition);
-			}
-
-			// Topics filter
-			if (params.topics && params.topics.length > 0) {
+			// --- Topic Filters (SHOULD HAVE) ---
+			if (params.topics && Array.isArray(params.topics) && params.topics.length > 0) {
+				// **SIMPLIFIED STRUCTURE:** Match ANY of the provided topics directly in 'should'
 				const topicCondition = {
 					should: params.topics.map((topic: string) => ({
 						key: 'metadata.topics',
-						match: { value: topic.toLowerCase() },
+						match: {
+							value: topic // Assuming stored topics match case, otherwise consider lowercasing both filter and stored data
+						}
+						// For case-insensitive or fuzzy matching, you might need text search on topics field if indexed that way:
+						// match: { text: topic }
 					})),
+					// min_count: 1 // Qdrant v1.10+ ensures at least one topic matches
 				};
-				mustConditions.push(topicCondition);
+				shouldConditions.push(topicCondition); // Add the condition block to the main should array
+				logger.debug(`Added Topic Filter to SHOULD: ${JSON.stringify(params.topics)}`);
 			}
 
-			// Complexity level filter
+
+			// --- Location Keywords Filter (SHOULD HAVE - Uses text search on specific field or general content) ---
+			// This is tricky. Filtering a specific metadata field might not work well if AI extraction is inconsistent.
+			// Option 1: Filter on 'enhanced.locationsReferenced' if consistently populated (check your data)
+			if (params.locationKeywords && Array.isArray(params.locationKeywords) && params.locationKeywords.length > 0) {
+				const locationCondition = {
+					should: params.locationKeywords.map((locKeyword: string) => ({
+						key: 'metadata.enhanced.locationsReferenced', // TARGET THE AI FIELD
+						match: { value: locKeyword } // Match if AI extracted the exact keyword
+					})),
+					// min_count: 1
+				};
+				shouldConditions.push(locationCondition);
+				logger.debug(`Added Location Keywords Filter (targeting enhanced.locationsReferenced) to SHOULD: ${JSON.stringify(params.locationKeywords)}`);
+
+				// Option 2: (Alternative/Additional) Use Qdrant's full-text filter on the main 'content' payload
+				// This requires indexing the 'content' field for full-text search in Qdrant setup.
+				// const fullTextLocationCondition = {
+				//     must: params.locationKeywords.map((locKeyword: string) => ({
+				//         key: 'content', // Requires 'content' payload to be indexed as 'text'
+				//         match: { text: locKeyword } // Performs full-text search
+				//     }))
+				// };
+				// mustConditions.push(fullTextLocationCondition);
+				// logger.debug(`Added Full-Text Location Filter to MUST: ${JSON.stringify(params.locationKeywords)}`);
+			}
+
+
+			// --- Required Keywords Filter (MUST HAVE - Uses full-text search on content) ---
+			// This assumes the 'content' field is indexed for full-text search in Qdrant.
+			if (params.keywords && Array.isArray(params.keywords) && params.keywords.length > 0) {
+				const keywordCondition = {
+					must: params.keywords.map((keyword: string) => ({
+						key: 'content', // TARGET THE ACTUAL TEXT CONTENT
+						match: { text: keyword } // Use Qdrant's text matching capabilities
+					}))
+				};
+				mustConditions.push(keywordCondition);
+				logger.debug(`Added Required Keywords (Full-Text) Filter to MUST: ${JSON.stringify(params.keywords)}`);
+			}
+
+
+			// --- Complexity Level Filter (SHOULD HAVE) ---
 			if (params.complexityLevel) {
-				mustConditions.push({
-					key: 'metadata.enhanced.complexityLevel',
-					match: { value: params.complexityLevel },
+				shouldConditions.push({
+					key: 'metadata.enhanced.complexityLevel', // Target the correct nested field
+					match: { value: params.complexityLevel }
 				});
+				logger.debug(`Added Complexity Filter to SHOULD: ${params.complexityLevel}`);
 			}
 
-			// Property features filter
-			if (params.propertyFeatures && params.propertyFeatures.length > 0) {
-				// Create a should condition for property features
+			// --- Property Features Filter (SHOULD HAVE) ---
+			if (params.propertyFeatures && Array.isArray(params.propertyFeatures) && params.propertyFeatures.length > 0) {
 				const featureCondition = {
 					should: params.propertyFeatures.map((feature: string) => ({
-						key: 'metadata.propertyFeatures',
-						match: { value: feature.toLowerCase() },
+						key: 'metadata.propertyFeatures', // Targets top-level field populated from enhanced
+						match: { value: feature.toLowerCase() } // Assuming features are stored lowercased or consistently
 					})),
+					// min_count: 1
 				};
-				mustConditions.push(featureCondition);
+				shouldConditions.push(featureCondition);
+				logger.debug(`Added Property Features Filter to SHOULD: ${JSON.stringify(params.propertyFeatures)}`);
 			}
 
-			// Add must conditions if any exist
-			if (mustConditions.length > 0) {
-				filter.must = mustConditions;
+
+			// --- Construct Final Filter ---
+			if (mustConditions.length > 0) filter.must = mustConditions;
+			if (shouldConditions.length > 0) {
+				filter.should = shouldConditions;
+				// filter.min_should = 1; // Add if using Qdrant v1.10+ and want at least one SHOULD to match
 			}
 
-			// Return null if no filters are applied
-			if (Object.keys(filter).length === 0) {
+			if (mustConditions.length === 0 && shouldConditions.length === 0) {
+				logger.debug('No filter conditions generated, returning null.');
 				return null;
 			}
 
-			// Log the filter for debugging
-			logger.debug(`Created Qdrant filter: ${JSON.stringify(filter)}`);
-
+			logger.info(`Created Qdrant filter: ${JSON.stringify(filter)}`); // Use info level for the final filter
 			return filter;
+
 		} catch (error) {
 			logger.error('Error creating filter:', error);
-			// Return a minimal filter that should work to avoid complete failure
-			return null;
+			return null; // Fallback to no filter on error
+		}
+	}
+
+	/**
+	 * Retrieve documents based solely on filter criteria using the scroll API.
+	 * This is efficient for keyword-only searches or other metadata filtering without a query vector.
+	 * @param filter Qdrant filter object
+	 * @param limit Maximum number of results
+	 * @param minScore Optional minimum score (Note: Scroll API doesn't inherently use score, but we can simulate filtering if needed later or rely on subsequent reranking)
+	 * @returns Array of matching documents
+	 */
+	async filterSearch(
+		filter: any,
+		limit = 10,
+		minScore?: number // Usually not used directly with scroll, but kept for interface consistency
+	): Promise<
+		{
+			id: string;
+			score: number; // Will be artificial score (e.g., 1.0 or 0.0) as scroll doesn't score
+			content: string;
+			metadata: DocumentMetadata;
+		}[]
+	> {
+		try {
+			await this.initialize();
+			logger.info(`Performing filter-only search (scroll) on ${this.collectionName} with limit ${limit} and filter: ${JSON.stringify(filter)}`);
+
+			const scrollResponse = await this.client.scroll(this.collectionName, {
+				filter: filter,
+				limit: limit,
+				with_payload: true,
+				with_vector: false, // No need for vectors in filter-only search
+			});
+
+			logger.info(`Filter-only search (scroll) returned ${scrollResponse.points.length} results`);
+
+			// Map results, assigning an artificial score (e.g., 1.0) since scroll doesn't rank by similarity
+			// The subsequent reranking step in hybridSearch will assign meaningful scores.
+			return scrollResponse.points.map((point: any) => ({
+				id: point.id.toString(),
+				score: 1.0, // Assign artificial score of 1.0 for reranking input
+				content: point.payload.content as string,
+				metadata: point.payload.metadata as DocumentMetadata,
+			}));
+
+		} catch (error) {
+			logger.error('Error during filter-only search (scroll):', error);
+			// Don't throw, return empty array to allow hybrid search to continue
+			return [];
 		}
 	}
 }

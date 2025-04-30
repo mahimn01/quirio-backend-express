@@ -122,9 +122,9 @@ class ClientContextService {
 							tables.find(
 								(t: string) =>
 									t.toLowerCase() ===
-										'clientsuggestedhomes' ||
+									'clientsuggestedhomes' ||
 									t.toLowerCase() ===
-										'client_suggested_homes',
+									'client_suggested_homes',
 							),
 						);
 
@@ -324,11 +324,10 @@ class ClientContextService {
 			context += `\n## Financial Information\n`;
 
 			if (client.annualIncome) {
-				context += `- **Annual Income**: $${
-					typeof client.annualIncome === 'number'
+				context += `- **Annual Income**: $${typeof client.annualIncome === 'number'
 						? client.annualIncome.toLocaleString()
 						: client.annualIncome
-				}\n`;
+					}\n`;
 			}
 
 			if (client.creditScore) {
@@ -358,38 +357,33 @@ class ClientContextService {
 
 			// Budget information
 			if (client.budgetMin && client.budgetMax) {
-				context += `- **Budget Range**: $${
-					typeof client.budgetMin === 'number'
+				context += `- **Budget Range**: $${typeof client.budgetMin === 'number'
 						? client.budgetMin.toLocaleString()
 						: client.budgetMin
-				} - $${
-					typeof client.budgetMax === 'number'
+					} - $${typeof client.budgetMax === 'number'
 						? client.budgetMax.toLocaleString()
 						: client.budgetMax
-				}\n`;
+					}\n`;
 			} else if (client.budgetMin) {
-				context += `- **Minimum Budget**: $${
-					typeof client.budgetMin === 'number'
+				context += `- **Minimum Budget**: $${typeof client.budgetMin === 'number'
 						? client.budgetMin.toLocaleString()
 						: client.budgetMin
-				}\n`;
+					}\n`;
 			} else if (client.budgetMax) {
-				context += `- **Maximum Budget**: $${
-					typeof client.budgetMax === 'number'
+				context += `- **Maximum Budget**: $${typeof client.budgetMax === 'number'
 						? client.budgetMax.toLocaleString()
 						: client.budgetMax
-				}\n`;
+					}\n`;
 			}
 
 			if (
 				client.preferredLocations &&
 				client.preferredLocations.length > 0
 			) {
-				context += `- **Preferred Locations**: ${
-					Array.isArray(client.preferredLocations)
+				context += `- **Preferred Locations**: ${Array.isArray(client.preferredLocations)
 						? client.preferredLocations.join(', ')
 						: client.preferredLocations
-				}\n`;
+					}\n`;
 			}
 
 			if (client.desiredBedrooms) {
@@ -401,22 +395,51 @@ class ClientContextService {
 			}
 		}
 
+		// Recursive helper function to format values with indentation
+		const formatValueRecursive = (value: any, indentLevel = 1): string => {
+			const indent = '  '.repeat(indentLevel); // Two spaces per level
+			const type = typeof value;
+
+			if (value === null || value === undefined) return 'N/A';
+
+			if (type === 'string' || type === 'number' || type === 'boolean') {
+				return String(value);
+			}
+
+			if (Array.isArray(value)) {
+				if (value.length === 0) return '[]';
+				// Format array elements, potentially recursively
+				const items = value.map(item => `${indent}- ${formatValueRecursive(item, indentLevel + 1)}`).join('\n');
+				return `\n${items}`; // Start array items on new lines
+			}
+
+			if (type === 'object') {
+				const keys = Object.keys(value);
+				if (keys.length === 0) return '{}';
+				// Format object key-value pairs, potentially recursively
+				const pairs = keys.map(key => {
+					const formattedKey = key.replace(/([A-Z])/g, ' $1').replace(/^./, (str) => str.toUpperCase());
+					return `${indent}${formattedKey}: ${formatValueRecursive(value[key], indentLevel + 1)}`;
+				}).join('\n');
+				return `\n${pairs}`; // Start object pairs on new lines
+			}
+
+			return String(value); // Fallback
+		};
+
+
 		// Additional Preferences
 		if (
 			client.otherPreferences &&
 			Object.keys(client.otherPreferences).length > 0
 		) {
 			context += `\n### Additional Preferences\n`;
-
 			for (const [key, value] of Object.entries(
 				client.otherPreferences,
 			)) {
-				// Format the key from camelCase to Title Case
-				const formattedKey = key
-					.replace(/([A-Z])/g, ' $1')
-					.replace(/^./, (str) => str.toUpperCase());
-
-				context += `- **${formattedKey}**: ${value}\n`;
+				const formattedKey = key.replace(/([A-Z])/g, ' $1').replace(/^./, (str) => str.toUpperCase());
+				// Use the recursive helper function
+				context += `- **${formattedKey}**: ${formatValueRecursive(value, 1)}\n`; // Start nesting at level 1
 			}
 		}
 
@@ -426,16 +449,12 @@ class ClientContextService {
 			Object.keys(client.buyerPreferences).length > 0
 		) {
 			context += `\n### Buyer Preferences\n`;
-
 			for (const [key, value] of Object.entries(
 				client.buyerPreferences,
 			)) {
-				// Format the key from camelCase to Title Case
-				const formattedKey = key
-					.replace(/([A-Z])/g, ' $1')
-					.replace(/^./, (str) => str.toUpperCase());
-
-				context += `- **${formattedKey}**: ${value}\n`;
+				const formattedKey = key.replace(/([A-Z])/g, ' $1').replace(/^./, (str) => str.toUpperCase());
+				// Use the recursive helper function
+				context += `- **${formattedKey}**: ${formatValueRecursive(value, 1)}\n`; // Start nesting at level 1
 			}
 		}
 

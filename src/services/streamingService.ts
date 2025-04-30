@@ -63,6 +63,8 @@ interface ActiveStream {
 	thinkingCompletedAt?: number;
 	// Add metadata
 	metadata: any;
+	// Add lastActionWasToolComplete
+	lastActionWasToolComplete?: boolean;
 }
 
 /**
@@ -167,517 +169,234 @@ class StreamingService extends EventEmitter {
 			| 'thinking'
 			| 'response' = 'response',
 	): StreamingOptions {
-		// Track the phase for this message
 		this.streamingPhases.set(messageId, phase);
 
 		const isKnowledgePhase =
 			phase === 'knowledge' ||
 			phase === 'knowledge_deep' ||
 			phase === 'synthesizing';
-		const isThinkingPhase = phase === 'thinking';
+		const isThinkingPhase = phase === 'thinking'; // Assuming 'thinking' is for the response generation thinking
+		const isSynthesisPhase = phase === 'synthesizing'; // Specifically the final synthesis step
 
 		logger.info(
-			`[STREAM] Creating streaming callbacks for ${messageId} in ${phase} phase with extended thinking and parallel tool support`,
+			`[STREAM] Creating streaming callbacks for ${messageId} in ${phase} phase.`,
 		);
+
+		// Get or initialize stream state immediately
+		let stream = this.activeStreams.get(messageId);
+		if (!stream) {
+			logger.warn(`[STREAM] Initializing stream state within createStreamingCallbacks for ${messageId} (Phase: ${phase}). This might indicate recovery or unexpected order.`);
+			// Find corresponding MessagePhase
+			let messagePhase: MessagePhase;
+			let initialStatus: MessageStatus;
+			switch (phase) {
+				case 'knowledge': messagePhase = MessagePhase.KNOWLEDGE; initialStatus = MessageStatus.GATHERING; break;
+				case 'knowledge_deep': messagePhase = MessagePhase.KNOWLEDGE_DEEP; initialStatus = MessageStatus.GATHERING_DEEP; break;
+				case 'synthesizing': messagePhase = MessagePhase.KNOWLEDGE; initialStatus = MessageStatus.SYNTHESIZING; break; // Synthesis still part of KNOWLEDGE phase logically
+				case 'thinking': messagePhase = MessagePhase.THINKING; initialStatus = MessageStatus.THINKING; break;
+				case 'response':
+				default: messagePhase = MessagePhase.RESPONSE; initialStatus = MessageStatus.STREAMING; break;
+			}
+
+			stream = {
+				messageId, sequence: 0, text: '', toolCalls: [], toolCallPositions: [], status: initialStatus, phase: messagePhase, lastDbUpdate: Date.now(), iterationHistory: [], currentIteration: 1, accumulatedText: '', iterationToolPositions: new Map(), firstChunkReceived: false, currentRequestId: '', metadata: {}, activeToolCalls: new Map(), contentBlocks: new Map()
+			};
+			this.activeStreams.set(messageId, stream);
+		} else {
+			// Ensure phase is updated if callbacks are recreated mid-process
+			stream.phase = phase === 'knowledge_deep' ? MessagePhase.KNOWLEDGE_DEEP :
+				phase === 'thinking' ? MessagePhase.THINKING :
+					phase === 'response' ? MessagePhase.RESPONSE :
+						MessagePhase.KNOWLEDGE; // Default knowledge phases to KNOWLEDGE enum
+			stream.status = phase === 'knowledge' ? MessageStatus.GATHERING :
+				phase === 'knowledge_deep' ? MessageStatus.GATHERING_DEEP :
+					phase === 'synthesizing' ? MessageStatus.SYNTHESIZING :
+						phase === 'thinking' ? MessageStatus.THINKING :
+							MessageStatus.STREAMING; // Default response phase
+			this.activeStreams.set(messageId, stream);
+		}
 
 		return {
 			onStart: () => {
-				logger.info(
-					`[STREAM] Stream started for message ${messageId} in ${phase} phase`,
-				);
-
-				// Update message status based on phase
-				let initialStatus = MessageStatus.STREAMING;
-				if (isKnowledgePhase) {
-					initialStatus =
-						phase === 'knowledge_deep'
-							? MessageStatus.GATHERING_DEEP
-							: phase === 'synthesizing'
-								? MessageStatus.SYNTHESIZING
-								: MessageStatus.GATHERING;
-				} else if (isThinkingPhase) {
-					initialStatus = MessageStatus.THINKING;
-				}
-
-				// Update message status in DB
-				this._updateMessageStatus(messageId, chatId, initialStatus);
-
-				// Update stream cache
-				const stream = this.activeStreams.get(messageId);
-				if (stream) {
-					stream.status = initialStatus;
-					this.activeStreams.set(messageId, stream);
-				}
+				logger.info(`[STREAM] Stream API call started for ${messageId} (Phase: ${phase})`);
+				// Status is already set/updated when getting/initializing stream state above
+				// Optionally emit WS update here if needed, but status is likely already correct
 			},
 
-			// In createStreamingCallbacks method where it sets up the onChunk callback
-			onChunk: (chunk: string, fullText: string, isFollowUp?: boolean, position?: number, requestId?: string) => {
-				// Don't display streaming text in knowledge or thinking phases
-				if (!isKnowledgePhase && !isThinkingPhase) {
-					this.handleTextChunk(
-						messageId,
-						chatId,
-						chunk,
-						fullText,
-						position,
-						isFollowUp,
-						requestId  // Add this parameter!
-					);
-				} else {
-					// Still track the text internally but don't emit
+			onChunk: (chunk: string, fullText: string | null, isFollowUp?: boolean, position?: number, requestId?: string) => {
+				// Handle text chunks - silent during knowledge gathering/synthesis
+				if (isKnowledgePhase) {
 					const stream = this.activeStreams.get(messageId);
 					if (stream) {
-						stream.sequence++;
-						const prevText = stream.text || '';
-						stream.text = prevText + chunk;
+						stream.text = (stream.text || '') + chunk; // Track text internally for context/debugging
+						// stream.sequence++; // Sequence managed by handleTextChunk now
 						this.activeStreams.set(messageId, stream);
 					}
-					logger.debug(
-						`[STREAM] Silent text chunk in ${phase} phase: ${chunk.length} chars`,
-					);
+					logger.debug(`[STREAM] Silent knowledge/synthesis chunk (${chunk.length} chars) for ${messageId}`);
+				}
+				else if (isThinkingPhase) {
+					// Also silent during dedicated thinking phase (progress handled separately)
+					const stream = this.activeStreams.get(messageId);
+					if (stream) {
+						stream.text = (stream.text || '') + chunk; // Track text internally
+						this.activeStreams.set(messageId, stream);
+					}
+					logger.debug(`[STREAM] Silent thinking phase chunk (${chunk.length} chars) for ${messageId}`);
+				}
+				else {
+					// Normal text handling for response phase
+					this.handleTextChunk(messageId, chatId, chunk, fullText, position, isFollowUp, requestId);
 				}
 			},
 
-			// Handlers for extended thinking
 			onThinkingProgress: (progress: ThinkingProgress) => {
-				this.handleThinkingProgress(messageId, chatId, progress);
+				if (isThinkingPhase || isSynthesisPhase) { // Handle progress during thinking or synthesis
+					this.handleThinkingProgress(messageId, chatId, progress);
+				} else {
+					logger.warn(`[STREAM] Received thinking progress for ${messageId} during non-thinking phase (${phase})`);
+				}
 			},
 
 			onThinkingChunk: (chunk: string, fullThinking: string) => {
-				this.handleThinkingChunk(
-					messageId,
-					chatId,
-					chunk,
-					fullThinking,
-				);
+				if (isThinkingPhase || isSynthesisPhase) {
+					this.handleThinkingChunk(messageId, chatId, chunk, fullThinking);
+				} else {
+					logger.warn(`[STREAM] Received thinking chunk for ${messageId} during non-thinking phase (${phase})`);
+					// print chunk
+					console.log('THINKING CHUNK:', chunk);
+				}
 			},
 
-			// Handler for content blocks to track positions
 			onContentBlock: (contentBlock: any) => {
 				this.trackContentBlock(messageId, contentBlock);
 			},
 
-			// Tool call handling
 			onToolCall: (toolCall) => {
+				// Always handle tool calls regardless of phase for status updates/UI
 				this.handleToolCall(messageId, chatId, toolCall, 'starting');
 			},
 
 			onToolCallUpdate: (toolCall) => {
+				// Always handle tool calls regardless of phase
 				this.handleToolCall(messageId, chatId, toolCall, 'update');
 			},
 
 			onToolCallComplete: (toolCall) => {
+				// Always handle tool calls regardless of phase
+				// Mark that the last action was tool completion for potential status updates in onComplete
+				const stream = this.activeStreams.get(messageId);
+				if (stream) {
+					// update this later, too much work!!
+					stream.lastActionWasToolComplete = true;
+					this.activeStreams.set(messageId, stream);
+				}
 				this.handleToolCall(messageId, chatId, toolCall, 'complete');
 			},
 
-			onComplete: async (fullMessage) => {
-				// Enhanced knowledge phase handling
+			// --- MODIFIED onComplete Handler ---
+			onComplete: async (fullMessage: any) => {
+				logger.info(`[STREAM] API call completed for message ${messageId} (Phase: ${phase})`);
+				const stream = this.activeStreams.get(messageId);
+
 				if (isKnowledgePhase) {
-					logger.info(
-						`[STREAM] Knowledge phase complete for message ${messageId}, processing extracted knowledge`,
-					);
+					// --- Knowledge Phase Completion (of one iteration or synthesis) ---
+					logger.debug(`[STREAM] Knowledge/Synthesis stream iteration complete for ${messageId}. No action needed here.`);
+					// The KnowledgeGatheringService loop handles extracting calls, executing tools,
+					// appending results, and deciding the next step or starting synthesis.
+					// StreamingService just needs to reflect the *status* after the tools ran (if any).
 
-					// Extract tool calls from the message if content is an array
-					const toolCalls =
-						fullMessage &&
-							fullMessage.content &&
-							Array.isArray(fullMessage.content)
-							? claudeService.extractToolCalls(
-								fullMessage.content,
-							)
-							: [];
-
-					// Log parallel tool usage in knowledge phase
-					if (toolCalls.length > 1) {
-						logger.info(
-							`[STREAM] Detected ${toolCalls.length} parallel tool calls in knowledge phase for message ${messageId}`,
-						);
-
-						// Update stream with parallel tool detection
-						const stream = this.activeStreams.get(messageId);
+					if (stream?.lastActionWasToolComplete) {
+						// If tools just ran, update status back to GATHERING_DEEP (or SYNTHESIZING if that was the phase)
+						// to indicate readiness for the *next* decision by KnowledgeGatheringService.
+						const nextStatus = isSynthesisPhase ? MessageStatus.SYNTHESIZING : MessageStatus.GATHERING_DEEP;
+						const nextPhase = isSynthesisPhase ? MessagePhase.KNOWLEDGE : MessagePhase.KNOWLEDGE_DEEP;
+						await this._updateMessageStatus(messageId, chatId, nextStatus, nextPhase);
 						if (stream) {
-							stream.parallelToolsDetected = true;
-							stream.parallelToolCount = toolCalls.length;
+							stream.status = nextStatus;
+							stream.phase = nextPhase;
+							stream.lastActionWasToolComplete = false; // Reset flag
 							this.activeStreams.set(messageId, stream);
 						}
-
-						// Emit event
-						this.emit('parallel_tools:detected', messageId, chatId, toolCalls.length);
+						logger.info(`[STREAM] Updated status post-tool execution in knowledge phase for ${messageId} to ${nextStatus}`);
+					} else if (isSynthesisPhase) {
+						// If synthesis phase stream finished without tool calls, it means synthesis text is complete.
+						// KnowledgeGatheringService will handle saving the text and signaling completion.
+						logger.info(`[STREAM] Synthesis stream complete for ${messageId}. KGS will handle finalization.`);
+						// No status change needed here, KGS handles transition to FORMING/COMPLETE.
+					} else {
+						// If a knowledge iteration finished *without* tool calls, KGS will detect this
+						// and proceed to the Synthesis phase. No status change needed here.
+						logger.info(`[STREAM] Knowledge iteration complete (no tools) for ${messageId}. KGS will handle next step.`);
 					}
 
-					logger.info(
-						`[STREAM] Extracted ${toolCalls.length} tool calls for knowledge processing`,
-					);
-
-					// Process tool calls to extract knowledge using the central handler
-					if (toolCalls.length > 0) {
-						try {
-							// Process the tool calls using the central handler with parallel support
-							const handlerResult = await handleToolCalls(
-								toolCalls,
-								[], // No attachments needed for knowledge processing
-								'', // No text needed for knowledge processing
-								{}, // No streaming callbacks to avoid UI updates
-							);
-
-							// Extract the knowledge from the tool results
-							if (
-								handlerResult.toolResults &&
-								handlerResult.toolResults.length > 0
-							) {
-								logger.info(
-									`[STREAM] Processing ${handlerResult.toolResults.length} knowledge tool results`,
-								);
-
-								// Get existing knowledge from message
-								const message =
-									await Message.findByPk(messageId);
-								if (message) {
-									// Get existing knowledge data to merge with new data
-									const existingKnowledge =
-										message.gatheredKnowledge || '';
-									const existingToolResults =
-										message.knowledgeToolResults || [];
-
-									// Extract knowledge using the service method
-									let newKnowledge = '';
-									try {
-										newKnowledge =
-											knowledgeGatheringService.processGatheredKnowledgeWithCitations(
-												'',
-												handlerResult.toolResults,
-											);
-									} catch (error) {
-										logger.error(
-											`[STREAM] Error processing knowledge: ${error}`,
-										);
-										newKnowledge = `Error processing gathered knowledge: ${error}`;
-									}
-
-									// Combine existing knowledge with new knowledge
-									let combinedKnowledge = existingKnowledge;
-									if (
-										newKnowledge &&
-										newKnowledge.length > 0
-									) {
-										combinedKnowledge = existingKnowledge
-											? `${existingKnowledge}\n\n${newKnowledge}`
-											: newKnowledge;
-									}
-
-									// Update the message with comprehensive knowledge data
-									await Message.update(
-										{
-											gatheredKnowledge:
-												combinedKnowledge,
-											knowledgeToolResults: [
-												...existingToolResults,
-												...handlerResult.toolResults,
-											],
-											knowledgeProgress:
-												phase === 'synthesizing'
-													? 100
-													: phase === 'knowledge_deep'
-														? 75
-														: 50,
-											// Add parallel tool metrics
-											parallelToolsUsed: toolCalls.length > 1,
-											parallelToolCount: toolCalls.length
-										},
-										{ where: { id: messageId } },
-									);
-
-									logger.info(
-										`[STREAM] Updated message ${messageId} with ${combinedKnowledge.length} chars of knowledge`,
-									);
-
-									// Update the activeStreams cache with improved knowledge data
-									const stream =
-										this.activeStreams.get(messageId);
-									if (stream) {
-										stream.gatheredKnowledge =
-											combinedKnowledge;
-										stream.knowledgeComplete =
-											phase === 'synthesizing';
-										stream.parallelToolsDetected = toolCalls.length > 1;
-										stream.parallelToolCount = toolCalls.length;
-										this.activeStreams.set(
-											messageId,
-											stream,
-										);
-									}
-
-									// If this is the final knowledge phase, mark knowledge as complete
-									if (phase === 'synthesizing') {
-										// Signal knowledge completion
-										this.signalKnowledgeCompletion(
-											messageId,
-											true,
-										).catch((error) => {
-											logger.error(
-												`[STREAM] Error signaling knowledge completion: ${error}`,
-											);
-										});
-									}
-								}
-							}
-						} catch (toolError) {
-							logger.error(
-								`[STREAM] Error processing knowledge tool results: ${toolError instanceof Error ? toolError.message : 'Unknown error'}`,
-								toolError,
-							);
-
-							// Signal knowledge completion even on error to avoid deadlocks
-							this.signalKnowledgeCompletion(
-								messageId,
-								false,
-							).catch((error) => {
-								logger.error(
-									`[STREAM] Error signaling knowledge completion after error: ${error}`,
-								);
-							});
-						}
-					}
+					// DO NOT call completeStream here.
+					// DO NOT signal knowledge completion here.
 				}
-				// Enhanced response phase handling with extended thinking support
-				else if (!isThinkingPhase) {
-					logger.info(
-						`[STREAM] Response phase complete for message ${messageId}`,
-					);
-
-					// Process the message completion properly
-					try {
-						// Get the current text from our stream tracking
-						const stream = this.activeStreams.get(messageId);
-						let finalText = stream?.text || '';
-
-						// If we have a real response from Claude, use it
-						if (fullMessage && fullMessage.content) {
-							if (typeof fullMessage.content === 'string') {
-								finalText = fullMessage.content;
-							} else if (Array.isArray(fullMessage.content)) {
-								// Extract text properly from content blocks
-								const extractedText =
-									claudeService.extractTextContent(
-										fullMessage.content,
-									);
-
-								if (
-									extractedText &&
-									extractedText.length > 0 &&
-									extractedText !== 'Processing request...'
-								) {
-									finalText = extractedText;
-								}
-							}
-						}
-
-						// Extract and process tool calls if present using the central handler
-						const toolCalls =
-							fullMessage &&
-								fullMessage.content &&
-								Array.isArray(fullMessage.content)
-								? claudeService.extractToolCalls(
-									fullMessage.content,
-								)
-								: [];
-
-						let toolResults: any[] = [];
-						let uiControls = null;
-
-						// Update parallel tool metrics
-						if (toolCalls.length > 1 && stream) {
-							stream.parallelToolsDetected = true;
-							stream.parallelToolCount = toolCalls.length;
-							this.activeStreams.set(messageId, stream);
-
-							// Emit event
-							this.emit('parallel_tools:detected', messageId, chatId, toolCalls.length);
-
-							logger.info(
-								`[STREAM] Detected ${toolCalls.length} parallel tool calls in final response for message ${messageId}`,
-							);
-						}
-
-						if (toolCalls && toolCalls.length > 0) {
-							try {
-								// Use the central handler for parallel processing
-								const handlerResult = await handleToolCalls(
-									toolCalls,
-									[],
-									'',
-									{},
-								);
-
-								toolResults = handlerResult.toolResults || [];
-								uiControls =
-									handlerResult.uiControlCommands || null;
-							} catch (toolError) {
-								logger.error(
-									`[STREAM] Error processing tool results during completion: ${toolError}`,
-								);
-							}
-						}
-
-						// Store thinking content if present
-						let thinkingContent = '';
-						if (
-							fullMessage &&
-							fullMessage.content &&
-							Array.isArray(fullMessage.content)
-						) {
-							thinkingContent =
-								claudeService.extractThinkingContent(
-									fullMessage.content,
-								);
-
-							if (thinkingContent) {
-								// Update the message with thinking content
-								await Message.update(
-									{
-										thinkingContent,
-										thinkingProgress: 100,
-										thinkingCompletedAt: new Date(),
-										thinkingTokens: Math.round(
-											thinkingContent.length / 4,
-										), // Approximate token count
-										thinkingStatus: 'thinking_complete',
-									},
-									{ where: { id: messageId } },
-								);
-
-								logger.info(
-									`[STREAM] Saved ${thinkingContent.length} chars of thinking content for message ${messageId}`,
-								);
-							}
-						}
-
-						// Get knowledge data for completion
-						const knowledge =
-							await this.getGatheredKnowledge(messageId);
-
-						// Check if this is a tool call phase that will continue
-						const hasToolCalls = toolCalls && toolCalls.length > 0;
-
-						// Complete the streaming session but preserve the stream if we have more tools to process
-						await this.completeStream(
-							messageId,
-							chatId,
-							finalText,
-							toolResults,
-							uiControls,
-							knowledge.gatheredKnowledge,
-							knowledge.knowledgeSummary,
-							hasToolCalls // Preserve stream if we have tool calls - will continue iteration
-						);
-					} catch (error) {
-						logger.error(
-							`[STREAM] Error completing message ${messageId} in response phase: ${error}`,
-						);
-						await this._handleStreamError(messageId, chatId, error);
-					}
-				}
-				// Thinking phase completion
-				else {
-					logger.info(
-						`[STREAM] Thinking phase complete for message ${messageId}`,
-					);
-
-					// Extract thinking content if available
+				else if (isThinkingPhase) {
+					// --- Dedicated Thinking Phase Completion ---
+					logger.info(`[STREAM] Thinking phase API call complete for ${messageId}.`);
+					// Extract final thinking content and update DB/status
 					let thinkingContent = '';
-					if (
-						fullMessage &&
-						fullMessage.content &&
-						Array.isArray(fullMessage.content)
-					) {
-						thinkingContent = claudeService.extractThinkingContent(
-							fullMessage.content,
-						);
-
-						if (thinkingContent) {
-							// Update message with thinking content
-							await Message.update(
-								{
-									thinkingContent,
-									thinkingProgress: 100,
-									thinkingCompletedAt: new Date(),
-									thinkingTokens: Math.round(
-										thinkingContent.length / 4,
-									),
-									thinkingStatus: 'thinking_complete',
-									status: MessageStatus.THINKING_COMPLETE,
-								},
-								{ where: { id: messageId } },
-							);
-
-							// Update stream cache
-							const stream = this.activeStreams.get(messageId);
-							if (stream) {
-								stream.status = MessageStatus.THINKING_COMPLETE;
-								stream.thinkingStatus = 'thinking_complete';
-								stream.thinkingProgress = 100;
-								stream.thinkingContent = thinkingContent;
-								this.activeStreams.set(messageId, stream);
-							}
-
-							// Emit completion
-							websocketService.emitMessageUpdate(
-								chatId,
-								messageId,
-								{
-									status: MessageStatus.THINKING_COMPLETE,
-									thinkingProgress: 100,
-									thinkingComplete: true,
-									hasThinking: true,
-									hasThinkingData: true,
-									thinkingTokens: Math.round(
-										thinkingContent.length / 4,
-									),
-								},
-							);
-
-							logger.info(
-								`[STREAM] Completed thinking phase with ${thinkingContent.length} chars of thinking content`,
-							);
-
-							// Emit event for other components
-							this.emit('thinking:complete', messageId, chatId);
-						}
+					if (fullMessage?.content && Array.isArray(fullMessage.content)) {
+						thinkingContent = claudeService.extractThinkingContent(fullMessage.content);
 					}
 
-					// Transition to response phase
-					await this.transitionToResponsePhase(
-						messageId,
-						chatId,
-						'Thinking phase complete, generating response',
-					);
+					const thinkingTokens = Math.round((thinkingContent?.length || 0) / 4);
+					await Message.update({
+						thinkingContent: thinkingContent || stream?.thinkingContent || '', // Use accumulated if final is empty
+						thinkingProgress: 100,
+						thinkingCompletedAt: new Date(),
+						thinkingTokens: thinkingTokens,
+						thinkingStatus: 'thinking_complete',
+						status: MessageStatus.THINKING_COMPLETE // Mark thinking as done
+					}, { where: { id: messageId } });
+
+					if (stream) {
+						stream.status = MessageStatus.THINKING_COMPLETE;
+						stream.thinkingStatus = 'thinking_complete';
+						stream.thinkingProgress = 100;
+						stream.thinkingContent = thinkingContent || stream.thinkingContent || '';
+						stream.thinkingCompletedAt = Date.now();
+						this.activeStreams.set(messageId, stream);
+					}
+
+					websocketService.emitMessageUpdate(chatId, messageId, {
+						status: MessageStatus.THINKING_COMPLETE,
+						thinkingProgress: 100,
+						thinkingComplete: true,
+						hasThinking: true,
+						hasThinkingData: true,
+						thinkingTokens: thinkingTokens,
+					});
+
+					this.emit('thinking:complete', messageId, chatId);
+					logger.info(`[STREAM] Updated thinking state to complete for ${messageId}.`);
+					// Note: The response generator service should handle the transition to the actual response phase after this.
+				}
+				else {
+					// --- Response Phase Completion ---
+					logger.info(`[STREAM] Response phase API call complete for ${messageId}. Finalizing.`);
+					// This case is handled correctly by the existing completeStream logic.
+					// ResponseGeneratorService loop will call completeStream appropriately.
+					// No direct action needed here in the callback itself, as the calling
+					// function (in ResponseGeneratorService) will process the fullMessage
+					// and then call streamingService.completeStream.
 				}
 			},
 
 			onError: (error) => {
-				logger.error(
-					`[STREAM] Error in ${phase} phase for message ${messageId}:`,
-					error,
-				);
+				logger.error(`[STREAM] Error received in ${phase} phase for message ${messageId}:`, error);
 				this._handleStreamError(messageId, chatId, error);
-
-				// Signal knowledge completion on error to avoid deadlocks
-				if (isKnowledgePhase) {
-					this.signalKnowledgeCompletion(messageId, false).catch(
-						(signalError) => {
-							logger.error(
-								`[STREAM] Error signaling knowledge completion after streaming error: ${signalError}`,
-							);
-						},
-					);
+				// Signal knowledge completion (as failure) if applicable
+				if (isKnowledgePhase || isSynthesisPhase) {
+					// Use the specific signal function which handles cleanup
+					this.signalKnowledgeCompletion(messageId, false).catch(err => {
+						logger.error(`[STREAM] Error signaling knowledge completion after error: ${err}`);
+					});
 				}
-
-				// Emit error event for other components
-				this.emit('error', messageId, chatId, error);
+				this.emit('error', messageId, chatId, error); // Emit generic error
 			},
-
-			// Pass message ID for database updates
-			messageId,
+			messageId, // Pass messageId context
 		};
 	}
 
@@ -700,6 +419,31 @@ class StreamingService extends EventEmitter {
 				}
 			},
 		);
+
+		this.on(
+			'knowledge:phase_update',
+			async (messageId: string, chatId: string, phase: 'knowledge' | 'knowledge_deep' | 'synthesizing', progress: number, label: string, status: MessageStatus) => {
+				logger.info(`[STREAM] Received knowledge:phase_update event for ${messageId}: Phase ${phase}, Progress ${progress}, Status ${status}`);
+				// Update internal tracking and emit WS update
+				const stream = this.activeStreams.get(messageId);
+				if (stream) {
+					stream.phase = phase === 'knowledge_deep' ? MessagePhase.KNOWLEDGE_DEEP : MessagePhase.KNOWLEDGE;
+					stream.status = status;
+					stream.knowledgeProgress = progress;
+					stream.knowledgeSummary = label; // Use summary for label temporarily
+					this.activeStreams.set(messageId, stream);
+				}
+				this.streamingPhases.set(messageId, phase);
+				websocketService.emitMessageUpdate(chatId, messageId, {
+					phase: phase === 'knowledge_deep' ? MessagePhase.KNOWLEDGE_DEEP : MessagePhase.KNOWLEDGE,
+					status: status,
+					knowledgeProgress: progress,
+					knowledgeStatusLabel: label,
+					knowledgePhase: true,
+				});
+			},
+		);
+
 
 		this.on(
 			'thinking:complete',
@@ -1376,7 +1120,6 @@ class StreamingService extends EventEmitter {
 
 	/**
 	 * Signal that knowledge gathering is complete
-	 * This resolves the promise that other components might be waiting on
 	 */
 	async signalKnowledgeCompletion(
 		messageId: string,
@@ -1385,130 +1128,127 @@ class StreamingService extends EventEmitter {
 		logger.info(
 			`[STREAM] Signaling knowledge completion for message ${messageId} (success: ${success})`,
 		);
-
 		try {
-			// Mark knowledge as complete
-			this.knowledgeGatheringComplete.set(messageId, true);
-
-			// Resolve the promise if available
+			this.knowledgeGatheringComplete.set(messageId, true); // Mark as complete regardless of success for cleanup
 			const resolver = this.knowledgeCompletionResolvers.get(messageId);
-			if (resolver) {
-				resolver(success);
-				// Clean up
-				this.knowledgeCompletionResolvers.delete(messageId);
-				this.knowledgeCompletionRejecters.delete(messageId);
-				logger.info(
-					`[STREAM] Knowledge completion promise resolved for message ${messageId}`,
-				);
-			} else {
-				logger.warn(
-					`[STREAM] No knowledge completion resolver found for message ${messageId}`,
-				);
-			}
-		} catch (error) {
-			logger.error(
-				`[STREAM] Error signaling knowledge completion: ${error}`,
-			);
 			const rejecter = this.knowledgeCompletionRejecters.get(messageId);
-			if (rejecter) {
-				rejecter(
-					error instanceof Error ? error : new Error(String(error)),
-				);
-				// Clean up
-				this.knowledgeCompletionResolvers.delete(messageId);
-				this.knowledgeCompletionRejecters.delete(messageId);
+
+			if (success && resolver) {
+				resolver(true);
+			} else if (!success && resolver) {
+				// Resolve with false if specifically unsuccessful but no error
+				resolver(false);
+			} else if (!success && rejecter) {
+				// Reject only if there was an actual error signaled, otherwise resolve(false)
+				// This depends on how errors are propagated. Let's stick to resolve(false) for now.
+				resolver?.(false); // Resolve false if resolver exists
+			} else {
+				logger.warn(`[STREAM] No knowledge completion resolver/rejecter found for ${messageId} or success=${success} mismatch.`);
 			}
+
+			// Clean up maps only after resolving/rejecting
+			this.knowledgeCompletionResolvers.delete(messageId);
+			this.knowledgeCompletionRejecters.delete(messageId);
+			this.knowledgeCompletionPromises.delete(messageId); // Also clear the promise map entry
+
+		} catch (error) {
+			logger.error(`[STREAM] Error signaling knowledge completion: ${error}`);
+			// Ensure cleanup even if signaling fails
+			this.knowledgeCompletionResolvers.delete(messageId);
+			this.knowledgeCompletionRejecters.delete(messageId);
+			this.knowledgeCompletionPromises.delete(messageId);
 		}
 	}
+
 
 	/**
 	 * Wait for knowledge gathering to complete for a message
 	 * This is critical to prevent race conditions between knowledge gathering and response generation
+	 */
+	/**
+	 * Wait for knowledge gathering to complete for a message
 	 */
 	async waitForKnowledgeCompletion(
 		messageId: string,
 		options: KnowledgeWaitOptions = {},
 	): Promise<boolean> {
 		try {
-			// Set defaults for options
 			const timeout = options.timeout || this.KNOWLEDGE_WAIT_TIMEOUT;
 			const checkInterval = options.checkInterval || 1000;
 			const onProgress = options.onProgress;
 
-			// Check if knowledge gathering is needed for this message
-			const knowledgePromise =
-				this.knowledgeCompletionPromises.get(messageId);
-			if (!knowledgePromise) {
-				logger.info(
-					`[STREAM] No knowledge gathering in progress for message ${messageId}`,
-				);
-				return true; // No knowledge gathering needed, continue immediately
+			// If already marked complete, return immediately
+			if (this.knowledgeGatheringComplete.get(messageId) === true) {
+				logger.info(`[STREAM] Knowledge already marked complete for ${messageId}.`);
+				return true; // Or retrieve actual success status if stored
 			}
 
-			logger.info(
-				`[STREAM] Waiting for knowledge gathering to complete for message ${messageId} (timeout: ${timeout}ms)`,
-			);
+			// Check if a promise exists; if not, gathering wasn't initiated or already finished/cleaned up
+			let knowledgePromise = this.knowledgeCompletionPromises.get(messageId);
+			if (!knowledgePromise) {
+				// Double-check DB in case state was lost
+				const msg = await Message.findByPk(messageId, { attributes: ['phase', 'knowledgeProgress'] });
+				if (msg?.phase === MessagePhase.COMPLETE || (msg?.knowledgeProgress && msg.knowledgeProgress >= 100)) {
+					logger.info(`[STREAM] Knowledge completion confirmed via DB for ${messageId}.`);
+					this.knowledgeGatheringComplete.set(messageId, true); // Mark complete locally
+					return true;
+				} else {
+					logger.info(`[STREAM] No knowledge gathering promise found for message ${messageId}, assuming not needed or already done.`);
+					return true;
+				}
+			}
 
-			// Set up progress checking if a progress callback is provided
+			logger.info(`[STREAM] Waiting for knowledge gathering to complete for message ${messageId} (timeout: ${timeout}ms)`);
+
 			let progressInterval: NodeJS.Timeout | null = null;
 			if (onProgress) {
-				progressInterval = setInterval(() => {
+				progressInterval = setInterval(async () => { // Make interval async for DB check
 					try {
 						const stream = this.activeStreams.get(messageId);
-						if (stream && stream.knowledgeProgress !== undefined) {
-							onProgress(stream.knowledgeProgress);
+						let progress = stream?.knowledgeProgress;
+						// Fallback to DB if stream cache unavailable
+						if (progress === undefined) {
+							const msg = await Message.findByPk(messageId, { attributes: ['knowledgeProgress'] });
+							progress = msg?.knowledgeProgress;
+						}
+						if (progress !== undefined) {
+							onProgress(progress);
 						}
 					} catch (error) {
-						logger.error(
-							`[STREAM] Error in progress checking: ${error}`,
-						);
+						logger.error(`[STREAM] Error in progress checking: ${error}`);
 					}
 				}, checkInterval);
 			}
 
-			// Wait for either completion or timeout
 			try {
-				// Create a timeout promise
 				const timeoutPromise = new Promise<boolean>((resolve) => {
 					setTimeout(() => {
-						logger.warn(
-							`[STREAM] Knowledge gathering timed out for message ${messageId}`,
-						);
-						resolve(false);
+						logger.warn(`[STREAM] Knowledge gathering timed out for message ${messageId}`);
+						resolve(false); // Resolve false on timeout
 					}, timeout);
 				});
 
 				// Race the knowledge promise against the timeout
-				const result = await Promise.race([
-					knowledgePromise,
-					timeoutPromise,
-				]);
+				const result = await Promise.race([knowledgePromise, timeoutPromise]);
 
-				// Get knowledge completion status from map (should be true if promise resolved)
-				const isComplete =
-					this.knowledgeGatheringComplete.get(messageId) || result;
-
-				if (isComplete) {
-					logger.info(
-						`[STREAM] Knowledge gathering successfully completed for message ${messageId}`,
-					);
-				} else {
-					logger.warn(
-						`[STREAM] Knowledge gathering did not complete properly for message ${messageId}`,
-					);
+				logger.info(`[STREAM] Knowledge wait completed for ${messageId}. Result: ${result}`);
+				// Update local completion status based on result
+				if (result === true || result === false) { // Check it's boolean result not error
+					this.knowledgeGatheringComplete.set(messageId, true);
 				}
+				return result; // Return true (success) or false (timeout/failure)
 
-				return isComplete;
 			} finally {
-				// Clean up progress interval if it was set
 				if (progressInterval) {
 					clearInterval(progressInterval);
 				}
+				// Do NOT clean up promise/resolvers here, signalKnowledgeCompletion does that.
 			}
 		} catch (error) {
-			logger.error(
-				`[STREAM] Error waiting for knowledge completion: ${error}`,
-			);
+			logger.error(`[STREAM] Error waiting for knowledge completion for ${messageId}: ${error}`);
+			// Ensure completion is marked as false on error and promise is rejected/cleaned up
+			this.knowledgeGatheringComplete.set(messageId, true); // Mark as 'attempted' or 'finished'
+			this.signalKnowledgeCompletion(messageId, false); // Signal failure
 			return false;
 		}
 	}
@@ -1976,16 +1716,11 @@ class StreamingService extends EventEmitter {
 		knowledgeSources: KnowledgeSource[];
 	}> {
 		try {
-			logger.info(
-				`[STREAM] Getting gathered knowledge for message ${messageId}`,
-			);
-
-			// First check in active streams cache for freshest data
+			// logger.debug(`[STREAM] Getting gathered knowledge for message ${messageId}`); // More verbose log
+			// Check active streams cache first
 			const stream = this.activeStreams.get(messageId);
-			if (stream && stream.gatheredKnowledge) {
-				logger.info(
-					`[STREAM] Found knowledge in stream cache: ${stream.gatheredKnowledge.substring(0, 100)}...`,
-				);
+			if (stream?.gatheredKnowledge) {
+				// logger.debug(`[STREAM] Found knowledge for ${messageId} in stream cache.`);
 				return {
 					gatheredKnowledge: stream.gatheredKnowledge,
 					knowledgeSummary: stream.knowledgeSummary || '',
@@ -1993,12 +1728,19 @@ class StreamingService extends EventEmitter {
 				};
 			}
 
-			// If not in cache or incomplete, get from database
-			const message = await Message.findByPk(messageId);
-			if (message && message.gatheredKnowledge) {
-				logger.info(
-					`[STREAM] Found knowledge in database: ${message.gatheredKnowledge.substring(0, 100)}...`,
-				);
+			// Fallback to database
+			const message = await Message.findByPk(messageId, {
+				attributes: ['gatheredKnowledge', 'knowledgeSummary', 'knowledgeSources']
+			});
+			if (message?.gatheredKnowledge) {
+				// logger.debug(`[STREAM] Found knowledge for ${messageId} in database.`);
+				// Optionally update cache if missing
+				if (stream && !stream.gatheredKnowledge) {
+					stream.gatheredKnowledge = message.gatheredKnowledge;
+					stream.knowledgeSummary = message.knowledgeSummary || '';
+					stream.knowledgeSources = message.knowledgeSources || [];
+					this.activeStreams.set(messageId, stream);
+				}
 				return {
 					gatheredKnowledge: message.gatheredKnowledge,
 					knowledgeSummary: message.knowledgeSummary || '',
@@ -2006,20 +1748,11 @@ class StreamingService extends EventEmitter {
 				};
 			}
 
-			// No knowledge found
-			logger.warn(`[STREAM] No knowledge found for message ${messageId}`);
-			return {
-				gatheredKnowledge: '',
-				knowledgeSummary: '',
-				knowledgeSources: [],
-			};
+			// logger.warn(`[STREAM] No gathered knowledge found for message ${messageId}`);
+			return { gatheredKnowledge: '', knowledgeSummary: '', knowledgeSources: [] };
 		} catch (error) {
-			logger.error(`[STREAM] Error getting gathered knowledge: ${error}`);
-			return {
-				gatheredKnowledge: '',
-				knowledgeSummary: '',
-				knowledgeSources: [],
-			};
+			logger.error(`[STREAM] Error getting gathered knowledge for ${messageId}: ${error}`);
+			return { gatheredKnowledge: '', knowledgeSummary: '', knowledgeSources: [] }; // Return empty on error
 		}
 	}
 
@@ -2028,12 +1761,10 @@ class StreamingService extends EventEmitter {
 	 */
 	// Key fix for handleTextChunk in streamingService.ts:
 	// In streamingService.ts
-
 	/**
  * Enhanced handleTextChunk method with proper iteration and accumulation tracking
  * This is the core function that needs fixing to handle the text accumulation properly
  */
-	// In streamingService.ts
 
 	handleTextChunk(
 		messageId: string,
@@ -2456,8 +2187,8 @@ class StreamingService extends EventEmitter {
 				let rebuiltText = historyText;
 				// Use stream.text (last iteration's partial/full text) if available, else use finalTextFromLoop
 				const lastIterText = (stream.text && stream.text.length > 0) ? stream.text : finalTextFromLoop;
-				if(lastIterText && lastIterText.length > 0) {
-					if(rebuiltText.length > 0) rebuiltText += '\n\n' + lastIterText;
+				if (lastIterText && lastIterText.length > 0) {
+					if (rebuiltText.length > 0) rebuiltText += '\n\n' + lastIterText;
 					else rebuiltText = lastIterText;
 				}
 				finalMessageText = checkSource('rebuiltHistory+LastIter', rebuiltText) ?? finalMessageText;

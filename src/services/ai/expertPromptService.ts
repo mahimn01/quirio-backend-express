@@ -200,8 +200,14 @@ ${stageContext ? `\n${stageContext}` : ''}
 5. Include specific observations that demonstrate deep expertise rather than general statements
 6. Present any concerns within a strategic context rather than as isolated problems
 7. End with clear next steps that reflect the client's specific situation
+8. Be very meticulous and verbose is your reasoning, and output overall, do not worry about length.
+9. Tell them what you can do for them next.
 
 Use a warm, authoritative tone that conveys both expertise and authentic interest in client success.
+And no matter what, in your response be EXTREMELY detailed and provide context for every answer and decision provide both explanation, and reasoning, being as detailed as possible, and as granular as one can possibly get for the topic.
+For everything provide granular next steps, exactly what the client should or should not be doing with definitive advice, with extremely logically backed reasoning, which you should explain verbosely, for everything.
+For anything in which you can, provide examples, hypoetheticals, real life scenarios, historical cases, and any other relevant information to support your reasoning.
+Be very meticulous and verbose is your reasoning, and output overall, do not worry about length.
 </response_guidance>
 
 <query>${userQuery}</query>

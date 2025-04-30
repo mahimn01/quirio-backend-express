@@ -1,199 +1,117 @@
 /**
  * @file knowledgeGatheringService.ts
  * Optimized knowledge gathering service for Liora's advanced RAG capabilities
- * Designed for Claude 3.7 Sonnet with extended thinking and parallel tool calls
+ * Uses an iterative, agent-style loop for dynamic knowledge retrieval via tools,
+ * followed by a synthesis step. Designed for Claude 3.7 Sonnet.
  */
 
 import logger from '../../lib/logger';
 import { v4 as uuidv4 } from 'uuid';
-import { Message as MessageModel } from '../../models/message.model';
+import { Message as MessageModel, MessagePhase } from '../../models/message.model';
 import { KnowledgeSource, MessageStatus } from '../../models/message.model';
-import { getKnowledgeTools } from './tools/definitions';
+import { getKnowledgeTools } from './tools/definitions'; // Knowledge-specific tools
 import { convertAttachmentsToClaudeFormat } from './utils/attachmentHandler';
 import { formatMessagesWithAttachments } from './formatters/messageFormatter';
 import websocketService from '../websocketService';
-import streamingService from '../streamingService';
-import { claudeService } from './claudeService';
+// Removed import for streamingService as it's not directly used here;
+// DB/WS updates are handled directly or via claudeService internal mechanisms if applicable.
+import { claudeService } from './claudeService'; // Use the provided claudeService
 import { ClientDetails } from '../client/types';
 import { IntentClassification } from './intentClassificationService';
-import handleToolCalls from './tools/handlers'; // Import the central tool handler
-import { ToolResult } from './types'; // Import ToolResult if not already present
+import handleToolCalls from './tools/handlers'; // Central tool handler
+import { ToolResult } from './types'; // Central ToolResult type
 
-// Import types
+// Import types from central types definition
 import {
 	MessageAttachment,
 	ChatCompletionMessageParam,
-	StreamingOptions,
-	ClaudeToolCall,
-	ThinkingProgress,
+	StreamingOptions, // Keep for handleToolCalls if needed, but loop uses direct claudeService calls
+	ClaudeToolCall, // Keep for handling tool calls
+	ThinkingProgress, // Keep for potential future use
+	ClaudeResponse, // Type for Claude API response
 } from './types';
 
-// Knowledge gathering phase definitions with optimized prompts for parallel tool execution
-const KNOWLEDGE_GATHERING_PHASES = [
-	{
-		name: 'Initial Knowledge Exploration',
-		description:
-			'Broad exploration of key knowledge areas related to the query',
-		// Updated prompt to encourage parallel tool calls
-		prompt: `You are an expert real estate knowledge gathering system operating in the Initial Exploration phase.
+// --- Prompts for Iterative Knowledge Gathering ---
 
-Your task is to IDENTIFY and GATHER ESSENTIAL BASELINE INFORMATION needed to understand the user's query context.
-USE ONLY THE AVAILABLE KNOWLEDGE TOOLS TO GATHER INFORMATION - DO NOT GENERATE A RESPONSE YET.
+// **ENHANCED INITIAL PROMPT:** More forceful instructions, example queries
+const INITIAL_GATHERING_PROMPT = `You are Liora's specialized knowledge gathering assistant. Your SOLE TASK in this first turn is to INITIATE information gathering for the user's query by making MULTIPLE parallel tool calls to 'retrieve_real_estate_knowledge'. DO NOT WRITE ANY CONVERSATIONAL TEXT.
 
 USER QUERY: "{query}"
 INTENT: {intent}
 TRANSACTION STAGE: {stage}
 CLIENT CONTEXT: {clientContext}
 
-KNOWLEDGE GATHERING INSTRUCTIONS:
-1. Identify 3-5 CORE KNOWLEDGE AREAS crucial for addressing this query.
-2. For each area, formulate a PRECISE question suitable for the 'query' parameter of the 'retrieve_real_estate_knowledge' tool.
-3. **CRITICAL: In this single response, you MUST generate AT LEAST 3 distinct tool calls simultaneously using 'retrieve_real_estate_knowledge' to cover these core areas. Generate all required tool calls NOW.**
-4. Focus on FACTUAL INFORMATION relevant to the query's core subject (e.g., market basics, property type definitions, key location stats).
-5. Use appropriate parameters like 'documentType' or 'location' if clearly specified or implied in the user query or context.
-6. For each tool call, ensure the 'query' parameter contains a specific question. DO NOT call the tool without a specific 'query'.
+AVAILABLE TOOLS:
+{tool_descriptions}
 
-RECOMMENDED PARALLEL TOOL CALL STRUCTURE:
-- Tool 1: Focus on market overview/context
-- Tool 2: Focus on specific property details/requirements
-- Tool 3: Focus on relevant regulations/requirements
-- Tool 4: Focus on financial/investment aspects (if applicable)
-- Tool 5: Focus on local area information (if location is specified)
+INITIAL GATHERING INSTRUCTIONS:
+1.  Analyze the user query, intent, and context carefully.
+2.  Identify **3-5 distinct key pieces of specific information** needed to form a baseline understanding.
+3.  **CRITICAL:** Generate **multiple (3-5) parallel tool calls** using 'retrieve_real_estate_knowledge' simultaneously in this response.
+4.  **For EACH tool call, formulate a SPECIFIC, DETAILED question in the "query" parameter.**
+    *   GOOD Example Query: "What were the median home prices in Austin, TX for Q1 2024?"
+    *   BAD Example Query: "Find market info for Austin" <-- TOO GENERIC!
+    *   BAD Example Query: "" <-- EMPTY IS INVALID!
+5.  Strategically use parameters like 'documentType', 'location', 'precisenessLevel' etc., varying them across calls to gather diverse information efficiently.
+6.  **ABSOLUTELY NO conversational text or summaries.** Your output MUST contain ONLY the tool call requests.`;
 
-FORMAT YOUR FINDINGS WITH CLEAR HEADERS and STRUCTURE for easy synthesis in later phases.
-DO NOT provide opinions, advice, or conclusions - focus ONLY on requesting factual information via tool calls.`,
-		maxTools: 5, // Allows up to 5 parallel calls
-		maxTokens: 8000,
-		temperature: 0.2,
-		enableExtendedThinking: false,
-	},
-	{
-		name: 'Deep Knowledge Exploration',
-		description:
-			'In-depth research based on initial findings to fill knowledge gaps',
-		// Updated prompt for parallel tool calls with extended thinking
-		prompt: `You are an expert real estate knowledge gathering system operating in the Deep Knowledge Exploration phase.
+// **ENHANCED ITERATIVE PROMPT:** Clearer instructions on using previous results and signaling completion
+const ITERATIVE_GATHERING_PROMPT = `Based on the original query ("{query}"), client context ("{clientContext}"), and the tool results provided in the previous turn (see message history):
 
-Your task is to CONDUCT TARGETED, IN-DEPTH RESEARCH based on initial findings to build a comprehensive knowledge base.
-USE KNOWLEDGE TOOLS STRATEGICALLY to gather detailed, specific information addressing gaps identified from the initial exploration.
+ITERATIVE GATHERING INSTRUCTIONS:
+1.  **Analyze Previous Results:** Review the content retrieved in the last turn. Identify specific knowledge gaps, ambiguities, or areas needing more detail relative to the original query. Note any tool calls that failed or returned no results.
+2.  **Decide Next Steps:**
+    *   **If More Specific Info Needed:** Formulate 1-3 NEW, highly targeted questions to fill ONLY the identified gaps. Generate simultaneous 'retrieve_real_estate_knowledge' tool calls with these precise "query" parameters. Focus ONLY on getting the missing pieces. DO NOT repeat previous successful queries unless refining them significantly. Address any previous tool failures by retrying with a modified, valid query if appropriate. **Output ONLY the new tool calls.**
+    *   **If Sufficient Info Gathered OR Cannot Proceed:** Respond with **NO tool calls and NO text**. An empty response signals completion of the gathering phase. Do this if all necessary information seems present OR if previous tool calls consistently failed (e.g., due to invalid queries you couldn't fix) and you cannot gather more.
+3.  **CRITICAL:** Your purpose is ONLY to request *additional specific* information via tool calls OR signal completion. **DO NOT summarize, synthesize, or write any conversational text.**`;
+
+// **ENHANCED SYNTHESIS PROMPT:** (Minor refinement for clarity)
+const SYNTHESIS_PROMPT = `You are an expert real estate knowledge synthesis system. Your task is to extract and organize the key factual information from the provided tool results relevant to the user's query.
 
 USER QUERY: "{query}"
 INTENT: {intent}
 TRANSACTION STAGE: {stage}
 CLIENT CONTEXT: {clientContext}
 
-INITIAL KNOWLEDGE GATHERED:
-{initialKnowledge}
-
-TARGETED RESEARCH QUERIES (Examples - Adapt or create better ones based on actual gaps):
-{targetedQueries}
-
-RECOMMENDED DOCUMENT TYPES FOR THIS INTENT:
-{documentTypes}
-
-DEEP KNOWLEDGE GATHERING INSTRUCTIONS:
-1. **Analyze the INITIAL KNOWLEDGE GATHERED and IDENTIFY specific knowledge gaps** or areas needing more detail relative to the USER QUERY.
-2. Based on these gaps, **formulate 5-8 precise, targeted questions.** These questions will be used as the 'query' parameter in your tool calls.
-3. **CRITICAL REQUIREMENT: In this single response, you MUST generate MULTIPLE (aim for 5-8) distinct tool calls simultaneously using 'retrieve_real_estate_knowledge'. Each tool call MUST address a specific identified knowledge gap.**
-4. **For EVERY tool call, provide a specific, targeted question in the 'query' parameter.** DO NOT make calls with a missing or generic 'query'.
-5. **Vary your tool call parameters** strategically for each call to gather diverse information:
-    - Use DIFFERENT relevant 'documentType' values (e.g., 'market_report', 'legal', 'listing').
-    - Adjust 'precisenessLevel' ('high' for specific facts, 'medium'/'low' for context).
-    - Include specific 'location' or 'propertyParameters' when relevant to the gap being addressed.
-    - Use 'topicFilters' or 'keywordFilters' for fine-grained searching if applicable.
-6. Focus on gathering SPECIFIC DATA POINTS, REQUIREMENTS, TRENDS, or COMPARATIVE DATA needed to fully answer the original user query.
-7. Structure the gathered information clearly, noting the source implicitly via the tool call results.
-
-PARALLEL KNOWLEDGE GATHERING STRATEGY:
-- Make all tool calls in parallel within this SINGLE response
-- Do not wait for the results of one tool call before deciding to make another
-- Ensure each tool call targets a different knowledge gap or information need
-- Distribute your tool calls across different aspects of the query
-
-**DO NOT summarize or provide conclusions yet.** Your SOLE TASK in this turn is to request the detailed information needed by generating multiple, specific tool calls. Ensure all calls are generated NOW in this response.`,
-		maxTools: 8, // Allows up to 8 parallel calls
-		maxTokens: 16000,
-		temperature: 0.4, // Slightly increased temperature to encourage diverse calls
-		enableExtendedThinking: true,
-		thinkingBudget: 16000,
-	},
-	{
-		name: 'Knowledge Synthesis and Integration',
-		description:
-			'Organizing and synthesizing gathered information into a coherent knowledge base',
-		// Updated prompt with extended thinking for synthesis
-		prompt: `You are an expert real estate knowledge system operating in the Knowledge Synthesis phase.
-
-Your task is to ORGANIZE and SYNTHESIZE all gathered information from previous phases into a structured, comprehensive knowledge base.
-This phase is CRITICAL - your synthesis will directly inform the final response to the user.
-
-USER QUERY: "{query}"
-INTENT: {intent}
-TRANSACTION STAGE: {stage}
-CLIENT CONTEXT: {clientContext}
-
-ALL KNOWLEDGE GATHERED:
-{allKnowledge}
+--- GATHERED TOOL RESULTS (Raw data from successful knowledge tool calls) ---
+{allToolResults}
+--- END OF TOOL RESULTS ---
 
 SYNTHESIS INSTRUCTIONS:
-1. Review ALL KNOWLEDGE GATHERED meticulously.
-2. CREATE A STRUCTURED KNOWLEDGE BASE organizing the information logically (e.g., by topic, relevance to query).
-3. IDENTIFY and HIGHLIGHT KEY INSIGHTS, facts, and data points that directly address the user's query.
-4. INTEGRATE information from different sources/tool calls to form a cohesive understanding. Connect related points.
-5. IDENTIFY and NOTE any contradictions, uncertainties, or gaps remaining in the gathered information.
-6. Ensure all significant facts implicitly reference their origin (based on the structure of {allKnowledge}). Use [Source: Tool Result - Specific Topic/Document Type] format where helpful for clarity ONLY if the raw data doesn't make it obvious.
-7. PRIORITIZE information most relevant to the user's specific situation and query.
-8. **DO NOT MAKE ADDITIONAL TOOL CALLS unless a critical piece of information, absolutely essential for answering the core query, is clearly missing from {allKnowledge}. If you must make a call, limit it to 1-2 highly targeted requests.**
-9. Create a concise EXECUTIVE SUMMARY (200-300 words) of the most critical findings and insights.
-
-EXTENDED THINKING APPROACH FOR SYNTHESIS:
-- Take time to deeply analyze the complex relationships between different pieces of information
-- Consider how various data points may complement or contradict each other
-- Identify patterns and trends across multiple sources
-- Evaluate the reliability and relevance of each piece of information
-- Connect insights from different domains (e.g., market data with financial implications)
-- Structure your thinking to build a coherent "big picture" from diverse information sources
-
-FORMAT YOUR SYNTHESIS CLEARLY (example sections):
-- EXECUTIVE SUMMARY: Key findings.
-- DETAILED KNOWLEDGE: Organized by topic (e.g., Market Conditions, Property Specifics, Financial Aspects, Legal Considerations).
-- KEY DATA POINTS: Bulleted list of important numbers/stats.
-- UNCERTAINTIES/GAPS: Note any remaining issues.
-
-Your output should be a well-structured body of synthesized text, ready to be used for generating the final response. Do not add conversational filler.`,
-		maxTools: 2, // Limit tool calls in synthesis phase
-		maxTokens: 32000, // Allow large context for synthesis
-		temperature: 0.5,
-		enableExtendedThinking: true,
-		thinkingBudget: 24000,
-	},
-];
+1.  Review the provided tool results. Focus ONLY on the 'content' within successful results.
+2.  Extract the most important facts, data points, and descriptions directly answering or relating to the user's original query: "{query}".
+3.  Organize the extracted information logically using clear markdown headings (e.g., ## Key Form Details, ## Transaction Stages). Keep it concise.
+4.  If results provide conflicting information, note it briefly (e.g., "Note: Source A states X, while Source B states Y."). Do not elaborate extensively.
+5.  Maintain factual accuracy based *only* on the provided results. Do not add external information, opinions, or assumptions. Do not interpret heavily.
+6.  **DO NOT** create an "Executive Summary" unless there are more than 5 substantial result sections.
+7.  **DO NOT** include conversational filler, greetings, or apologies. Output ONLY the organized factual information. If no relevant information was found in the results, output only the text: "No specific details were found in the retrieved documents regarding the query."`;
 
 /**
- * Enhanced knowledge gathering service with improved multi-phase knowledge collection
- * and deep integration with Claude 3.7's extended thinking capabilities and parallel tool execution
+ * Knowledge Gathering Service using an iterative, agent-style loop.
  */
-export class knowledgeGatheringService {
+export class KnowledgeGatheringService {
 	private knowledgeTools: any[];
-	private claudeContextLimit: number = 100000; // Character limit for Claude context
+	// Context limit is mainly relevant for the prompt, not strictly enforced here
+	private claudeContextLimit: number = 180000; // Use a realistic limit (Sonnet 3.5 is 200k)
 
 	constructor() {
-		this.knowledgeTools = getKnowledgeTools();
-		logger.info('Enhanced Knowledge Gathering Service initialized');
+		this.knowledgeTools = getKnowledgeTools(); // Load knowledge-specific tools
+		logger.info(
+			'Iterative Knowledge Gathering Service (Agent Style) initialized',
+		);
 	}
 
 	/**
-	 * Execute the enhanced knowledge gathering process with multiple phases
-	 * and extended thinking integration, optimized for parallel tool execution
+	 * Executes the knowledge gathering process using an iterative loop and final synthesis.
 	 *
-	 * @param userQuery The user's query text
-	 * @param intentData Intent classification information
-	 * @param attachments Optional message attachments for context
-	 * @param chatId The current chat ID
-	 * @param threadId The current thread ID
-	 * @param messageId The current message ID
-	 * @param clientDetails Optional client profile information
-	 * @returns The gathered knowledge, sources, and tool results
+	 * @param userQuery The user's query text.
+	 * @param intentData Intent classification information.
+	 * @param attachments Optional message attachments for context.
+	 * @param chatId The current chat ID for websocket updates.
+	 * @param threadId The current thread ID (might be same as chatId).
+	 * @param messageId The current message ID for DB updates and tracking.
+	 * @param clientDetails Optional client profile information.
+	 * @returns A promise resolving to the gathered knowledge, sources, results, and summary.
 	 */
 	async gatherKnowledgeForQuery(
 		userQuery: string,
@@ -204,592 +122,535 @@ export class knowledgeGatheringService {
 		messageId: string,
 		clientDetails?: ClientDetails | null,
 	): Promise<{
-		gatheredKnowledge: string;
-		knowledgeSources: KnowledgeSource[];
-		toolResults: ToolResult[]; // Use ToolResult type here
-		knowledgeSummary: string;
+		gatheredKnowledge: string; // Synthesized knowledge text
+		knowledgeSources: KnowledgeSource[]; // Structured sources derived from results
+		toolResults: ToolResult[]; // Raw tool results from all iterations
+		knowledgeSummary: string; // Summary extracted from synthesis
 	}> {
 		const requestId = uuidv4().substring(0, 8);
 		const startTime = Date.now();
 		logger.info(
-			`[${requestId}] Starting enhanced knowledge gathering for query: "${userQuery.substring(0, 50)}..."`,
+			`[${requestId}] Starting iterative knowledge gathering for message ${messageId}, query: "${userQuery.substring(0, 50)}..."`,
 		);
 
+		// --- State Initialization ---
+		let allToolResults: ToolResult[] = [];
+		let allKnowledgeSources: KnowledgeSource[] = [];
+		let knowledgeSummary = '';
+		let synthesizedKnowledge = ''; // Will hold the final synthesized text
+		let currentPhase = MessagePhase.KNOWLEDGE;
+		let knowledgeProgress = 0;
+		const MAX_TOOL_CHAIN_ITERATIONS = 6; // Adjusted max iterations for gathering
+
 		try {
-			// Initialize knowledge tracking
-			let accumulatedKnowledgeText = ''; // Stores text output from LLM phases
-			let allKnowledgeSources: KnowledgeSource[] = []; // Stores structured sources
-			let allToolResults: ToolResult[] = []; // Stores raw tool results for potential re-prompting (if looping added later)
-			let knowledgeSummary = ''; // Final summary from synthesis phase
-
-			// Initialize phase state tracking
-			const phaseState = {
-				phaseHistory: [] as string[],
-				phaseStartTime: Date.now(),
-				totalKnowledgeChars: 0,
-				phaseCompletionStatus: {} as Record<string, boolean>,
-				phaseTimeouts: {} as Record<string, NodeJS.Timeout>,
-				cancelledPhases: new Set<string>(),
-				extractedEntities: new Set<string>(),
-				extractedConcepts: new Set<string>(),
-				extractedQuestions: new Set<string>(),
-				topicPriorities: new Map<string, number>(),
-				// New tracking for parallel tool calls
-				parallelToolCalls: {
-					initialPhase: 0,
-					deepPhase: 0,
-					synthesisPhase: 0,
-				},
-			};
-
-			// Initialize knowledge gathering metrics
+			// Initial progress update
 			await this.updateKnowledgeProgress(
 				messageId,
+				chatId,
 				0,
 				'Starting knowledge gathering',
+				currentPhase,
+				MessageStatus.GATHERING, // Initial status
 			);
 
-			// Try to resume from previous gathering if available
-			let startPhaseIndex = 0;
-			const recoveryInfo = await this.attemptRecovery(messageId);
+			// Prepare context and tools
+			const clientContextStr = this.formatClientContext(clientDetails);
+			const toolDescriptions = this.knowledgeTools
+				.map((t) => `- ${t.name}: ${t.description}`) // Simple list format
+				.join('\n');
+			const claudeTools = claudeService.convertToolsToClaudeFormat(
+				this.knowledgeTools,
+				'knowledge', // Assuming tool definitions have a 'toolType' property
+			);
 
-			if (recoveryInfo.canRecover) {
-				startPhaseIndex = recoveryInfo.phaseIndex;
-				accumulatedKnowledgeText = recoveryInfo.knowledge; // Recover raw text
-				allKnowledgeSources = recoveryInfo.sources; // Recover structured sources
-				// We might lose toolResults on recovery unless explicitly saved/recovered
-				logger.info(
-					`[${requestId}] Recovered from previous knowledge gathering at phase ${startPhaseIndex + 1} with ${accumulatedKnowledgeText.length} chars of knowledge text`,
-				);
+			// Prepare initial prompt
+			const initialPromptText = INITIAL_GATHERING_PROMPT.replace(
+				'{query}',
+				userQuery,
+			)
+				.replace('{intent}', intentData.primaryIntent || 'unknown')
+				.replace(
+					'{stage}',
+					intentData.transactionStage || 'not_applicable',
+				)
+				.replace('{clientContext}', clientContextStr)
+				.replace('{tool_descriptions}', toolDescriptions);
+
+			// Process attachments if any (convert them to Claude format)
+			let attachmentContent: any[] = [];
+			if (attachments && attachments.length > 0) {
+				try {
+					attachmentContent =
+						await convertAttachmentsToClaudeFormat(attachments);
+				} catch (error) {
+					logger.error(
+						`[${requestId}] Error processing attachments: ${error}`,
+					);
+					// Decide how to handle: continue without attachments or throw?
+					// Continuing without for now.
+				}
 			}
 
-			// Format client context for knowledge gathering
-			const clientContextStr = this.formatClientContext(clientDetails);
+			// Format initial message(s) with attachments
+			// Place the detailed prompt in the first user message.
+			let initialMessages: ChatCompletionMessageParam[] = [
+				{ role: 'user', content: initialPromptText },
+			];
+			initialMessages = formatMessagesWithAttachments(
+				initialMessages,
+				attachmentContent,
+			);
 
-			// Process each knowledge gathering phase sequentially
-			for (
-				let phaseIndex = startPhaseIndex;
-				phaseIndex < KNOWLEDGE_GATHERING_PHASES.length;
-				phaseIndex++
+
+			// --- Prepare for Iterative Loop ---
+			let currentMessagesForLoop: ChatCompletionMessageParam[] = initialMessages;
+			let toolChainIteration = 0;
+			let shouldContinueToolChain = true;
+
+			const baseApiParams: Omit<
+				Parameters<typeof claudeService.streamMessage>[0],
+				'messages'
+			> = {
+				model: process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219',
+				max_tokens: 4096, // Max tokens for the gathering *turn* (mainly tool calls + maybe short text)
+				system: `You are an iterative knowledge gathering assistant for a real estate AI named Liora. Your sole purpose in this phase is to use the available knowledge tools to collect all necessary information required to eventually answer the user's query: "${userQuery}". Follow the instructions in the user messages precisely. Focus ONLY on identifying information gaps and requesting information via parallel tool calls. Do NOT generate conversational text or summaries until the final synthesis phase (which is handled separately). Signal completion by making NO tool calls.`,
+				temperature: 0.2, // Lower temp for more deterministic tool calling
+				tools: claudeTools.length > 0 ? claudeTools : undefined,
+				// No 'thinking' needed for the gathering loop itself usually
+			};
+
+			logger.info(
+				`[${requestId}] Starting iterative knowledge gathering loop (Max iterations: ${MAX_TOOL_CHAIN_ITERATIONS}).`,
+			);
+
+			// --- Iterative Tool Calling Loop ---
+			while (
+				shouldContinueToolChain &&
+				toolChainIteration < MAX_TOOL_CHAIN_ITERATIONS
 			) {
-				const phase = KNOWLEDGE_GATHERING_PHASES[phaseIndex];
-				const currentPhaseStartTime = Date.now(); // Track start time for this specific phase
-
-				// Skip if phase was already completed in a previous run
-				if (phaseState.phaseCompletionStatus[phase.name]) {
-					logger.info(
-						`[${requestId}] Skipping already completed phase ${phase.name}`,
-					);
-					continue;
-				}
-
-				// Set up phase execution
-				phaseState.phaseStartTime = currentPhaseStartTime; // Use current phase start time for heartbeat
-				// Setup phase heartbeat monitoring
-				this.setupPhaseHeartbeat(
-					phase.name,
-					phaseState,
-					messageId,
-					requestId,
-					phaseIndex
+				toolChainIteration++;
+				currentPhase =
+					toolChainIteration === 1
+						? MessagePhase.KNOWLEDGE
+						: MessagePhase.KNOWLEDGE_DEEP;
+				knowledgeProgress = Math.min(
+					80, // Cap progress during gathering phase
+					Math.floor(
+						(toolChainIteration / MAX_TOOL_CHAIN_ITERATIONS) * 80,
+					),
 				);
+				const currentStatus =
+					toolChainIteration === 1
+						? MessageStatus.GATHERING
+						: MessageStatus.GATHERING_DEEP;
 
-				// Update message with current phase progress
-				const phaseProgress = Math.floor(
-					(phaseIndex / KNOWLEDGE_GATHERING_PHASES.length) * 100,
+				logger.info(
+					`[${requestId}] Starting knowledge gathering iteration #${toolChainIteration}`,
 				);
 				await this.updateKnowledgeProgress(
 					messageId,
-					phaseProgress,
-					`Starting: ${phase.name}`,
-				);
-				await this.updateMessageStatus(
-					messageId,
 					chatId,
-					this.getPhaseStatus(phaseIndex),
+					knowledgeProgress,
+					`Gathering iteration ${toolChainIteration}`,
+					currentPhase,
+					currentStatus,
 				);
 
-				logger.info(
-					`[${requestId}] Starting knowledge gathering phase: ${phase.name} (${phaseIndex + 1}/${KNOWLEDGE_GATHERING_PHASES.length})`,
-				);
- 
-				// Prepare prompt with dynamic replacements
-				let phasePrompt = phase.prompt
-					.replace('{query}', userQuery)
-					.replace('{intent}', intentData.primaryIntent)
-					.replace(
-						'{stage}',
-						intentData.transactionStage || 'not_applicable',
-					)
-					.replace('{clientContext}', clientContextStr);
-
-				// Add dynamic content based on phase
-				if (phase.name === 'Deep Knowledge Exploration') {
-					const initialKnowledgeForPrompt = this.truncateForPrompt(
-						accumulatedKnowledgeText,
-						4000,
-					);
-					phasePrompt = phasePrompt.replace(
-						'{initialKnowledge}',
-						initialKnowledgeForPrompt ||
-							'No initial knowledge gathered yet.',
-					);
-
-					const targetedQueries = this.generateTargetedQueries(
-						userQuery,
-						initialKnowledgeForPrompt,
-						intentData,
-					);
-					phasePrompt = phasePrompt.replace(
-						'{targetedQueries}',
-						targetedQueries
-							.map((q, i) => `${i + 1}. "${q}"`)
-							.join('\n') || 'No specific queries generated.',
-					);
-
-					const documentTypes = this.getDocumentTypesByIntent(
-						intentData.primaryIntent,
-					);
-					phasePrompt = phasePrompt.replace(
-						'{documentTypes}',
-						documentTypes.map((type) => `- ${type}`).join('\n') ||
-							'No recommended types.',
-					);
-				} else if (
-					phase.name === 'Knowledge Synthesis and Integration'
-				) {
-					phasePrompt = phasePrompt.replace(
-						'{allKnowledge}',
-						this.truncateForPrompt(
-							accumulatedKnowledgeText,
-							12000,
-						) || // Increase context for synthesis
-							'No knowledge gathered in previous phases.',
-					);
-				}
-
-				// Prepare system message for this phase
-				// Refined system messages with clear instructions for each phase
-				let phaseSystemMessage = `You are in the ${phase.name} knowledge gathering phase.`;
-				
-				if (phase.name === 'Initial Knowledge Exploration') {
-					phaseSystemMessage = `You are in the Initial Knowledge Exploration phase. Your task is to generate MULTIPLE tool calls in parallel to gather baseline information for the user query: "${userQuery}". 
-
-IMPORTANT INSTRUCTION: Generate AT LEAST 3-5 tool calls simultaneously in a SINGLE response. Do not wait for results from one call before making others. Distribute your tool calls to cover different aspects of the query.
-
-Follow the detailed instructions in the user message. Do NOT answer the query directly. Focus ONLY on generating the required parallel tool calls.`;
-				}
-				else if (phase.name === 'Deep Knowledge Exploration') {
-					phaseSystemMessage = `You are in the Deep Knowledge Exploration phase. Your task is to identify knowledge gaps based on the INITIAL KNOWLEDGE provided, and generate MULTIPLE specific tool calls in parallel to fill ONLY those gaps.
-
-IMPORTANT INSTRUCTION: Generate 5-8 tool calls simultaneously in a SINGLE response. Each tool call should address a different knowledge gap. Do not wait for results between calls.
-
-Follow the instructions in the user message precisely. Do NOT attempt to answer the user's query directly. Focus SOLELY on generating the required parallel tool calls.`;
-				}
-				else if (phase.name === 'Knowledge Synthesis and Integration') {
-					phaseSystemMessage = `You are in the Knowledge Synthesis and Integration phase. Your task is to synthesize the provided knowledge into a structured knowledge base according to the instructions in the user message.
-
-IMPORTANT: Use extended thinking to deeply analyze relationships between information pieces, identify patterns across sources, and build a coherent "big picture".
-
-Avoid making tool calls unless absolutely critical information is missing. Your output should be the synthesized text ONLY.`;
-				}
-
-				// Add parallel tool use instruction for relevant phases
-				if (phase.name !== 'Knowledge Synthesis and Integration') {
-					phaseSystemMessage += `\n\n# PARALLEL TOOL USE INSTRUCTIONS
-When using the 'retrieve_real_estate_knowledge' tool:
-1. Generate MULTIPLE tool calls in a SINGLE response
-2. Make each call specific and targeted to different aspects of the information need
-3. Vary parameters between calls (documentType, precisenessLevel, etc.)
-4. Do NOT wait for the result of one call before making others
-5. Aim for comprehensive coverage through parallel, specialized calls`;
-				}
-
-				// Prepare messages for Claude
-				const phaseMessages = [
-					{
-						role: 'user', // Put the detailed prompt in the user message
-						content: phasePrompt,
-					},
-				];
-
-				// Process attachments for context (handled by formatMessagesWithAttachments)
-				let attachmentBlocks: any[] = [];
-				if (attachments && attachments.length > 0) {
-					try {
-						attachmentBlocks =
-							await convertAttachmentsToClaudeFormat(attachments);
-					} catch (error) {
-						logger.error(
-							`[${requestId}] Error processing attachments for phase ${phase.name}:`,
-							error,
-						);
-					}
-				}
-
-				// Format messages with attachments if any
-				const claudeMessages = formatMessagesWithAttachments(
-					phaseMessages as ChatCompletionMessageParam[],
-					attachmentBlocks,
-				);
-
-				// Convert knowledge tools to Claude format
-				const claudeTools = claudeService.convertToolsToClaudeFormat(
-					this.knowledgeTools,
-					'knowledge', // Specify tool type if your definition includes it
-				);
-
-				// Prepare API parameters
-				const apiParams: any = {
-					model:
-						process.env.CLAUDE_MODEL ||
-						'claude-3-7-sonnet-20250219',
-					max_tokens: phase.maxTokens,
-					messages: claudeMessages, // Use the formatted messages
-					system: phaseSystemMessage, // Use the specific system message
-					temperature: phase.temperature,
-					tools: claudeTools.length > 0 ? claudeTools : undefined,
-				};
-
-				// Enable extended thinking if needed
-				if (phase.enableExtendedThinking && phase.thinkingBudget) {
-					apiParams.thinking = {
-						type: 'enabled',
-						budget_tokens: phase.thinkingBudget,
-					};
-					logger.info(
-						`[${requestId}] Enabling extended thinking for ${phase.name} with budget ${phase.thinkingBudget} tokens`,
-					);
-				}
-
-				// Track knowledge and tool results for this specific phase run
-				let phaseGeneratedText = '';
-				let phaseToolCallsRequested: ClaudeToolCall[] = [];
-				let phaseToolResultsExecuted: ToolResult[] = []; // Store results from handleToolCalls
-
-				// Enhanced streaming options for this phase with parallel tool support
-				const enhancedStreamingOptions: StreamingOptions = {
-					// Use existing messageId
-					messageId,
-					enableExtendedThinking: phase.enableExtendedThinking,
-					thinkingBudget: phase.thinkingBudget,
-
-					onStart: () => {
-						logger.info(
-							`[${requestId}] Claude API call started for phase: ${phase.name}`,
-						);
-						this.updateMessageStatus(
-							messageId,
-							chatId,
-							this.getPhaseStatus(phaseIndex),
-						);
-					},
-					onChunk: (chunk: string, fullText: string) => {
-						phaseGeneratedText = fullText; // Capture any text generated by the LLM in this phase
-						// Optionally update progress based on text length if needed
-						const progress = this.calculatePhaseProgress(
-							phase.name,
-							phaseState,
-							phaseIndex,
-							phaseGeneratedText.length,
-						);
-						this.updateKnowledgeProgress(
-							messageId,
-							progress,
-							`${phase.name} - generating (${progress}%)`,
-						);
-					},
-					onToolCall: (toolCall) => {
-						phaseToolCallsRequested.push(toolCall); // Collect requested calls
-						
-						// Track parallel tool call metrics
-						if (phase.name === 'Initial Knowledge Exploration') {
-							phaseState.parallelToolCalls.initialPhase++;
-						} else if (phase.name === 'Deep Knowledge Exploration') {
-							phaseState.parallelToolCalls.deepPhase++;
-						} else if (phase.name === 'Knowledge Synthesis and Integration') {
-							phaseState.parallelToolCalls.synthesisPhase++;
-						}
-						
-						logger.info(
-							`[${requestId}] Phase ${phase.name}: Knowledge tool call requested: ${toolCall.name} (ID: ${toolCall.id}) - Total calls in this phase: ${phaseToolCallsRequested.length}`,
-						);
-						// Log input for debugging the empty call issue
-						logger.debug(
-							`[${requestId}] Tool call input for ${toolCall.id}: ${JSON.stringify(toolCall.input)}`,
-						);
-
-						this.updateMessageWithKnowledgeTool(
-							messageId,
-							chatId,
-							toolCall,
-							false, // isComplete = false
-						);
-					},
-					onToolCallUpdate: (toolCall) => {
-						// Update the tracked tool call if it exists
-						const index = phaseToolCallsRequested.findIndex(tc => tc.id === toolCall.id);
-						if (index >= 0) {
-							phaseToolCallsRequested[index] = {
-								...phaseToolCallsRequested[index],
-								...toolCall,
-								status: 'in_progress'
-							};
-						}
-						
-						logger.debug(
-							`[${requestId}] Tool call ${toolCall.id} updated with additional input`,
-						);
-					},
-					onToolCallComplete: (toolCall) => {
-						// This is now less important as handleToolCalls will be used for bulk processing,
-						// but we still want to track completions for UI updates
-						logger.debug(
-							`[${requestId}] Tool call ${toolCall.id} stream complete, waiting for execution`,
-						);
-						
-						// Update the tracked tool call status
-						const index = phaseToolCallsRequested.findIndex(tc => tc.id === toolCall.id);
-						if (index >= 0) {
-							phaseToolCallsRequested[index] = {
-								...phaseToolCallsRequested[index],
-								...toolCall,
-								status: 'ready_for_execution'
-							};
-						}
-					},
-					onThinkingProgress: (progress: ThinkingProgress) => {
-						if (phase.enableExtendedThinking) {
-							logger.info(
-								`[${requestId}] ${phase.name} thinking progress: ${progress.progress}% (${progress.status})`,
-							);
-							// Update DB via claudeService's internal handling using messageId
-							// Also update the UI with thinking progress
-							websocketService.emitMessageUpdate(chatId, messageId, {
-								thinkingProgress: progress.progress,
-								thinkingStatus: progress.status,
-								phaseInfo: phase.name
-							});
-						}
-					},
-					onThinkingChunk: (chunk, fullThinking) => {
-						if (phase.enableExtendedThinking) {
-							// handled internally by claudeService if needed for DB update
-							logger.debug(
-								`[${requestId}] Thinking chunk received: ${chunk.substring(0, 50)}${chunk.length > 50 ? '...' : ''}`,
-							);
-						}
-					},
-					onComplete: async (fullMessage) => {
-						// This callback now primarily focuses on processing the *results* of the API call
-						phaseGeneratedText = claudeService.extractTextContent(
-							fullMessage.content,
-						);
-						const requestedToolCalls =
-							claudeService.extractToolCalls(fullMessage.content);
-						phaseToolCallsRequested = requestedToolCalls; // Update with final list
-
-						// Log parallel tool call metrics for this phase
-						logger.info(
-							`[${requestId}] Phase ${phase.name} generated ${requestedToolCalls.length} parallel tool calls`,
-						);
-
-						// *** Execute the requested tool calls in parallel using handleToolCalls ***
-						if (requestedToolCalls.length > 0) {
-							logger.info(
-								`[${requestId}] Phase ${phase.name}: Executing ${requestedToolCalls.length} tool calls in parallel via handleToolCalls...`,
-							);
-							try {
-								// Use the central handler which supports parallel execution
-								const handlerResult = await handleToolCalls(
-									requestedToolCalls,
-									attachments,
-									userQuery, // Provide context
-									enhancedStreamingOptions, // Pass callbacks if needed by specific handlers
-								);
-
-								phaseToolResultsExecuted = handlerResult.toolResults; // Store the actual results
-
-								logger.info(
-									`[${requestId}] Phase ${phase.name}: Successfully executed ${phaseToolResultsExecuted.length} tool calls in parallel.`,
-								);
-
-								// Update DB with the actual tool results from this phase
-								await this.appendKnowledgeToolResults(
-									messageId,
-									phaseToolResultsExecuted,
-								);
-
-								// Update message status to tool_complete after execution
-								this.updateMessageStatus(
-									messageId,
-									chatId,
-									MessageStatus.TOOL_COMPLETE,
-								);
-							} catch (error) {
-								logger.error(
-									`[${requestId}] Error executing tool calls in phase ${phase.name} via handleToolCalls:`,
-									error,
-								);
-								// Create error results for Claude if needed for re-prompting (not implemented yet)
-								phaseToolResultsExecuted =
-									requestedToolCalls.map((tc) => ({
-										tool_call_id: tc.id,
-										output: JSON.stringify({
-											success: false,
-											error: `Failed to execute tool ${tc.name}: ${error instanceof Error ? error.message : 'Unknown error'}`,
-										}),
-									}));
-								// Update status to reflect error during tool execution
-								this.updateMessageStatus(
-									messageId,
-									chatId,
-									MessageStatus.ERROR,
-								);
-							}
-						} else {
-							logger.info(
-								`[${requestId}] Phase ${phase.name}: No tool calls requested by LLM.`,
-							);
-						}
-
-						// Process the results to extract knowledge sources
-						const newSources =
-							this.extractKnowledgeSourcesWithCitations(
-								phaseGeneratedText, // Use text generated *in this phase* if any
-								phaseToolResultsExecuted, // Use the *executed* results
-								phase.name,
-							);
-						allKnowledgeSources = [
-							...allKnowledgeSources,
-							...newSources,
-						];
-
-						// Accumulate the generated text (often empty except for synthesis phase)
-						accumulatedKnowledgeText +=
-							(accumulatedKnowledgeText ? '\n\n' : '') +
-							`=== ${phase.name.toUpperCase()} GATHERED TEXT ===\n${phaseGeneratedText || '[No direct text output]'}\n\n` +
-							`=== ${phase.name.toUpperCase()} TOOL RESULTS ===\n` +
-							(phaseToolResultsExecuted.length > 0
-								? phaseToolResultsExecuted
-										.map(
-											(tr) =>
-												`[${tr.tool_call_id}]:\n${tr.output}\n`,
-										)
-										.join('---\n')
-								: '[No tool results]');
-
-						// Update overall knowledge in DB
-						await this.updateAccumulatedKnowledge(
-							messageId,
-							accumulatedKnowledgeText,
-							allKnowledgeSources,
-						);
-
-						// Handle synthesis phase output
-						if (
-							phase.name === 'Knowledge Synthesis and Integration'
-						) {
-							knowledgeSummary = phaseGeneratedText; // The main output of synthesis is the summary text
-							await this.updateKnowledgeSummary(
-								messageId,
-								knowledgeSummary,
-							);
-							logger.info(
-								`[${requestId}] Knowledge synthesis complete. Summary length: ${knowledgeSummary.length}`,
-							);
-						}
-
-						// Mark phase as complete in state
-						phaseState.phaseCompletionStatus[phase.name] = true;
-						phaseState.phaseHistory.push(phase.name);
-
-						// Log phase completion time
-						const phaseDuration =
-							Date.now() - currentPhaseStartTime;
-						logger.info(
-							`[${requestId}] Knowledge phase ${phase.name} processing completed in ${phaseDuration}ms. Requested ${phaseToolCallsRequested.length} tools in parallel, Executed ${phaseToolResultsExecuted.length}. Gathered ${newSources.length} sources.`,
-						);
-					},
-					onError: (error) => {
-						logger.error(
-							`[${requestId}] Error in Claude API call for phase ${phase.name}:`,
-							error,
-						);
-						// Mark phase as failed/complete to avoid retry loops
-						phaseState.phaseCompletionStatus[phase.name] = true;
-						phaseState.cancelledPhases.add(phase.name);
-						this.updateMessageStatus(
-							messageId,
-							chatId,
-							MessageStatus.ERROR,
-						);
-					},
-				};
+				// --- Call Claude for this iteration ---
+				let currentIterationToolCalls: ClaudeToolCall[] = [];
+				let currentIterationText = ''; // To capture any (unwanted) text from LLM
+				let claudeIterationResponse: ClaudeResponse | null = null;
 
 				try {
-					// Make the API call for the current phase
-					await claudeService.streamMessage(
-						apiParams,
-						enhancedStreamingOptions,
+					const iterationStreamingOptions: StreamingOptions = {
+						messageId: messageId,
+						onComplete: (fullMsg: ClaudeResponse) => {
+							logger.debug(
+								`[${requestId}] Iteration ${toolChainIteration} stream completed internally.`,
+							);
+							claudeIterationResponse = fullMsg;
+						},
+						onError: (err: Error) => {
+							logger.error(
+								`[${requestId}] Iteration ${toolChainIteration} stream error callback: ${err.message}`,
+							);
+						},
+						onToolCall: (toolCall) => {
+							this.updateMessageWithKnowledgeTool(messageId, chatId, toolCall, false);
+						},
+						onToolCallComplete: (toolCall) => {
+							// Optional: Mark tool call as stream-complete in DB/UI
+						},
+					};
+
+					claudeIterationResponse = await claudeService.streamMessage(
+						{
+							...baseApiParams,
+							messages: currentMessagesForLoop,
+							model: process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219',
+							max_tokens: Number(process.env.CLAUDE_MAX_TOKENS) || 50000,
+						},
+						iterationStreamingOptions,
 					);
 
-					// Accumulate raw tool results (might be useful if implementing re-prompting later)
-					allToolResults.push(...phaseToolResultsExecuted);
-				} catch (error) {
+					if (claudeIterationResponse) {
+						currentIterationToolCalls = claudeService.extractToolCalls(
+							claudeIterationResponse.content,
+						);
+						currentIterationText = claudeService.extractTextContent(
+							claudeIterationResponse.content,
+						);
+						if (currentIterationText.trim()) {
+							logger.warn(
+								`[${requestId}] Iteration ${toolChainIteration}: LLM generated unexpected text: "${currentIterationText.substring(0, 100)}..."`,
+							);
+						}
+					} else {
+						throw new Error(
+							'Claude service streamMessage did not return a response object.',
+						);
+					}
+
+				} catch (iterationError: any) {
 					logger.error(
-						`[${requestId}] Phase ${phase.name} failed critically: ${error}`,
+						`[${requestId}] Iteration ${toolChainIteration} failed during API call: ${iterationError.message}`,
+						iterationError,
 					);
-					phaseState.phaseCompletionStatus[phase.name] = true; // Mark as complete to prevent loops
-					phaseState.cancelledPhases.add(phase.name);
-					this.updateMessageStatus(
+					await this.updateMessageStatus(
 						messageId,
 						chatId,
 						MessageStatus.ERROR,
 					);
-					// Potentially break the loop or decide how to proceed
-					break; // Exit loop on critical phase failure
-				} finally {
-					// Clean up phase-specific resources if any (e.g., timeouts)
-					if (phaseState.phaseTimeouts[phase.name]) {
-						clearTimeout(phaseState.phaseTimeouts[phase.name]);
-					}
+					throw iterationError;
 				}
-			} // End phase loop
 
-			// Final update with 100% progress after all phases attempt
+				// --- Process Tool Calls (if any) ---
+				if (currentIterationToolCalls.length > 0) {
+					logger.info(
+						`[${requestId}] Iteration ${toolChainIteration}: Received ${currentIterationToolCalls.length} tool call(s). Executing...`,
+					);
+					await this.updateMessageStatus(
+						messageId,
+						chatId,
+						MessageStatus.TOOL_RUNNING,
+					);
+
+					let executedToolResults: ToolResult[] = [];
+					try {
+						const handlerResult = await handleToolCalls(
+							currentIterationToolCalls,
+							attachments,
+							userQuery,
+							{ messageId: messageId },
+						);
+
+						executedToolResults = handlerResult.toolResults;
+						allToolResults.push(...executedToolResults);
+
+						await this.appendKnowledgeToolResults(
+							messageId,
+							executedToolResults,
+						);
+
+						// **ENHANCED: Check for critical tool errors before proceeding**
+						let criticalErrorOccurred = false;
+						let feedbackForClaude = ''; // Message to guide Claude in the next turn
+
+						executedToolResults.forEach(tr => {
+							if (tr.is_error || (typeof tr.output === 'string' && tr.output.includes('"success": false'))) {
+								logger.warn(`[${requestId}] Tool call ${tr.tool_call_id} resulted in an error or failure.`);
+								try {
+									const errorJson = JSON.parse(tr.output as string);
+									logger.warn(`[${requestId}] Parsed error details: ${JSON.stringify(errorJson)}`);
+
+									// Specifically check for the MISSING_QUERY error
+									if (errorJson.error_type === 'MISSING_QUERY') {
+										feedbackForClaude += `\nIMPORTANT FEEDBACK: Tool call ${tr.tool_call_id} failed because the 'query' parameter was missing or empty. You MUST provide a specific question. Please retry this specific information request with a valid 'query'.`;
+										// Don't mark as critical, let Claude retry
+									} else if (errorJson.error_type === 'INVALID_INPUT') {
+										feedbackForClaude += `\nIMPORTANT FEEDBACK: Tool call ${tr.tool_call_id} failed due to invalid input structure. Ensure parameters match the tool schema.`;
+										// Don't mark as critical, let Claude retry
+									} else if (errorJson.error_type === 'INTERNAL_ERROR') {
+										feedbackForClaude += `\nINFO: Tool call ${tr.tool_call_id} failed due to an internal system error. This has been logged. Consider trying a slightly different query for this information if needed.`;
+										// Possibly critical depending on context, but maybe let loop finish
+										// criticalErrorOccurred = true; // Uncomment to stop loop on internal errors
+									} else {
+										feedbackForClaude += `\nINFO: Tool call ${tr.tool_call_id} failed. Details: ${errorJson.message || errorJson.error}`;
+									}
+								} catch (parseError) {
+									logger.warn(`[${requestId}] Could not parse error output for tool ${tr.tool_call_id}: ${tr.output}`);
+									feedbackForClaude += `\nINFO: Tool call ${tr.tool_call_id} failed with an unclear error message.`;
+								}
+							}
+						});
+
+						if (criticalErrorOccurred) {
+							logger.error(`[${requestId}] Critical error occurred during tool execution. Stopping knowledge gathering loop.`);
+							await this.updateMessageStatus(messageId, chatId, MessageStatus.ERROR);
+							shouldContinueToolChain = false; // Stop the loop
+							// Potentially throw an error here to exit the function if preferred
+							// throw new Error("Critical tool execution error during knowledge gathering.");
+						}
+
+
+						// Only proceed to update status and prepare next turn if no critical error stopped the loop
+						if (shouldContinueToolChain) {
+							await this.updateMessageStatus(
+								messageId,
+								chatId,
+								MessageStatus.TOOL_COMPLETE, // Mark tools as done for this iteration
+							);
+
+							// --- Prepare messages for the NEXT iteration ---
+							// 1. Assistant message with tool usage
+							const assistantToolUseContent =
+								currentIterationToolCalls.map((tc) => ({
+									type: 'tool_use' as const,
+									id: tc.id,
+									name: tc.name,
+									input: tc.input,
+								}));
+							// Only add assistant message if there were tool calls requested
+							if (assistantToolUseContent.length > 0) {
+								currentMessagesForLoop.push({
+									role: 'assistant',
+									content: assistantToolUseContent,
+								});
+							}
+
+							// 2. User message with tool results AND next instructions + feedback
+							const toolResultsMessageContent: Array<{
+								type: 'tool_result';
+								tool_use_id: string;
+								content: string | object; // Should be the JSON string from the handler
+								is_error?: boolean;
+							} | {
+								type: 'text';
+								text: string;
+							}> = executedToolResults.map((tr) => ({
+								type: 'tool_result',
+								tool_use_id: tr.tool_call_id,
+								content: tr.output, // Pass the raw output string (JSON) back
+								is_error: tr.is_error ?? (typeof tr.output === 'string' && (tr.output.includes('"success": false') || tr.output.toLowerCase().includes('error'))),
+							}));
+
+							
+
+							// Add the next iterative prompt AND any feedback collected
+							toolResultsMessageContent.push({
+								type: 'text',
+								text: ITERATIVE_GATHERING_PROMPT
+									.replace('{query}', userQuery)
+									.replace('{clientContext}', clientContextStr)
+									+ (feedbackForClaude ? `\n\n--- ACTIONABLE FEEDBACK ---\n${feedbackForClaude}\n--- END FEEDBACK ---` : '') // Add feedback here
+							});
+
+							currentMessagesForLoop.push({
+								role: 'user',
+								content: toolResultsMessageContent,
+							});
+
+							// Check iteration limit
+							if (toolChainIteration >= MAX_TOOL_CHAIN_ITERATIONS) {
+								logger.warn(
+									`[${requestId}] Reached max knowledge gathering iterations (${MAX_TOOL_CHAIN_ITERATIONS}). Proceeding to synthesis.`,
+								);
+								shouldContinueToolChain = false;
+							}
+						} // end if (shouldContinueToolChain)
+
+					} catch (toolExecError: any) {
+						logger.error(
+							`[${requestId}] Unhandled error during tool execution phase in iteration ${toolChainIteration}:`,
+							toolExecError,
+						);
+						await this.updateMessageStatus(
+							messageId,
+							chatId,
+							MessageStatus.ERROR,
+						);
+						shouldContinueToolChain = false; // Stop the loop on unhandled errors in this block
+
+						// Add minimal error info to history before stopping? (Optional)
+						const errorResults: ToolResult[] = currentIterationToolCalls.map(tc => ({
+							tool_call_id: tc.id,
+							output: JSON.stringify({ success: false, error: `Unhandled execution error: ${toolExecError.message}` }),
+							is_error: true,
+						}));
+						allToolResults.push(...errorResults);
+						await this.appendKnowledgeToolResults(messageId, errorResults);
+					}
+				} else { // Else condition for: if (currentIterationToolCalls.length > 0)
+					logger.info(
+						`[${requestId}] Iteration ${toolChainIteration}: No tool calls requested by Claude. Assuming knowledge gathering loop finished.`,
+					);
+					shouldContinueToolChain = false; // Stop the loop
+				}
+
+			} // --- End of while loop ---
+
+			logger.info(
+				`[${requestId}] Knowledge gathering loop completed after ${toolChainIteration} iterations. Total tool results gathered: ${allToolResults.length}.`,
+			);
+
+			// --- PHASE: Synthesis (After Gathering Loop) ---
+			currentPhase = MessagePhase.SYNTHESIZING;
 			await this.updateKnowledgeProgress(
 				messageId,
-				100,
-				'Knowledge Gathering Complete',
+				chatId,
+				90,
+				'Synthesizing gathered knowledge',
+				currentPhase,
+				MessageStatus.SYNTHESIZING,
 			);
+
+			const formattedToolResults =
+				this.formatToolResultsForSynthesisPrompt(allToolResults);
+
+			// **ADD LOGGING FOR SYNTHESIS INPUT**
+			logger.debug(`[${requestId}] === Synthesis Input Start ===`);
+			logger.debug(formattedToolResults); // Log the actual formatted string
+			logger.debug(`[${requestId}] === Synthesis Input End ===`);
+
+			const synthesisPromptText = SYNTHESIS_PROMPT.replace(
+				'{query}',
+				userQuery,
+			)
+				.replace('{intent}', intentData.primaryIntent || 'unknown')
+				.replace(
+					'{stage}',
+					intentData.transactionStage || 'not_applicable',
+				)
+				.replace('{clientContext}', clientContextStr)
+				.replace(
+					'{allToolResults}',
+					this.truncateForPrompt(formattedToolResults, 150000),
+				);
+
+			logger.info(`[${requestId}] Synthesis prompt: ${synthesisPromptText}`);
+
+			const synthesisParams = {
+				model: process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219',
+				max_tokens: 16000,
+				messages: [{ role: 'user', content: synthesisPromptText }],
+				system: `You are a Knowledge Synthesis Expert. Your task is to consolidate the provided raw tool results into a structured, accurate, and objective knowledge base, following the user's instructions precisely. Focus ONLY on the provided results. Do not add external info or make tool calls.`,
+				temperature: 0.4,
+				// No tools needed for synthesis
+				tools: undefined,
+				// Optional thinking for synthesis
+				// thinking: { type: 'enabled' as const, budget_tokens: 16000 }
+			};
+
+			// --- Streaming the Synthesis Call ---
+			let accumulatedSynthesisText = '';
+			let synthesisResponse: ClaudeResponse | null = null;
+
+			try {
+				logger.info(`[${requestId}] Starting knowledge synthesis stream.`);
+				const synthesisStreamingOptions: StreamingOptions = {
+					messageId: messageId, // For logging/tracking
+					onChunk: (chunk, fullText) => {
+						accumulatedSynthesisText = fullText; // Accumulate the text as it streams
+						// Optional: Emit synthesis progress via websocket if needed
+						// websocketService.emitMessageUpdate(chatId, messageId, {
+						//     knowledgeStatusLabel: `Synthesizing... (${accumulatedSynthesisText.length} chars)`,
+						//     synthesisChunk: chunk // Or send chunks if UI wants to display live
+						// });
+						logger.debug(`[${requestId}] Synthesis chunk received (${chunk.length} chars)`);
+					},
+					onComplete: (fullMsg: ClaudeResponse) => {
+						logger.info(`[${requestId}] Synthesis stream completed.`);
+						synthesisResponse = fullMsg; // Store the final message objec
+						logger.info(`[${requestId}] Synthesis response: ${JSON.stringify(fullMsg, null, 2)}`);
+						// Final text extraction happens *after* the promise resolves
+					},
+					onError: (err: Error) => {
+						logger.error(
+							`[${requestId}] Synthesis stream error callback: ${err.message}`,
+						);
+						// Error handled by catch block
+					},
+				};
+
+				// Execute the streaming call for synthesis
+				synthesisResponse = await claudeService.streamMessage(
+					synthesisParams,
+					synthesisStreamingOptions,
+				);
+
+				// Now that the stream is complete, extract the final text
+				logger.info(`[${requestId}] Synthesis response: ${JSON.stringify(synthesisResponse, null, 2)}`);
+				if (synthesisResponse) {
+					synthesizedKnowledge = claudeService.extractTextContent(
+						synthesisResponse.content,
+					);
+					// Ensure accumulated text matches final extracted text (useful for debugging)
+					if (synthesizedKnowledge.length !== accumulatedSynthesisText.length) {
+						logger.warn(`[${requestId}] Discrepancy between accumulated (${accumulatedSynthesisText.length}) and final extracted (${synthesizedKnowledge.length}) synthesis text.`);
+						// Prefer the final extracted version
+					}
+				} else {
+					throw new Error('Synthesis streamMessage did not return a response object.');
+				}
+
+				knowledgeSummary =
+					this.extractSummaryFromSynthesis(synthesizedKnowledge);
+
+				logger.info(
+					`[${requestId}] Knowledge synthesis successful. Synthesized text length: ${synthesizedKnowledge.length}, Summary length: ${knowledgeSummary.length}`,
+				);
+
+				await this.updateSynthesizedKnowledge(
+					messageId,
+					synthesizedKnowledge,
+					knowledgeSummary,
+				);
+
+			} catch (synthError: any) {
+				logger.error(
+					`[${requestId}] Knowledge synthesis phase failed: ${synthError.message}`,
+					synthError,
+				);
+				synthesizedKnowledge = `Error: Knowledge synthesis failed. Raw results follow:\n\n${formattedToolResults}`;
+				knowledgeSummary = 'Synthesis failed.';
+				await this.updateSynthesizedKnowledge(
+					messageId,
+					synthesizedKnowledge,
+					knowledgeSummary,
+					MessageStatus.ERROR,
+				);
+			}
+
+			// --- Finalization ---
+			allKnowledgeSources =
+				this.extractSourcesFromToolResults(allToolResults);
+			await this.updateFinalKnowledgeSources(messageId, allKnowledgeSources);
+
+			logger.info(`[${requestId}] Final knowledge sources count: ${allKnowledgeSources.length}`); // Log the correct count
 
 			const totalDuration = Date.now() - startTime;
 			logger.info(
-				`[${requestId}] Total knowledge gathering process completed in ${totalDuration}ms. Total sources: ${allKnowledgeSources.length}. Total executed tool results: ${allToolResults.length}.`,
-			);
-			
-			// Log parallel tool call metrics
-			logger.info(
-				`[${requestId}] Parallel tool call metrics - Initial: ${phaseState.parallelToolCalls.initialPhase}, Deep: ${phaseState.parallelToolCalls.deepPhase}, Synthesis: ${phaseState.parallelToolCalls.synthesisPhase}`,
+				`[${requestId}] Total iterative knowledge gathering and synthesis process completed for message ${messageId} in ${totalDuration}ms.`,
 			);
 
-			// Update final knowledge sources in the message
-			await this.updateFinalKnowledgeSources(
+			await this.updateKnowledgeProgress(
 				messageId,
-				allKnowledgeSources,
+				chatId,
+				100,
+				'Knowledge Gathering Complete',
+				MessagePhase.COMPLETE,
+				MessageStatus.FORMING, // Ready for response generation
 			);
 
-			// Return the structured results needed by the response generator
 			return {
-				gatheredKnowledge: accumulatedKnowledgeText, // Pass the accumulated raw text + results
-				knowledgeSources: allKnowledgeSources, // Pass the structured sources
-				toolResults: allToolResults, // Pass all executed tool results
-				knowledgeSummary: knowledgeSummary, // Pass the final summary
+				gatheredKnowledge: synthesizedKnowledge,
+				knowledgeSources: allKnowledgeSources,
+				toolResults: allToolResults,
+				knowledgeSummary: knowledgeSummary,
 			};
-		} catch (error) {
+		} catch (error: any) {
 			logger.error(
-				`[${requestId}] Unhandled error in enhanced knowledge gathering:`,
+				`[${requestId}] Unhandled error in iterative knowledge gathering for message ${messageId}: ${error.message}`,
 				error,
 			);
 			await this.updateMessageStatus(
@@ -797,988 +658,353 @@ When using the 'retrieve_real_estate_knowledge' tool:
 				chatId,
 				MessageStatus.ERROR,
 			);
-			// Attempt to recover any partial knowledge if possible
-			// ... (recovery logic remains similar) ...
 			return {
-				gatheredKnowledge: '',
+				gatheredKnowledge:
+					'Knowledge gathering encountered a critical error.',
 				knowledgeSources: [],
-				toolResults: [],
-				knowledgeSummary: 'Knowledge gathering encountered an error.',
+				toolResults: allToolResults, // Return partial results if any
+				knowledgeSummary: 'Error during gathering.',
 			};
 		}
 	}
 
-	/**
-	 * Update accumulated knowledge text and sources in the database
-	 */
-	private async updateAccumulatedKnowledge(
+	// --- Helper Methods ---
+
+	/** Formats client details into a string for the prompt. */
+	private formatClientContext(clientDetails?: ClientDetails | null): string {
+		if (!clientDetails) {
+			return 'No specific client information available.';
+		}
+		// Using a more structured format might be better than JSON stringify
+		let context = `Client Name: ${clientDetails.fullName || 'N/A'}\n`;
+		context += `Client Type: ${clientDetails.clientType || 'N/A'}\n`;
+		if (clientDetails.annualIncome) context += `Annual Income: $${clientDetails.annualIncome.toLocaleString()}\n`;
+		if (clientDetails.creditScore) context += `Credit Score: ${clientDetails.creditScore}\n`;
+		if (clientDetails.employmentStatus) context += `Employment: ${clientDetails.employmentStatus}\n`;
+		if (clientDetails.desiredPropertyType) context += `Desired Property Type: ${clientDetails.desiredPropertyType}\n`;
+		if (clientDetails.budgetMin || clientDetails.budgetMax) context += `Budget: $${clientDetails.budgetMin?.toLocaleString() ?? 'Any'} - $${clientDetails.budgetMax?.toLocaleString() ?? 'Any'}\n`;
+		if (clientDetails.preferredLocations?.length) context += `Preferred Locations: ${clientDetails.preferredLocations.join(', ')}\n`;
+		if (clientDetails.desiredBedrooms) context += `Bedrooms: ${clientDetails.desiredBedrooms}\n`;
+		if (clientDetails.desiredBathrooms) context += `Bathrooms: ${clientDetails.desiredBathrooms}\n`;
+		// Add other relevant fields...
+		return context.trim();
+	}
+
+	/** Truncates text, preserving readability if possible. */
+	private truncateForPrompt(text: string, maxLength: number): string {
+		if (!text || text.length <= maxLength) {
+			return text;
+		}
+		// Simple truncation for now, could be smarter (e.g., sentence boundary)
+		return text.substring(0, maxLength - 15) + '... [truncated]';
+	}
+
+	/** Formats accumulated tool results for the synthesis prompt. */
+	private formatToolResultsForSynthesisPrompt(
+		toolResults: ToolResult[],
+	): string {
+		if (!toolResults || toolResults.length === 0) {
+			return 'No tool results were gathered.';
+		}
+		return toolResults
+			.map((tr, index) => {
+				let outputStr =
+					typeof tr.output === 'string'
+						? tr.output
+						: JSON.stringify(tr.output, null, 2);
+				// Basic indicator of error in the formatted output
+				const errorIndicator = tr.is_error ? '[ERROR] ' : '';
+				// Limit length of individual results in the prompt for safety
+				outputStr = this.truncateForPrompt(outputStr, 8000);
+				return `=== Tool Result ${index + 1} (Call ID: ${tr.tool_call_id}) ===\n${errorIndicator}${outputStr}\n`;
+			})
+			.join('\n---\n');
+	}
+
+	/** Extracts the Executive Summary section from the synthesized text. */
+	private extractSummaryFromSynthesis(synthesizedText: string): string {
+		if (!synthesizedText) return '';
+		// Regex to find "EXECUTIVE SUMMARY" section, case-insensitive, multi-line
+		const summaryMatch = synthesizedText.match(
+			/## EXECUTIVE SUMMARY\s*([\s\S]*?)(?=\n##|$)/i,
+		);
+		if (summaryMatch && summaryMatch[1]) {
+			return summaryMatch[1].trim();
+		}
+		// Fallback: Take the first paragraph or ~300 chars if specific section not found
+		const firstParagraph = synthesizedText.split('\n\n')[0];
+		return this.truncateForPrompt(firstParagraph || synthesizedText, 350);
+	}
+
+	/** Converts raw ToolResult array into structured KnowledgeSource array. */
+	private extractSourcesFromToolResults(
+		toolResults: ToolResult[],
+	): KnowledgeSource[] {
+		const sources: KnowledgeSource[] = [];
+		const now = new Date();
+
+		toolResults.forEach((result, index) => {
+			try {
+				const baseMetadata: Partial<KnowledgeSource['metadata']> = {
+					toolCallId: result.tool_call_id,
+					extractionMethod: 'direct_tool_result',
+					timestamp: now.toISOString(),
+					isError: result.is_error ?? false,
+				};
+				let confidence = result.is_error ? 0.3 : 0.85; // Lower confidence for errors
+
+				let parsedOutput: any;
+				let isJson = false;
+				if (typeof result.output === 'string') {
+					try {
+						parsedOutput = JSON.parse(result.output);
+						isJson = true;
+					} catch (e) {
+						parsedOutput = result.output; // Treat as plain text
+						isJson = false;
+					}
+				} else {
+					parsedOutput = result.output; // Assume already object/array
+					isJson = true; // Might be an error object etc.
+				}
+
+				// Handle structured results (like from retrieve_real_estate_knowledge)
+				if (isJson && parsedOutput.results && Array.isArray(parsedOutput.results)) {
+					parsedOutput.results.forEach((item: any, itemIndex: number) => {
+						if (item?.content) {
+							const itemMetadata = {
+								...baseMetadata,
+								source: item.metadata?.source || 'knowledge_base',
+								documentType: item.metadata?.documentType,
+								originalScore: item.metadata?.score,
+								itemId: item.metadata?.id, // Include specific item ID if available
+								indexInBatch: itemIndex,
+							};
+							sources.push({
+								id: `tool-${result.tool_call_id || index}-${itemIndex}-${Date.now()}`,
+								type: 'tool_result_item',
+								title: item.metadata?.title || item.title || `Tool Result Item ${index + 1}-${itemIndex + 1}`,
+								content: item.content, // Main content
+								confidence: item.metadata?.score ?? confidence,
+								timestamp: now,
+								metadata: itemMetadata,
+							});
+						}
+					});
+				} else {
+					// Handle generic tool result (JSON or plain text)
+					const content = typeof parsedOutput === 'string' ? parsedOutput : JSON.stringify(parsedOutput, null, 2);
+					sources.push({
+						id: `tool-${result.tool_call_id || index}-${Date.now()}`,
+						type: 'tool_result_generic',
+						title: `Tool Result ${index + 1} (Call: ${result.tool_call_id})`,
+						content: content,
+						confidence: confidence,
+						timestamp: now,
+						metadata: {
+							...baseMetadata,
+							contentType: isJson ? 'json' : 'text'
+						},
+					});
+				}
+			} catch (error: any) {
+				logger.warn(
+					`Failed to process tool result ${index + 1} (Call ID: ${result.tool_call_id}) into a source: ${error.message}`,
+				);
+				// Add a basic error source
+				sources.push({
+					id: `error-source-${result.tool_call_id || index}-${Date.now()}`,
+					type: 'error_source',
+					title: `Error Processing Tool Result ${index + 1}`,
+					content: `Failed to parse or structure result. Error: ${error.message}`,
+					confidence: 0.1,
+					timestamp: now,
+					metadata: {
+						toolCallId: result.tool_call_id,
+						extractionError: error.message,
+					},
+				});
+			}
+		});
+
+		return sources;
+	}
+
+	// --- Database & Websocket Update Helpers ---
+
+	/** Updates knowledge progress, phase, and optionally status in DB and emits WS event. */
+	private async updateKnowledgeProgress(
 		messageId: string,
-		knowledgeText: string,
-		knowledgeSources: KnowledgeSource[],
+		chatId: string,
+		progress: number,
+		progressLabel: string,
+		phase: MessagePhase,
+		status?: MessageStatus, // Allow updating status simultaneously
 	): Promise<void> {
 		try {
-			await MessageModel.update(
-				{
-					gatheredKnowledge: knowledgeText, // Store the raw accumulated text/results
-					knowledgeSources: knowledgeSources, // Store the structured sources
-				},
-				{ where: { id: messageId } },
-			);
-		} catch (error) {
+			const updateData: Partial<MessageModel> = {
+				knowledgeProgress: progress,
+				// Use knowledgeSummary for progress label during gathering/synthesis
+				knowledgeSummary: progressLabel,
+				phase: phase,
+				updatedAt: new Date()
+			};
+			if (status) {
+				updateData.status = status;
+			}
+
+			await MessageModel.update(updateData, { where: { id: messageId } });
+
+			// Emit progress update via websocket
+			websocketService.emitMessageUpdate(chatId, messageId, {
+				knowledgeProgress: progress,
+				knowledgeStatusLabel: progressLabel,
+				phase: phase,
+				status: status, // Include status if it was updated
+			});
+		} catch (error: any) {
 			logger.error(
-				`Error updating accumulated knowledge for message ${messageId}:`,
-				error,
+				`Error updating knowledge progress for message ${messageId}: ${error.message}`,
 			);
 		}
 	}
 
-	/**
-	 * Append new tool results to the existing list in the database
-	 */
+	/** Updates the final synthesized knowledge and summary in the DB. */
+	private async updateSynthesizedKnowledge(
+		messageId: string,
+		synthesizedKnowledge: string,
+		knowledgeSummary: string,
+		status?: MessageStatus, // Optional final status (e.g., if synthesis failed)
+	): Promise<void> {
+		try {
+			const updateData: Partial<MessageModel> = {
+				// Store final synthesized text in the main gatheredKnowledge field
+				gatheredKnowledge: synthesizedKnowledge,
+				// Store extracted summary in its dedicated field
+				knowledgeSummary: knowledgeSummary,
+				updatedAt: new Date()
+			};
+			if (status) {
+				updateData.status = status;
+			}
+
+			await MessageModel.update(updateData, { where: { id: messageId } });
+			logger.info(
+				`Successfully updated synthesized knowledge and summary for message ${messageId}`,
+			);
+		} catch (error: any) {
+			logger.error(
+				`Error updating synthesized knowledge for message ${messageId}: ${error.message}`,
+			);
+		}
+	}
+
+	/** Appends new raw tool results to the JSONB field in the DB. */
 	private async appendKnowledgeToolResults(
 		messageId: string,
 		newToolResults: ToolResult[],
 	): Promise<void> {
-		if (!newToolResults || newToolResults.length === 0) {
-			return;
-		}
+		if (!newToolResults || newToolResults.length === 0) return;
 		try {
-			const message = await MessageModel.findByPk(messageId);
+			const message = await MessageModel.findByPk(messageId, {
+				attributes: ['knowledgeToolResults'] // Only fetch the required field
+			});
 			if (message) {
 				const currentResults = message.knowledgeToolResults || [];
-				const updatedResults = [...currentResults, ...newToolResults];
+				// Ensure results are plain objects suitable for JSONB storage
+				const plainNewResults = newToolResults.map((r) => ({ ...r }));
+				const updatedResults = [...currentResults, ...plainNewResults];
 				await MessageModel.update(
-					{ knowledgeToolResults: updatedResults },
+					{ knowledgeToolResults: updatedResults, updatedAt: new Date() },
 					{ where: { id: messageId } },
 				);
+				logger.debug(`Appended ${newToolResults.length} tool results to message ${messageId}`);
+			} else {
+				logger.warn(`Could not find message ${messageId} to append tool results.`);
 			}
-		} catch (error) {
+		} catch (error: any) {
 			logger.error(
-				`Error appending knowledge tool results for message ${messageId}:`,
-				error,
+				`Error appending knowledge tool results for message ${messageId}: ${error.message}`,
 			);
+			// Consider re-throwing if this is critical?
 		}
 	}
 
-	/**
-	 * Update the final list of knowledge sources in the database
-	 */
+	/** Updates the final array of structured knowledge sources in the DB. */
 	private async updateFinalKnowledgeSources(
 		messageId: string,
 		finalSources: KnowledgeSource[],
 	): Promise<void> {
 		try {
+			// Ensure sources are plain objects for JSONB
+			const plainSources = finalSources.map((s) => ({ ...s }));
 			await MessageModel.update(
-				{ knowledgeSources: finalSources },
+				{ knowledgeSources: plainSources, updatedAt: new Date() },
 				{ where: { id: messageId } },
 			);
 			logger.info(
-				`Updated final knowledge sources for message ${messageId}`,
+				`Updated final knowledge sources (${finalSources.length}) for message ${messageId}`,
 			);
-		} catch (error) {
+		} catch (error: any) {
 			logger.error(
-				`Error updating final knowledge sources for message ${messageId}:`,
-				error,
+				`Error updating final knowledge sources for message ${messageId}: ${error.message}`,
 			);
 		}
 	}
 
-	/**
-	 * Extract insights from search results to guide future queries
-	 */
-	private extractInsightsFromResults(results: any[], phaseState: any): void {
-		results.forEach((item: any) => {
-			if (item.content) {
-				// Extract entities (proper nouns, locations, etc.)
-				const entityMatches =
-					item.content.match(/([A-Z][a-z]+(?:\s[A-Z][a-z]+)+)/g) ||
-					[];
-				entityMatches.forEach((entity: string) =>
-					phaseState.extractedEntities.add(entity.trim()),
-				);
-
-				// Extract real estate concepts
-				const conceptMatches =
-					item.content.match(
-						/\b(property|market|investment|mortgage|loan|valuation|appraisal|ROI|closing|escrow|title|zoning|renovation)\b/gi,
-					) || [];
-				conceptMatches.forEach((concept: string) =>
-					phaseState.extractedConcepts.add(
-						concept.trim().toLowerCase(),
-					),
-				);
-
-				// Extract potential questions
-				const questionPatterns = [
-					/what\s+(?:is|are|were|was)[^.!?]*(?:[.!?])/gi,
-					/how\s+(?:to|can|does|do)[^.!?]*(?:[.!?])/gi,
-					/why\s+(?:is|are|does|do|would)[^.!?]*(?:[.!?])/gi,
-				];
-
-				questionPatterns.forEach((pattern) => {
-					const matches = item.content.match(pattern) || [];
-					matches.forEach((match: string) =>
-						phaseState.extractedQuestions.add(match.trim()),
-					);
-				});
-			}
-		});
-	}
-
-	/**
-	 * Structure the deep knowledge phase output with insights
-	 */
-	private structureDeepKnowledgePhaseOutput(
-		content: string, // This will likely be empty now
-		phaseState: any,
-		toolResults: ToolResult[], // Use tool results instead
-	): string {
-		// Example: Structure based on tool results
-		let structuredOutput = `\n=== DEEP KNOWLEDGE EXPLORATION RESULTS ===\n`;
-		structuredOutput += `\n## Key Concepts Explored:\n${Array.from(
-			phaseState.extractedConcepts,
-		)
-			.slice(0, 10)
-			.map((c) => `- ${c}`)
-			.join('\n')}\n`;
-		structuredOutput += `\n## Tool Results Summary:\n`;
-		toolResults.forEach((tr) => {
-			structuredOutput += `Tool Call ID: ${tr.tool_call_id}\nOutput Length: ${tr.output?.length || 0} chars\n---\n`;
-		});
-		return structuredOutput;
-	}
-
-	/**
-	 * Generate targeted queries for Deep Knowledge phase
-	 */
-	private generateTargetedQueries(
-		originalQuery: string,
-		initialKnowledge: string,
-		intentData: IntentClassification,
-	): string[] {
-		const queries: string[] = [];
-
-		// Add original query as baseline
-		queries.push(originalQuery);
-
-		// Extract key entities/concepts from initial knowledge
-		const entities = this.extractEntitiesFromText(initialKnowledge, 5);
-		const concepts = this.extractConceptsFromText(initialKnowledge, 5);
-
-		// Generate entity-specific queries
-		entities.forEach((entity) => {
-			queries.push(
-				`Latest market data about ${entity} for ${originalQuery}`,
-			);
-			queries.push(
-				`Specific information about ${entity} relevant to ${originalQuery}`,
-			);
-		});
-
-		// Generate concept-specific queries
-		concepts.forEach((concept) => {
-			queries.push(
-				`Details about ${concept} related to ${originalQuery}`,
-			);
-		});
-
-		// Intent-specific queries
-		switch (intentData.primaryIntent) {
-			case 'property_search':
-				queries.push(
-					`Critical factors affecting property values in this search?`,
-					`Recent property sales data for this type of search`,
-					`Neighborhood statistics for this property type`,
-				);
-				break;
-			case 'market_analysis':
-				queries.push(
-					`Latest market trends for this analysis area`,
-					`Year-over-year comparison data for this market`,
-					`Future projections for this market sector`,
-				);
-				break;
-			case 'investment_analysis':
-				queries.push(
-					`ROI factors for this type of investment`,
-					`Risk assessment for this investment scenario`,
-					`Comparative performance data for similar investments`,
-				);
-				break;
-			default:
-				queries.push(
-					`Detailed expert perspectives on ${originalQuery}`,
-					`Statistical data relevant to ${originalQuery}`,
-					`Key considerations for ${originalQuery}`,
-				);
-		}
-
-		// Remove duplicates and limit
-		return Array.from(new Set(queries)).slice(0, 10);
-	}
-
-	/**
-	 * Extract entities from text
-	 */
-	private extractEntitiesFromText(
-		text: string,
-		maxEntities: number = 5, // Reduced for query generation
-	): string[] {
-		if (!text) return [];
-		// Simplified regex for broader matching in potentially unstructured text
-		const entityMatches =
-			text.match(/([A-Z][a-zA-Z'-]+(?:\s+[A-Z][a-zA-Z'-]+)*)/g) || [];
-		return Array.from(new Set(entityMatches.map((m) => m.trim()))).slice(
-			0,
-			maxEntities,
-		);
-	}
-
-	/**
-	 * Extract real estate concepts from text
-	 */
-	private extractConceptsFromText(
-		text: string,
-		maxConcepts: number = 5, // Reduced for query generation
-	): string[] {
-		if (!text) return [];
-		const conceptKeywords = [
-			'mortgage',
-			'loan',
-			'property',
-			'market',
-			'appraisal',
-			'valuation',
-			'inspection',
-			'listing',
-			'agent',
-			'broker',
-			'closing',
-			'contract',
-			'deed',
-			'title',
-			'escrow',
-			'zoning',
-			'investment',
-			'renovation',
-			'development',
-			'commercial',
-			'residential',
-			'industrial',
-			'lease',
-			'HOA',
-			'taxes',
-			'insurance',
-			'financing',
-			'interest rate',
-			'down payment',
-			'equity',
-			'comps',
-			'comparable sales',
-		];
-		const foundConcepts = new Set<string>();
-		const lowerText = text.toLowerCase();
-
-		conceptKeywords.forEach((keyword) => {
-			if (lowerText.includes(keyword)) {
-				foundConcepts.add(keyword);
-			}
-		});
-
-		return Array.from(foundConcepts).slice(0, maxConcepts);
-	}
-
-	/**
-	 * Get document types based on intent for targeted retrieval
-	 */
-	private getDocumentTypesByIntent(intent: string): string[] {
-		switch (intent) {
-			case 'property_search':
-				return ['listing', 'neighborhood', 'general'];
-			case 'market_analysis':
-				return ['market_report', 'neighborhood', 'general'];
-			case 'transaction_guidance':
-				return ['legal', 'general', 'financing'];
-			case 'investment_analysis':
-				return ['market_report', 'financing', 'general'];
-			case 'renovation_assessment':
-				return ['renovation', 'general'];
-			case 'financing_advice':
-				return ['financing', 'legal', 'general'];
-			case 'legal_compliance':
-				return ['legal', 'general'];
-			default:
-				return ['general'];
-		}
-	}
-
-/**
- * Set up heartbeat monitoring for a phase to prevent timeout
- */
-private setupPhaseHeartbeat(
-    phaseName: string,
-    phaseState: any,
-    messageId: string,
-    requestId: string,
-    currentPhaseIndex: number = 0,
-    contentLength: number = 0
-): void {
-    // Clear any existing heartbeat
-    if (phaseState.phaseTimeouts[phaseName]) {
-        clearTimeout(phaseState.phaseTimeouts[phaseName]);
-    }
-
-    // Setup new heartbeat that refreshes every 30 seconds
-    phaseState.phaseTimeouts[phaseName] = setInterval(async () => {
-        // If phase was cancelled, stop heartbeat
-        if (phaseState.cancelledPhases.has(phaseName)) {
-            clearInterval(phaseState.phaseTimeouts[phaseName]);
-            return;
-        }
-
-        const elapsedTime = Date.now() - phaseState.phaseStartTime;
-        logger.info(
-            `[${requestId}] Knowledge gathering heartbeat for phase "${phaseName}" - ${Math.floor(elapsedTime / 1000)}s elapsed`,
-        );
-
-        // Update progress in database
-        const progress = this.calculatePhaseProgress(phaseName, phaseState, currentPhaseIndex, contentLength);
-        await this.updateKnowledgeProgress(
-            messageId,
-            progress,
-            `${phaseName} in progress (${progress}%)`,
-        );
-
-        // If phase is taking too long (10 minutes), consider advancing
-        if (
-            elapsedTime > 600000 &&
-            !phaseState.phaseCompletionStatus[phaseName]
-        ) {
-            logger.warn(
-                `[${requestId}] Phase "${phaseName}" is taking too long, advancing to next phase`,
-            );
-            phaseState.phaseCompletionStatus[phaseName] = true;
-            clearInterval(phaseState.phaseTimeouts[phaseName]);
-            phaseState.cancelledPhases.add(phaseName);
-        }
-    }, 30000);
-}
-     /**
-	 * Calculate phase progress based on completed phases and current content
-	 */
-     private calculatePhaseProgress(
-        currentPhaseName: string,
-        phaseState: any,
-        phaseIndex: number,
-        currentContentLength: number = 0 // Add current content length
-    ): number {
-        const totalPhases = KNOWLEDGE_GATHERING_PHASES.length;
-        const baseProgressPerPhase = 100 / totalPhases;
-
-        // Progress from completed phases
-        let progress = phaseIndex * baseProgressPerPhase;
-
-        // Estimate progress within the current phase based on content/activity
-        // This is heuristic - adjust divisor based on expected output size/tool calls
-        const maxPhaseProgress = baseProgressPerPhase * 0.9; // Don't let current phase reach 100% alone
-        const currentPhaseActivity = Math.min(maxPhaseProgress, (currentContentLength / 500) * (baseProgressPerPhase/5)); // Example heuristic
-        progress += currentPhaseActivity;
-
-        // Factor in parallel tool calls (more tool calls = more progress)
-        if (currentPhaseName === 'Initial Knowledge Exploration' && phaseState.parallelToolCalls.initialPhase > 0) {
-            // Add additional progress for each parallel tool call up to a reasonable limit
-            const toolCallProgress = Math.min(maxPhaseProgress * 0.4, phaseState.parallelToolCalls.initialPhase * 2);
-            progress += toolCallProgress;
-        } else if (currentPhaseName === 'Deep Knowledge Exploration' && phaseState.parallelToolCalls.deepPhase > 0) {
-            const toolCallProgress = Math.min(maxPhaseProgress * 0.5, phaseState.parallelToolCalls.deepPhase * 1.5);
-            progress += toolCallProgress;
-        }
-
-        return Math.min(99, Math.floor(progress)); // Cap at 99 until truly complete
-    }
-
-	/**
-	 * Attempt to recover from a previous knowledge gathering session
-	 */
-	private async attemptRecovery(messageId: string): Promise<{
-		canRecover: boolean;
-		phaseIndex: number;
-		knowledge: string; // Raw accumulated text
-		sources: KnowledgeSource[];
-	}> {
-		try {
-			const message = await MessageModel.findByPk(messageId);
-
-			if (message && message.knowledgeProgress && message.knowledgeProgress < 100) {
-				// Determine which phase to restart from based on progress
-				let phaseIndex = 0;
-                const progress = message.knowledgeProgress;
-                const phaseCount = KNOWLEDGE_GATHERING_PHASES.length;
-
-				if (progress >= (100 * (phaseCount -1) / phaseCount)) { // e.g., >= 66 for 3 phases
-					phaseIndex = phaseCount - 1; // Start from last phase (Synthesis)
-				} else if (progress >= (100 * (phaseCount -2) / phaseCount)) { // e.g., >= 33 for 3 phases
-					phaseIndex = phaseCount - 2; // Start from second to last (Deep Knowledge)
-				}
-                // Add more steps if more phases exist
-
-				logger.info(`Attempting recovery for message ${messageId}. Progress: ${progress}%. Restarting at phase ${phaseIndex + 1}`);
-
-				return {
-					canRecover: true,
-					phaseIndex,
-					knowledge: message.gatheredKnowledge || '', // Recover raw text
-					sources: message.knowledgeSources || [], // Recover structured sources
-				};
-			}
-		} catch (error) {
-			logger.error(
-				`Error checking for existing knowledge progress: ${error}`,
-			);
-		}
-
-		return {
-			canRecover: false,
-			phaseIndex: 0,
-			knowledge: '',
-			sources: [],
-		};
-	}
-
-	/**
-	 * Update gathered knowledge in the database
-	 */
-	private async updateGatheredKnowledge(
-		messageId: string,
-		knowledge: string,
-		knowledgeSources?: KnowledgeSource[],
-	): Promise<void> {
-		try {
-			const updateData: any = { gatheredKnowledge: knowledge };
-
-			if (knowledgeSources && knowledgeSources.length > 0) {
-				const message = await MessageModel.findByPk(messageId);
-				if (message) {
-					const currentSources = message.knowledgeSources || [];
-					updateData.knowledgeSources = [
-						...currentSources,
-						...knowledgeSources,
-					];
-				} else {
-					updateData.knowledgeSources = knowledgeSources;
-				}
-			}
-
-			await MessageModel.update(updateData, { where: { id: messageId } });
-		} catch (error) {
-			logger.error(
-				`Error updating gathered knowledge for message ${messageId}:`,
-				error,
-			);
-		}
-	}
-
-    /**
-	 * Update knowledge progress in database
-	 */
-	private async updateKnowledgeProgress(
-		messageId: string,
-		progress: number,
-		progressLabel?: string,
-	): Promise<void> {
-		try {
-			await MessageModel.update(
-				{
-					knowledgeProgress: progress,
-                    // Use knowledgeSummary primarily for the final synthesis output, or status label
-					knowledgeSummary: progressLabel || `Progress: ${progress}%`,
-				},
-				{ where: { id: messageId } },
-			);
-            // Emit progress update
-            websocketService.emitMessageUpdate(messageId.split('-')[0], messageId, { // Assuming chatId can be derived or passed
-                knowledgeProgress: progress,
-                knowledgeStatusLabel: progressLabel,
-            });
-		} catch (error) {
-			logger.error(
-				`Error updating knowledge progress for message ${messageId}:`,
-				error,
-			);
-		}
-	}
-
-
-    /**
-	 * Update knowledge summary in database (typically after Synthesis)
-	 */
-	private async updateKnowledgeSummary(
-		messageId: string,
-		summary: string,
-	): Promise<void> {
-		try {
-			await MessageModel.update(
-				{ knowledgeSummary: summary },
-				{ where: { id: messageId } },
-			);
-             logger.info(`Updated knowledge summary for message ${messageId}`);
-		} catch (error) {
-			logger.error(
-				`Error updating knowledge summary for message ${messageId}:`,
-				error,
-			);
-		}
-	}
-
-	/**
-	 * Update knowledge tool results in database
-	 */
-	private async updateKnowledgeToolResults(
-		messageId: string,
-		toolResults: any[],
-	): Promise<void> {
-		try {
-			await MessageModel.update(
-				{ knowledgeToolResults: toolResults },
-				{ where: { id: messageId } },
-			);
-		} catch (error) {
-			logger.error(
-				`Error updating knowledge tool results for message ${messageId}:`,
-				error,
-			);
-		}
-	}
-
-	/**
-	 * Update message with knowledge tool usage (request initiation)
-	 */
-	private async updateMessageWithKnowledgeTool(
-		messageId: string,
-		chatId: string,
-		toolCall: ClaudeToolCall,
-        isComplete: boolean = false // Track completion status here
-	): Promise<void> {
-		try {
-			// Logic to update the message status/tool calls array in DB
-            // e.g., Fetch message, update toolCalls array, save
-            const message = await MessageModel.findByPk(messageId);
-            if(!message) return;
-
-             // If storing tool call state is needed (optional)
-            // let toolStates = message.knowledgeToolStates || {}; // Assume a JSONB field 'knowledgeToolStates'
-            // toolStates[toolCall.id] = { name: toolCall.name, status: isComplete ? 'complete' : 'running', input: toolCall.input };
-
-			await MessageModel.update({
-                status: isComplete ? MessageStatus.TOOL_COMPLETE : MessageStatus.TOOL_RUNNING,
-                // knowledgeToolStates: toolStates // Update if tracking state
-             }, { where: { id: messageId } });
-
-			// Emit socket update
-			websocketService.emitMessageUpdate(chatId, messageId, {
-				status: isComplete ? MessageStatus.TOOL_COMPLETE : MessageStatus.TOOL_RUNNING,
-                lastToolCall: { id: toolCall.id, name: toolCall.name, status: isComplete ? 'complete' : 'running' },
-                knowledgePhase: true, // Indicate update is from knowledge phase
-			});
-		} catch (error) {
-			logger.error(
-				`Error updating message with knowledge tool for ${messageId}:`,
-				error,
-			);
-		}
-	}
-
-
-	/**
-	 * Update message status
-	 */
+	/** Updates the message status in the DB and emits a WS event. */
 	private async updateMessageStatus(
 		messageId: string,
 		chatId: string,
 		status: MessageStatus,
 	): Promise<void> {
 		try {
-			await MessageModel.update({ status }, { where: { id: messageId } });
-
-			// Emit status update
-			websocketService.emitMessageUpdate(chatId, messageId, {
-				status,
-				knowledgePhase: true, // Indicate update is from knowledge phase
-			});
-		} catch (error) {
+			await MessageModel.update({ status: status, updatedAt: new Date() }, { where: { id: messageId } });
+			websocketService.emitMessageUpdate(chatId, messageId, { status });
+			logger.debug(`Updated status to ${status} for message ${messageId}`);
+		} catch (error: any) {
 			logger.error(
-				`Error updating message status for ${messageId}:`,
-				error,
+				`Error updating message status for ${messageId} to ${status}: ${error.message}`,
 			);
 		}
 	}
 
-	/**
-	 * Get message status based on phase index
-	 */
-	private getPhaseStatus(phaseIndex: number): MessageStatus {
-		switch (phaseIndex) {
-			case 0:
-				return MessageStatus.GATHERING;
-			case 1:
-				return MessageStatus.GATHERING_DEEP;
-			case 2:
-				return MessageStatus.SYNTHESIZING;
-			default:
-				return MessageStatus.GATHERING;
-		}
-	}
-
-	/**
-	 * Format client details into context string
-	 */
-	private formatClientContext(clientDetails?: ClientDetails | null): string {
-		if (!clientDetails) {
-			return 'No specific client information available';
-		}
-
-		let context = '';
-
-		// Personal information
-		context += `Client: ${clientDetails.fullName || 'Unknown'}\n`;
-		if (clientDetails.clientType)
-			context += `Type: ${clientDetails.clientType}\n`;
-
-		// Financial information
-		if (clientDetails.annualIncome) {
-			const formattedIncome =
-				typeof clientDetails.annualIncome === 'number'
-					? clientDetails.annualIncome.toLocaleString('en-US', {
-							style: 'currency',
-							currency: 'USD',
-							maximumFractionDigits: 0,
-						})
-					: clientDetails.annualIncome;
-			context += `Income: ${formattedIncome}\n`;
-		}
-
-		if (clientDetails.creditScore)
-			context += `Credit Score: ${clientDetails.creditScore}\n`;
-		if (clientDetails.employmentStatus)
-			context += `Employment: ${clientDetails.employmentStatus}\n`;
-
-		// Property preferences
-		context += '\nPreferences:\n';
-		if (clientDetails.desiredPropertyType)
-			context += `Property Type: ${clientDetails.desiredPropertyType}\n`;
-
-		// Budget information
-		if (clientDetails.budgetMin || clientDetails.budgetMax) {
-			const minBudget =
-				typeof clientDetails.budgetMin === 'number'
-					? clientDetails.budgetMin.toLocaleString('en-US', {
-							style: 'currency',
-							currency: 'USD',
-							maximumFractionDigits: 0,
-						})
-					: clientDetails.budgetMin || 'undefined';
-
-			const maxBudget =
-				typeof clientDetails.budgetMax === 'number'
-					? clientDetails.budgetMax.toLocaleString('en-US', {
-							style: 'currency',
-							currency: 'USD',
-							maximumFractionDigits: 0,
-						})
-					: clientDetails.budgetMax || 'undefined';
-
-			context += `Budget: ${minBudget} - ${maxBudget}\n`;
-		}
-
-		// Location preferences
-		if (
-			clientDetails.preferredLocations &&
-			clientDetails.preferredLocations.length > 0
-		) {
-			context += `Locations: ${clientDetails.preferredLocations.join(', ')}\n`;
-		}
-
-		// Property features
-		if (clientDetails.desiredBedrooms)
-			context += `Bedrooms: ${clientDetails.desiredBedrooms}\n`;
-		if (clientDetails.desiredBathrooms)
-			context += `Bathrooms: ${clientDetails.desiredBathrooms}\n`;
-
-		return context;
-	}
-
-	/**
-	 * Truncate text for prompt inclusion
-	 */
-	private truncateForPrompt(text: string, maxLength: number): string {
-		if (!text || text.length <= maxLength) return text;
-		return text.substring(0, maxLength) + '... [truncated]';
-	}
-
-	/**
-	 * Extract knowledge sources with improved citation tracking
-	 */
-	public extractKnowledgeSourcesWithCitations(
-		knowledge: string,
-		toolResults: any[],
-		phaseName: string,
-	): KnowledgeSource[] {
-		const sources: KnowledgeSource[] = [];
-		const citationRegex = /\[Source:\s*([^\]]+)\]/g;
-		const now = new Date();
-
+	/** Updates message status when a knowledge tool is requested/running. */
+	private async updateMessageWithKnowledgeTool(
+		messageId: string,
+		chatId: string,
+		toolCall: ClaudeToolCall,
+		isComplete: boolean = false, // Typically false when called from onToolCall
+	): Promise<void> {
+		// Usually called when tool *starts*, so status becomes TOOL_RUNNING
+		const status = isComplete ? MessageStatus.TOOL_COMPLETE : MessageStatus.TOOL_RUNNING;
 		try {
-			// Extract sections with headings
-			const headingRegex =
-				/(?:^|\n)(#{1,3}\s+.+?|[A-Z][A-Z\s\-:]+:)(?:\n|$)/g;
-			let match;
-			let lastIndex = 0;
-			const sections = [];
+			await this.updateMessageStatus(messageId, chatId, status);
 
-			while ((match = headingRegex.exec(knowledge)) !== null) {
-				const startPos = match.index;
-				if (startPos > lastIndex) {
-					// Add text before this heading as a section
-					sections.push({
-						title: 'Unlabeled Section',
-						content: knowledge
-							.substring(lastIndex, startPos)
-							.trim(),
-					});
-				}
-
-				// Find the end of this section (next heading or end of text)
-				const nextMatch = headingRegex.exec(knowledge);
-				headingRegex.lastIndex = lastIndex; // Reset to continue from previous position
-
-				const endPos = nextMatch ? nextMatch.index : knowledge.length;
-				lastIndex = endPos; // Update lastIndex for next iteration
-
-				// Add this section
-				sections.push({
-					title: match[1].trim(),
-					content: knowledge
-						.substring(startPos + match[0].length, endPos)
-						.trim(),
-				});
-			}
-
-			// Add any remaining text
-			if (lastIndex < knowledge.length) {
-				sections.push({
-					title: 'Closing Section',
-					content: knowledge.substring(lastIndex).trim(),
-				});
-			}
-
-			// Process each section to extract citations
-			sections.forEach((section, index) => {
-				if (section.content.length < 10) return; // Skip empty sections
-
-				// Look for citations in the content
-				const citations: string[] = [];
-				let citationMatch;
-				while (
-					(citationMatch = citationRegex.exec(section.content)) !==
-					null
-				) {
-					if (citationMatch[1]) {
-						citations.push(citationMatch[1].trim());
-					}
-				}
-
-				sources.push({
-					id: `${phaseName.toLowerCase().replace(/\s+/g, '-')}-section-${index}-${Date.now()}`,
-					type: 'structured_knowledge',
-					title: section.title,
-					content: section.content,
-					confidence: 0.85,
-					timestamp: now,
-					metadata: {
-						phase: phaseName,
-						citations: citations,
-						extractionMethod: 'section_with_citations',
-					},
-				});
+			// Emit specific tool update for UI feedback
+			websocketService.emitMessageUpdate(chatId, messageId, {
+				// Send the status again in the update payload
+				status: status,
+				// Provide details about the tool call itself
+				lastToolCall: {
+					id: toolCall.id,
+					name: toolCall.name,
+					status: isComplete ? 'complete' : 'running', // Reflects the tool's state
+				},
+				knowledgePhase: true, // Indicate this update is from the knowledge gathering part
 			});
-
-			// Process tool results to add as sources
-			if (toolResults && toolResults.length > 0) {
-				toolResults.forEach((result, resultIndex) => {
-					try {
-						if (!result.output || result.output.trim() === '')
-							return;
-
-						const parsedOutput = JSON.parse(result.output);
-
-						// Handle results array
-						if (
-							parsedOutput.results &&
-							Array.isArray(parsedOutput.results)
-						) {
-							// Fix for the item and itemIndex type errors at line 1422
-							parsedOutput.results.forEach(
-								(item: any, itemIndex: number) => {
-									if (
-										item?.content &&
-										item.content.length > 0
-									) {
-										sources.push({
-											id: `tool-${result.tool_call_id || `call-${resultIndex}`}-${itemIndex}-${Date.now()}`,
-											type: 'tool_result',
-											title:
-												item.metadata?.title ||
-												item.title ||
-												`Tool Result ${resultIndex + 1}-${itemIndex}`,
-											content: item.content,
-											confidence: 0.9,
-											timestamp: now,
-											metadata: {
-												phase: phaseName,
-												toolName:
-													result.name ||
-													result.tool_call_id ||
-													'unknown_tool',
-												toolCallId:
-													result.tool_call_id ||
-													`call-${resultIndex}`,
-												source:
-													item.metadata?.source ||
-													'tool_call',
-												citations: [
-													item.metadata?.source ||
-														'tool_call',
-												],
-											},
-										});
-									}
-								},
-							);
-						}
-					} catch (e) {
-						// For parsing errors, extract what we can
-						if (
-							typeof result.output === 'string' &&
-							result.output.length > 50
-						) {
-							sources.push({
-								id: `raw-${result.tool_call_id || `call-${resultIndex}`}-${Date.now()}`,
-								type: 'raw_tool_result',
-								title: `Tool Result ${resultIndex + 1}`,
-								content: result.output.substring(0, 10000),
-								confidence: 0.6,
-								timestamp: now,
-								metadata: {
-									phase: phaseName,
-									toolName:
-										result.name ||
-										result.tool_call_id ||
-										'unknown_tool',
-									extractionMethod: 'raw_output_extraction',
-								},
-							});
-						}
-					}
-				});
-			}
-
-			return sources;
-		} catch (error) {
+			logger.debug(`Updated message ${messageId} status for tool call ${toolCall.name} (ID: ${toolCall.id}) - Status: ${status}`);
+		} catch (error: any) {
 			logger.error(
-				`Error extracting knowledge sources: ${error instanceof Error ? error.message : 'Unknown error'}`,
+				`Error updating message ${messageId} with knowledge tool ${toolCall.name}: ${error.message}`,
 			);
-
-			// Fallback for error case
-			if (knowledge.length > 0) {
-				return [
-					{
-						id: `fallback-${Date.now()}`,
-						type: 'fallback',
-						title: `${phaseName} Knowledge`,
-						content: knowledge,
-						confidence: 0.5,
-						timestamp: now,
-						metadata: {
-							phase: phaseName,
-							extractionMethod: 'fallback',
-							error:
-								error instanceof Error
-									? error.message
-									: 'Unknown error',
-						},
-					},
-				];
-			}
-
-			return [];
 		}
 	}
 
-	/**
-	 * Structure knowledge with citations for final output
-	 */
-	private structureKnowledgeWithCitations(
-		knowledge: string,
-		sources: KnowledgeSource[],
-	): string {
-		// Extract main topics from knowledge
-		const topics = new Set<string>();
-		const topicRegex =
-			/\b(?:property|market|investment|legal|financing|renovation|neighborhood|zoning|valuation|ROI|closing|contract|inspection|appraisal|listing|agent|broker|mortgage|loan|title|escrow|development|commercial|residential|industrial|lease)\b/gi;
+	// Optional: Implement context pruning if needed
+	// private pruneMessageHistory(messages: ChatCompletionMessageParam[], maxContextChars: number): ChatCompletionMessageParam[] { ... }
 
-		let match;
-		while ((match = topicRegex.exec(knowledge)) !== null) {
-			topics.add(match[0].toLowerCase());
-		}
-
-		// Build structured format
-		let structured = `# Enhanced Knowledge Base\n\n`;
-
-		// Add summary section
-		structured += `## Executive Summary\n`;
-		structured += `${knowledge.substring(0, 500)}...\n\n`;
-
-		// Add topics section
-		structured += `## Key Topics\n`;
-		Array.from(topics)
-			.slice(0, 10)
-			.forEach((topic) => {
-				structured += `- ${topic.charAt(0).toUpperCase() + topic.slice(1)}\n`;
-			});
-		structured += `\n`;
-
-		// Add detailed knowledge with source citations
-		structured += `## Detailed Knowledge\n\n`;
-
-		// Process and add knowledge with citations
-		sources.forEach((source, index) => {
-			if (source.content && source.content.trim()) {
-				structured += `### ${source.title || `Source ${index + 1}`}\n`;
-				structured += `${source.content}\n`;
-				structured += `[Source: ${source.metadata?.source || 'Knowledge Database'}, Confidence: ${source.confidence || 'N/A'}]\n\n`;
-			}
-		});
-
-		return structured;
-	}
-
-	/**
-	 * Process gathered knowledge with improved citation formatting
-	 */
-	public processGatheredKnowledgeWithCitations(
-		knowledge: string,
-		toolResults: any[],
-		userQuery = '',
-	): string {
-		if (!knowledge || knowledge.trim().length === 0) {
-			return '';
-		}
-
-		// Format with query and structured headings
-		const formattedKnowledge = `# GATHERED KNOWLEDGE FOR QUERY: "${userQuery}"\n\n${knowledge}`;
-
-		return formattedKnowledge;
-	}
 }
 
-export default new knowledgeGatheringService();
+// Export a singleton instance
+export default new KnowledgeGatheringService();

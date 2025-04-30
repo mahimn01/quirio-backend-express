@@ -26,6 +26,7 @@ export enum MessageStatus {
     RESPONDING = 'responding', // Used during response generation 
     COMPLETED = 'completed',   // Used to mark message as fully completed
 	CANCELLED = 'cancelled',
+	IN_PROGRESS = "IN_PROGRESS",
 }
 
 // Message phases for clearer frontend representation
@@ -33,6 +34,7 @@ export enum MessagePhase {
 	THINKING = 'thinking',
 	KNOWLEDGE = 'knowledge',
 	KNOWLEDGE_DEEP = 'knowledge_deep', // Added for deeper knowledge exploration
+	SYNTHESIZING = 'synthesizing',
 	RESPONSE = 'response',
 	COMPLETE = 'complete',
 }

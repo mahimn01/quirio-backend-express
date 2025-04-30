@@ -479,41 +479,36 @@ class RAGContextManager {
 			const confidenceScore = intentData.confidenceScore;
 
 			// Enhance query with client context if available
+			// Enhance query - BE MORE SELECTIVE about context added
 			let enhancedQuery = query;
+			let contextAdded = false; // Flag to track if context was added
 
 			if (clientDetails) {
-				// Add relevant client details to query for better retrieval
-				const clientContext = [];
+				const clientContextParts = [];
+				// Add only essential context relevant to general knowledge retrieval if needed
+				// For a query about general TREC forms, even type/state might be too much initially.
+				// Let's try using the *original* query first for the expert prompt RAG.
+				// We can add context back later if needed.
+				// if (clientDetails.clientType) {
+				//     clientContextParts.push(`client type: ${clientDetails.clientType}`);
+				// }
+				// if (clientDetails.preferredLocations && clientDetails.preferredLocations.length > 0) {
+				//     // Maybe just add state?
+				//     // clientContextParts.push(`state: Texas`);
+				// }
 
-				if (clientDetails.desiredPropertyType) {
-					clientContext.push(
-						`property type: ${clientDetails.desiredPropertyType}`,
-					);
-				}
+				// If we *do* add context later, DO NOT add budget for general queries.
 
-				if (
-					clientDetails.preferredLocations &&
-					clientDetails.preferredLocations.length > 0
-				) {
-					clientContext.push(
-						`locations: ${clientDetails.preferredLocations.join(', ')}`,
-					);
-				}
-
-				if (clientDetails.budgetMin && clientDetails.budgetMax) {
-					clientContext.push(
-						`budget: $${clientDetails.budgetMin} to $${clientDetails.budgetMax}`,
-					);
-				}
-
-				if (clientContext.length > 0) {
-					enhancedQuery = `${query} (Client preferences: ${clientContext.join('; ')})`;
-				}
-
-				logger.debug(
-					`Enhanced query with client context: "${enhancedQuery}"`,
-				);
+				// For now, let's use the unmodified query to maximize chance of general info retrieval
+				// if (clientContextParts.length > 0) {
+				//     enhancedQuery = `${query} (Client context: ${clientContextParts.join('; ')})`;
+				//     contextAdded = true;
+				// }
 			}
+			// Use the original, unmodified query for the expert prompt RAG call
+			const queryForRag = query; // Use original query
+			logger.info(`Query used for expert prompt RAG: "${queryForRag}"`);
+
 
 			// Determine if and how much RAG to use with enhanced decision logic
 			const ragDecision = this.shouldUseRAG(
@@ -537,12 +532,12 @@ class RAGContextManager {
 
 			// First pass: Get general RAG context with user permissions
 			const results = await retrievalService.hybridSearch(
-				enhancedQuery,
+				queryForRag, // Use the potentially simplified/original query
 				intent,
 				{
 					limit: ragDecision.depth,
-					minScore: 0.7,
-					//   includeMetadata: true,
+					// minScore: 0.7, // <-- Original (Too high)
+					minScore: 0.45, // <-- NEW Lowered minScore for expert prompt RAG
 					userId, // Pass userId to filter by permissions
 				},
 			);
@@ -597,7 +592,8 @@ class RAGContextManager {
 						intent,
 						{
 							limit: Math.ceil(ragDecision.depth / 2), // Fewer results for second pass
-							minScore: 0.75, // Higher threshold for second pass
+							// minScore: 0.75, // Original (maybe too high)
+							minScore: 0.50, // <-- NEW Lowered for specific RAG pass
 							//   includeMetadata: true,
 							userId,
 						},

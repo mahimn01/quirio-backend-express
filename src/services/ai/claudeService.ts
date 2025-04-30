@@ -961,6 +961,16 @@ export class ClaudeService {
 
 								// Complete thinking storage if enabled
 								if (messageId && enableExtendedThinking) {
+									// *** START OF FIX ***
+									// Check if there's pending content in the active block when the message stops
+									if (activeThinkingBlock) {
+										logger.debug(`Pushing final activeThinkingBlock content to thinkingContent array before saving.`);
+										thinkingContent.push(activeThinkingBlock);
+										// Optionally clear it, though it's about to go out of scope anyway
+										// activeThinkingBlock = '';
+									}
+									// *** END OF FIX ***
+
 									const finalThinkingContent =
 										thinkingContent.join('\n\n');
 									await this.updateThinkingContent(
@@ -986,6 +996,17 @@ export class ClaudeService {
 													'thinking_complete',
 											},
 											{ where: { id: messageId } },
+										);
+									} else {
+										// Handle case where usage might be missing (less likely but good practice)
+										logger.warn(`[${requestId}] Output token usage missing in message_stop event.`);
+										await MessageModel.update( // Add await here
+											{
+												hasSafetyRedactions: hasSafetyRedactions,
+												thinkingCompletedAt: new Date(),
+												thinkingStatus: 'thinking_complete',
+											},
+											{ where: { id: messageId } }
 										);
 									}
 
@@ -1288,30 +1309,29 @@ export class ClaudeService {
 	/**
 	 * Update thinking content in the database
 	 */
-	private async updateThinkingContent(
+	private async updateThinkingContent( // Ensure this function is async
 		messageId: string,
 		content: string,
 		progress: number,
-	): Promise<void> {
+	): Promise<void> { // Add return type Promise<void>
 		try {
-			// Log the thinking content being saved
 			logger.info(
 				`Saving ${content.length} chars of thinking content to message ${messageId}`,
 			);
-
-			// Log a sample of the thinking content
 			if (content.length > 0) {
 				const preview = content.substring(0, 100);
 				logger.debug(
 					`Thinking content preview: ${preview}${content.length > 100 ? '...' : ''}`,
 				);
+			} else {
+				logger.warn(`Attempting to save 0 chars of thinking content for message ${messageId}.`);
 			}
 
-			await MessageModel.update(
+			await MessageModel.update( // Ensure await is used
 				{
-					thinkingContent: content,  // THIS IS THE CRITICAL LINE
+					thinkingContent: content,
 					thinkingProgress: progress,
-					hasThinking: true,
+					hasThinking: true, // Ensure this is set
 					thinkingUpdatedAt: new Date(),
 				},
 				{ where: { id: messageId } },
@@ -1325,6 +1345,8 @@ export class ClaudeService {
 				`Failed to update thinking content for message ${messageId}:`,
 				error,
 			);
+			// Optionally re-throw or handle more gracefully
+			// throw error;
 		}
 	}
 
@@ -1420,27 +1442,33 @@ export class ClaudeService {
 	 * Extract text content from Claude response
 	 */
 	extractTextContent(content: ClaudeResponse['content']): string {
-		if (!content || content.length === 0) {
+		if (!content || !Array.isArray(content) || content.length === 0) {
 			return '';
 		}
 
+		const textParts: string[] = [];
 		try {
-			// Extract text blocks from the content
-			const textParts = content
-				.filter(
-					(block): block is { type: 'text'; text: string; id: string } =>
-						block !== null &&
-						typeof block === 'object' &&
-						block.type === 'text' &&
-						typeof block.text === 'string' &&
-						typeof block.id === 'string',
-				)
-				.map((block) => block.text);
+			for (const block of content) {
+				// Explicitly check if the block is of type 'text' and has a 'text' property
+				if (
+					block !== null &&
+					typeof block === 'object' &&
+					block.type === 'text' && // Check the type discriminant
+					typeof block.text === 'string' // Ensure the text property exists and is a string
+					// No check for 'id' here
+				) {
+					// If it meets the criteria, add its text to our list
+					textParts.push(block.text);
+				}
+				// Silently ignore other block types (tool_use, thinking, etc.) for this function
+			}
 
+			// Join the collected text parts
 			return textParts.join('\n');
+
 		} catch (error) {
-			logger.error('Error extracting text content:', error);
-			return '';
+			logger.error('Error during text content extraction:', error);
+			return ''; // Return empty on error
 		}
 	}
 
