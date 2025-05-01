@@ -113,63 +113,67 @@ class WebSocketService {
 
     this.io.use(async (socket, next) => {
       const socketId = socket.id;
-      logger.info(
-        `[SOCKET] Socket ${socketId} authentication attempt started`,
-      );
+      const clientIp = socket.handshake.address;
+      logger.info(`[SOCKET AUTH] Attempt: Socket=${socketId}, IP=${clientIp}`);
+
       try {
         const token =
           socket.handshake.auth.token ||
           socket.handshake.headers.authorization?.split(' ')[1];
 
         if (!token) {
-          logger.warn(
-            `[SOCKET] Socket ${socketId} rejected: No authentication token provided`,
-          );
-          return next(
-            new Error('Authentication error: Token required'),
-          );
+          logger.warn(`[SOCKET AUTH] Rejected: No token. Socket=${socketId}, IP=${clientIp}`);
+          // Use a more specific error code/message
+          return next(new Error('AUTH_NO_TOKEN'));
         }
 
-        logger.debug(
-          `[SOCKET] Socket ${socketId} verifying token: ${token.substring(0, 10)}...`,
-        );
-        // Use the verifyToken function instead of the middleware
-        const user = await verifyToken(token);
-        socket.data.user = user;
-        logger.info(
-          `[SOCKET] Socket ${socketId} authenticated successfully for user ${user.userId}`,
-        );
-        next();
-      } catch (error) {
-        logger.error(
-          `[SOCKET] Socket ${socketId} authentication failed:`,
-          error,
-        );
-        next(new Error('Authentication error'));
+        logger.debug(`[SOCKET AUTH] Verifying Token: Socket=${socketId}, Token Snippet=${token.substring(0, 10)}...`);
+        const user = await verifyToken(token); // Assume this might return null/undefined or throw
+
+        // --- *** CRITICAL CHECK *** ---
+        // Explicitly check if verifyToken returned a valid user *with* a userId
+        if (!user || typeof user !== 'object' || !user.userId) {
+          logger.error(`[SOCKET AUTH] Rejected: Invalid user object returned by verifyToken (User: ${JSON.stringify(user)}). Socket=${socketId}, IP=${clientIp}`);
+          // Signal specific authentication failure
+          return next(new Error('AUTH_INVALID_USER_DATA'));
+        }
+        // --- *** END CRITICAL CHECK *** ---
+
+        // If we reach here, user and user.userId are valid
+        socket.data.user = user; // Attach user data
+        logger.info(`[SOCKET AUTH] Success: Socket=${socketId}, UserID=${user.userId}, IP=${clientIp}`);
+        next(); // Authentication successful, allow connection
+
+      } catch (error: any) {
+        // Catch errors *thrown* by verifyToken (e.g., invalid signature, expired)
+        logger.error(`[SOCKET AUTH] Failure during token verification: Socket=${socketId}, IP=${clientIp}, Error=${error.message || error}`);
+        // Signal specific authentication failure
+        next(new Error('AUTH_VERIFY_FAILED'));
       }
     });
 
     this.io.on('connection', (socket) => {
       const socketId = socket.id;
+      logger.info(`[SOCKET CONNECT] Connection Event: Socket=${socketId}, IP=${socket.handshake.address}`);
+
+      // This check should now be redundant if the middleware is correct, but keep as safety net
       const userId = socket.data.user?.userId;
       if (!userId) {
-        logger.warn(
-          `[SOCKET] Socket ${socketId} connected without valid user ID, disconnecting`,
-        );
+        logger.error(`[SOCKET CONNECT] Critical Error: User data missing on socket ${socketId} AFTER auth middleware. Disconnecting.`);
         socket.disconnect(true);
         return;
       }
+      logger.info(`[SOCKET CONNECT] Success: User ${userId} connected. Socket=${socketId}, IP=${socket.handshake.address}`);
 
-      logger.info(
-        `[SOCKET] User ${userId} connected to WebSocket with socket ${socketId}`,
-      );
-
-      // Join user's room for user-specific messages
-      socket.join(`user:${userId}`);
-      this.trackRoom('user', userId, socket.id);
-      logger.info(
-        `[SOCKET] User ${userId} joined their user-specific room`,
-      );
+      try {
+        socket.join(`user:${userId}`);
+        this.trackRoom('user', userId, socket.id);
+        logger.info(`[SOCKET CONNECT] User ${userId} joined user room.`);
+      } catch (e: any) {
+        logger.error(`[SOCKET CONNECT] Error joining user room for ${userId} (Socket=${socketId}): ${e.message}`);
+        socket.disconnect(true);
+        return;
+      }
 
       // Handle joining chat rooms
       socket.on('join:chat', (chatId) => {
@@ -200,7 +204,7 @@ class WebSocketService {
         logger.info(
           `[SOCKET] User ${userId} toggled knowledge view for message ${data.messageId} to ${data.visible ? 'visible' : 'hidden'}`,
         );
-        
+
         // Optionally broadcast to all users in this chat if needed
         const messageIdParts = data.messageId.split('-');
         if (messageIdParts.length > 0) {
@@ -219,7 +223,7 @@ class WebSocketService {
         logger.info(
           `[SOCKET] User ${userId} toggled thinking view for message ${data.messageId} to ${data.visible ? 'visible' : 'hidden'}`,
         );
-        
+
         // Optionally broadcast to all users in this chat if needed
         const messageIdParts = data.messageId.split('-');
         if (messageIdParts.length > 0) {
@@ -414,33 +418,33 @@ class WebSocketService {
       );
       return;
     }
-  
+
     const startTime = Date.now();
-  
+
     // Enhanced logging with knowledge phase and thinking phase information
     const isKnowledgePhase =
       update.phase === MessagePhase.KNOWLEDGE ||
       update.phase === MessagePhase.KNOWLEDGE_DEEP ||
       update.knowledgePhase === true;
-      
-    const isThinkingPhase = 
+
+    const isThinkingPhase =
       update.status === MessageStatus.THINKING ||
       update.status === MessageStatus.THINKING_BLOCK_COMPLETE ||
       update.status === MessageStatus.THINKING_COMPLETE ||
       update.thinkingProgress !== undefined;
-  
+
     logger.info(
       `[SOCKET] MESSAGE_UPDATE: Chat=${chatId}, Message=${messageId}, Status=${update.status}, ` +
-        `Phase=${update.phase || 'standard'}, Knowledge=${isKnowledgePhase ? 'yes' : 'no'}, ` +
-        `Thinking=${isThinkingPhase ? 'yes' : 'no'}, ` +
-        `Progress=${isKnowledgePhase ? update.knowledgeProgress : isThinkingPhase ? update.thinkingProgress : 'N/A'}, ` +
-        `Complete=${!!update.complete}`,
+      `Phase=${update.phase || 'standard'}, Knowledge=${isKnowledgePhase ? 'yes' : 'no'}, ` +
+      `Thinking=${isThinkingPhase ? 'yes' : 'no'}, ` +
+      `Progress=${isKnowledgePhase ? update.knowledgeProgress : isThinkingPhase ? update.thinkingProgress : 'N/A'}, ` +
+      `Complete=${!!update.complete}`,
     );
-  
+
     logger.debug(
       `[SOCKET] MESSAGE_UPDATE full details: ${JSON.stringify(update).substring(0, 300)}${JSON.stringify(update).length > 300 ? '...' : ''}`,
     );
-  
+
     // Track current phase if provided
     if (update.phase) {
       this.streamingPhases.set(messageId, update.phase);
@@ -448,7 +452,7 @@ class WebSocketService {
         `[SOCKET] Updated phase for message ${messageId}: ${update.phase}`,
       );
     }
-    
+
     // Track thinking progress if provided
     if (update.thinkingProgress !== undefined && update.thinkingStatus) {
       this.thinkingProgress.set(messageId, {
@@ -458,7 +462,7 @@ class WebSocketService {
         completedBlocks: update.completedBlocks
       });
     }
-  
+
     // Add more contextual information
     const enhancedUpdate = {
       ...update,
@@ -472,20 +476,20 @@ class WebSocketService {
       timestamp: Date.now(),
       // IMPROVED: Always include hasKnowledge flag based on data presence
       hasKnowledge: !!(
-        (update.gatheredKnowledge && update.gatheredKnowledge.length > 0) || 
+        (update.gatheredKnowledge && update.gatheredKnowledge.length > 0) ||
         (update.knowledgeSources && update.knowledgeSources.length > 0)
       ),
       // IMPROVED: Include hasThinking flag based on data presence
       hasThinking: !!(
-        (update.thinkingContent) || 
+        (update.thinkingContent) ||
         (update.thinkingProgress !== undefined) ||
         (update.thinkingStatus)
       ),
       // IMPROVED: Ensure consistent visible flag
-      visibleInDropdown: update.visibleInDropdown || isKnowledgePhase || !!update.knowledgePhase || 
-                       isThinkingPhase || update.hasThinking || false
+      visibleInDropdown: update.visibleInDropdown || isKnowledgePhase || !!update.knowledgePhase ||
+        isThinkingPhase || update.hasThinking || false
     };
-  
+
     // Enhanced knowledge phase information
     if (isKnowledgePhase || update.knowledgePhase === true || enhancedUpdate.hasKnowledge) {
       // Ensure all knowledge data is included in the event
@@ -520,12 +524,12 @@ class WebSocketService {
         visibleInDropdown: true, // Flag to ensure it's displayed in dropdown
         hasKnowledge: enhancedUpdate.hasKnowledge
       };
-  
+
       // Send a specialized knowledge update event - this ensures knowledge appears in dropdown
       this.io
         .to(`chat:${chatId}`)
         .emit('message:knowledge_update', knowledgeUpdate);
-  
+
       // For knowledge complete events, send a specific completion event
       if (knowledgeUpdate.isComplete) {
         this.io
@@ -539,13 +543,13 @@ class WebSocketService {
             hasKnowledge: true
           });
       }
-  
+
       logger.debug(
         `[SOCKET] Sent knowledge-specific update event with ${knowledgeUpdate.sources.length} sources, ` +
-          `progress: ${knowledgeUpdate.progress}%, summary: "${knowledgeUpdate.summary?.substring(0, 50) || 'N/A'}..."`,
+        `progress: ${knowledgeUpdate.progress}%, summary: "${knowledgeUpdate.summary?.substring(0, 50) || 'N/A'}..."`,
       );
     }
-    
+
     // Enhanced thinking phase information
     if (isThinkingPhase || enhancedUpdate.hasThinking) {
       // Prepare thinking update with all relevant fields
@@ -554,8 +558,8 @@ class WebSocketService {
         messageId,
         thinkingProgress: enhancedUpdate.thinkingProgress || 0,
         thinkingStatus: enhancedUpdate.thinkingStatus || 'thinking_in_progress',
-        thinkingComplete: enhancedUpdate.thinkingProgress === 100 || 
-                         enhancedUpdate.thinkingStatus === 'thinking_complete',
+        thinkingComplete: enhancedUpdate.thinkingProgress === 100 ||
+          enhancedUpdate.thinkingStatus === 'thinking_complete',
         hasThinking: true,
         thinkingContent: !!enhancedUpdate.thinkingContent,
         thinkingTokens: enhancedUpdate.thinkingTokens || 0,
@@ -563,12 +567,12 @@ class WebSocketService {
         completedBlocks: enhancedUpdate.completedBlocks || 0,
         timestamp: Date.now()
       };
-      
+
       // Send specialized thinking update event
       this.io
         .to(`chat:${chatId}`)
         .emit('message:thinking_update', thinkingUpdate);
-        
+
       // For thinking complete events, send a specific completion event
       if (thinkingUpdate.thinkingComplete) {
         this.io
@@ -580,18 +584,18 @@ class WebSocketService {
             timestamp: Date.now()
           });
       }
-      
+
       logger.debug(
         `[SOCKET] Sent thinking-specific update event with progress: ${thinkingUpdate.thinkingProgress}%, ` +
         `status: ${thinkingUpdate.thinkingStatus}`
       );
     }
-  
+
     // For completed messages, ensure we always include knowledge and thinking data in the update
     if (update.complete || update.status === 'sent') {
       // Ensure knowledge and thinking data is preserved in complete messages for dropdown visibility
       enhancedUpdate.visibleInDropdown = true;
-  
+
       // IMPROVED: Always emit a knowledge data event for completed messages
       // This ensures knowledge data is available in the dropdown for all messages
       if (enhancedUpdate.hasKnowledge) {
@@ -603,7 +607,7 @@ class WebSocketService {
           timestamp: Date.now(),
         });
       }
-      
+
       // Also emit thinking saved event for completed messages with thinking data
       if (enhancedUpdate.hasThinking) {
         this.io.to(`chat:${chatId}`).emit('message:thinking_saved', {
@@ -615,43 +619,43 @@ class WebSocketService {
         });
       }
     }
-  
+
     // Include sequence and position information
     if (this.trackMessageTools[messageId]) {
       // Include the latest sequence number
       enhancedUpdate.lastSequence =
         this.trackMessageTools[messageId].lastSequence;
-  
+
       // Include tool call sequences for proper ordering
       enhancedUpdate.toolCallSequences =
         this.trackMessageTools[messageId].toolCallSequences;
-  
+
       // Include tool call positions for accurate placement
       if (
         this.messageToolPositions[messageId]?.toolPositions.length > 0
       ) {
         enhancedUpdate.toolCallPositions =
           this.messageToolPositions[messageId].toolPositions;
-  
+
         logger.debug(
           `[SOCKET] Including ${enhancedUpdate.toolCallPositions.length} tool positions in message update`,
         );
       }
     }
-  
+
     // Check room status before emitting
     const connectedSockets = this.chatRooms.get(chatId)?.size || 0;
     logger.info(
       `[SOCKET] Sending message:update to ${connectedSockets} sockets in chat ${chatId}`,
     );
-  
+
     // Standard message update event (always sent)
     this.io.to(`chat:${chatId}`).emit('message:update', {
       chatId,
       messageId,
       ...enhancedUpdate,
     });
-  
+
     // Emit phase transition events
     const previousPhase = this.streamingPhases.get(messageId);
     if (update.phase && update.phase !== previousPhase) {
@@ -662,7 +666,7 @@ class WebSocketService {
         update.phase,
       );
     }
-  
+
     // Clean up tracking when message completes
     if (
       update.complete ||
@@ -673,12 +677,12 @@ class WebSocketService {
       );
       this.cleanupMessageTracking(messageId);
     }
-  
+
     logger.info(
       `[SOCKET] Emitted message:update for message ${messageId} in ${Date.now() - startTime}ms`,
     );
   }
-  
+
   /**
    * Emit a phase transition event
    */
@@ -735,7 +739,7 @@ class WebSocketService {
       });
       logger.debug(`[SOCKET] Emitted knowledge complete event`);
     }
-    
+
     // Thinking phase transitions
     else if (
       toPhase === MessagePhase.RESPONSE &&
@@ -776,14 +780,14 @@ class WebSocketService {
       );
       return;
     }
-    
+
     logger.info(
       `[SOCKET] THINKING_UPDATE: Chat=${chatId}, Message=${messageId}, Progress=${update.progress}%, Status=${update.status}`
     );
-    
+
     // Cache the thinking progress
     this.thinkingProgress.set(messageId, update);
-    
+
     // Send specific thinking update event
     this.io.to(`chat:${chatId}`).emit('message:thinking_update', {
       chatId,
@@ -808,7 +812,7 @@ class WebSocketService {
     if (!this.io || process.env.EMIT_THINKING_CHUNKS !== 'true') {
       return;
     }
-    
+
     // Only emit minimized chunks to avoid overwhelming the client
     this.io.to(`chat:${chatId}`).emit('message:thinking_chunk', {
       messageId,
@@ -833,13 +837,13 @@ class WebSocketService {
     logger.info(
       `[SOCKET] TOOL_CALL_UPDATE: Chat=${chatId}, Message=${messageId}, Tool=${update.toolCall?.name}, Status=${update.status || 'unknown'}`,
     );
-    
+
     const toolCall = update.toolCall;
     if (!toolCall) {
       logger.warn(`[SOCKET] No tool call provided in update for message ${messageId}`);
       return;
     }
-    
+
     logger.debug(
       `[SOCKET] Tool call details: ${JSON.stringify({
         id: toolCall.id,
@@ -879,7 +883,7 @@ class WebSocketService {
       // For subsequent updates, preserve the original sequence
       toolCall.sequence =
         this.trackMessageTools[messageId].toolCallSequences[
-          toolCall.id
+        toolCall.id
         ];
 
       logger.debug(
@@ -1112,7 +1116,7 @@ class WebSocketService {
 
     // Get current thinking progress for context if available
     const thinkingData = this.thinkingProgress.get(messageId);
-    
+
     // Emit the chunk with sequence and position information
     this.io.to(`chat:${chatId}`).emit('message:chunk', {
       chatId,
@@ -1158,8 +1162,8 @@ class WebSocketService {
       data.phase === MessagePhase.KNOWLEDGE ||
       data.phase === MessagePhase.KNOWLEDGE_DEEP ||
       data.knowledgePhase === true;
-      
-    const isThinkingPhase = 
+
+    const isThinkingPhase =
       data.status === MessageStatus.THINKING ||
       data.status === MessageStatus.THINKING_BLOCK_COMPLETE ||
       data.status === MessageStatus.THINKING_COMPLETE ||
@@ -1179,7 +1183,7 @@ class WebSocketService {
             phase: 'thinking',
             progress: data.thinkingProgress || 0,
           };
-          
+
         case 'thinking_block_complete':
           return {
             message: 'Processing thoughts...',
@@ -1187,7 +1191,7 @@ class WebSocketService {
             phase: 'thinking',
             progress: data.thinkingProgress || 50,
           };
-          
+
         case 'thinking_complete':
           return {
             message: 'Thinking complete, formulating response...',
@@ -1328,7 +1332,7 @@ class WebSocketService {
     );
     return context;
   }
-  
+
   /**
    * Format tool name for display
    */
@@ -1408,10 +1412,10 @@ class WebSocketService {
             return 'Retrieving client details';
           }
           return 'Managing client information';
-          
+
         case 'retrieve_real_estate_knowledge':
           if (input?.query) {
-            const queryPreview = input.query.length > 30 
+            const queryPreview = input.query.length > 30
               ? input.query.substring(0, 30) + '...'
               : input.query;
             return `Retrieving knowledge about: ${queryPreview}`;
