@@ -1309,7 +1309,6 @@ async function handlePropertyDataToolCall(
 			}
 
 			// --- Analyze Attached Property ---
-			// --- Analyze Attached Property ---
 			case 'analyze_attached_property': {
 				if (
 					args.attachmentIndex === undefined ||

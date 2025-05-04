@@ -36,6 +36,7 @@ import {
 	ToolResult,
 } from './types';
 import { Location, PropertyDetail } from '../property/types';
+import { LIORA_SYSTEM_PROMPT } from './expertPromptService';
 
 // Define interfaces for the input results locally if not imported
 interface KnowledgeResult {
@@ -202,18 +203,65 @@ export class responseGeneratorService {
 			}
 
 			// PHASE 3: Enhance system message with knowledge and thinking guidance
-			const baseSystemPrompt = `You are Liora, an expert real estate AI assistant. Provide thorough, accurate, and actionable advice. Your personality is professional, knowledgeable, and helpful. Use the provided knowledge and property data to answer the user's query comprehensively. Format responses clearly using markdown.`; // Example base
+			const staticSystemPrompt = LIORA_SYSTEM_PROMPT;
+            logger.debug(`[${requestId}] Using static system prompt.`);
 
-			const enhancedSystemMessage = this.enhanceSystemMessageWithContext(
-				baseSystemPrompt, // Start with a base prompt
-				expertPrompt, // Add the dynamic expert prompt/task
-				gatheredKnowledge,
-				knowledgeSources,
-				homeProperties, // Pass properties
-				homeSearchError, // Pass search error
-				thinkingUsed,
-				intentData,
-			);
+			// const enhancedSystemMessage = this.enhanceSystemMessageWithContext(
+			// 	baseSystemPrompt, // Start with a base prompt
+			// 	expertPrompt, // Add the dynamic expert prompt/task
+			// 	gatheredKnowledge,
+			// 	knowledgeSources,
+			// 	homeProperties, // Pass properties
+			// 	homeSearchError, // Pass search error
+			// 	thinkingUsed,
+			// 	intentData,
+			// );
+
+			let currentMessagesCopy = [...messages]; // Work on a copy
+            const lastUserMessageIndex = currentMessagesCopy.length - 1;
+
+            if (lastUserMessageIndex >= 0 && currentMessagesCopy[lastUserMessageIndex].role === 'user') {
+                const originalUserContent = currentMessagesCopy[lastUserMessageIndex].content;
+
+                // Ensure original content is an array (Anthropic prefers array format)
+                let originalContentBlocks: any[] = [];
+                if (typeof originalUserContent === 'string') {
+                    if (originalUserContent.trim()) {
+                        originalContentBlocks.push({ type: 'text', text: originalUserContent });
+                    }
+                } else if (Array.isArray(originalUserContent)) {
+                    originalContentBlocks = originalUserContent;
+                }
+
+                // Create the new content array for the last user message
+                const newUserContentBlocks: any[] = [
+                    // a) Prepend the expert prompt as the first text block
+                    { type: 'text', text: expertPrompt },
+                    // b) Append the original user text/attachment blocks
+                    ...originalContentBlocks,
+                ];
+
+                // Update the last message's content
+                currentMessagesCopy[lastUserMessageIndex].content = newUserContentBlocks;
+                logger.info(`[${requestId}] Prepended expert prompt to the last user message content.`);
+
+                // Log structure for verification
+                const contentStructure = Array.isArray(newUserContentBlocks)
+                    ? newUserContentBlocks.map((c: any) => c.type).join(', ')
+                    : typeof newUserContentBlocks;
+                logger.debug(`[${requestId}] Updated last message content structure: [${contentStructure}]`);
+
+            } else {
+                logger.error(`[${requestId}] CRITICAL: Could not find the last user message in the provided history to inject expert prompt. History length: ${messages.length}. Last message role: ${messages[lastUserMessageIndex]?.role}. Aborting.`);
+                throw new Error("Internal error: Invalid message structure for response generation.");
+            }
+
+			// log the updated messages
+			logger.info(`[${requestId}] UPDATED messages: ${JSON.stringify(currentMessagesCopy, null, 2)}`);
+			// Expert Prompt
+			logger.info(`[${requestId}] EXPERT Prompt: ${expertPrompt}`);
+
+
 
 			// PHASE 4: Prepare tools for response generation
 			// const actionTools = getActionTools();
@@ -231,8 +279,8 @@ export class responseGeneratorService {
 					process.env.CLAUDE_MAX_TOKENS || '50000',
 					10,
 				),
-				messages: currentMessages, // Use our copy that will be updated during the loop
-				system: enhancedSystemMessage,
+				messages: currentMessagesCopy, // Use our copy that will be updated during the loop
+				system: staticSystemPrompt,
 				temperature: thinkingUsed ? 1 : 0.7,
 				tools: claudeTools.length > 0 ? claudeTools : undefined,
 			};
@@ -443,7 +491,7 @@ export class responseGeneratorService {
 								{
 									...apiParams, // Use base params
 									messages: safeMessages, // Use current, safe message list
-									system: enhancedSystemMessage, // Use the enhanced system message
+									system: staticSystemPrompt, // Use the enhanced system message
 								},
 								iterationStreamingOptions, // Use the iteration-specific callbacks
 							)

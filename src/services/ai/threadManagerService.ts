@@ -2,76 +2,89 @@
  * @file ThreadManagerService.ts
  * Enterprise-grade conversation thread manager for Claude API
  *
- * Unlike OpenAI, Claude doesn't have a persistent thread/assistant model,
- * so we implement our own sophisticated conversation history and context management
+ * Manages conversation history, including tool results and attachment references,
+ * optimized for Claude's stateless nature and token limits.
  */
 
 import { Chat } from '../../models/chat.model';
-import { Message as ChatMessage } from '../../models/message.model';
+import {
+	Message as ChatMessage,
+	MessageAttachment,
+} from '../../models/message.model'; // Import MessageAttachment
 import clientContextService from '../client/clientContextService';
 import logger from '../../lib/logger';
-import { ChatCompletionMessageParam } from './types';
+import {
+	ChatCompletionMessageParam,
+	ClaudeToolCall,
+	ToolResult,
+} from './types'; // Adjust path if needed
 import { Op } from 'sequelize';
+import { convertAttachmentsToClaudeFormat } from './utils/attachmentHandler'; // Still needed for NEW messages
+
+// Configuration
+const HISTORY_TOKEN_LIMIT = 100000; // Max tokens for history context (adjust based on model and needs)
+const CHARACTER_TO_TOKEN_RATIO = 4; // Rough estimate
+const MIN_HISTORY_MESSAGES = 5; // Keep at least the last few messages
 
 /**
- * ThreadManagerService
- *
- * Manages conversation history, client context, and threading
- * for Claude API integrations with enhanced context management.
- * Now optimized for extended thinking and parallel tool usage patterns.
+ * Estimates token count for a string (very basic).
+ * Replace with a more accurate tokenizer if available for Claude.
  */
+function estimateTokens(text: string): number {
+	if (!text) return 0;
+	return Math.ceil(text.length / CHARACTER_TO_TOKEN_RATIO);
+}
+
+/**
+ * Generates a concise placeholder text for an attachment in history.
+ */
+function formatAttachmentPlaceholder(attachment: MessageAttachment): string {
+	const typeLabel = attachment.type || 'file';
+	const name = (attachment as any).name || 'unnamed';
+	const id = attachment.id;
+	// const sizeKB = attachment.size ? Math.round(attachment.size / 1024) : '?';
+	// return `[User attached ${typeLabel}: "${name}" (${sizeKB} KB, ID: ${id})]`;
+	// Simpler version for fewer tokens:
+	return `[User attached ${typeLabel}: "${name}" (ID: ${id})]`;
+}
+
 class ThreadManagerService {
-	// Cache for client context to avoid redundant generation
+	// Cache for client context (existing)
 	private clientContextCache: Map<
 		string,
-		{
-			context: string;
-			timestamp: number;
-			clientId: string;
-		}
-	> = new Map<
-		string,
-		{
-			context: string;
-			timestamp: number;
-			clientId: string;
-		}
-	>();
-
-	// Max age for cached client context (5 minutes)
+		{ context: string; timestamp: number; clientId: string }
+	> = new Map();
 	private readonly CONTEXT_CACHE_TTL = 5 * 60 * 1000;
 
-	// New: Keep track of extended thinking usage patterns
-	private extendedThinkingUsage: Map<string, {
-		count: number,
-		lastUsed: number,
-		queriesUsedFor: string[]
-	}> = new Map();
+	// Extended thinking usage tracking (existing)
+	private extendedThinkingUsage: Map<
+		string,
+		{
+			count: number;
+			lastUsed: number;
+			queriesUsedFor: string[];
+		}
+	> = new Map();
 
-	/**
-	 * Create a new thread record for a chat
-	 * @param chatId ID of the chat to create a thread for
-	 * @returns The created thread ID (we use the chat ID as the thread ID)
-	 */
+	// --- Methods like createThread, getThreadId, deleteThread, etc. remain largely the same ---
+	// (Make sure they use claudeThreadId correctly if needed, but primary focus is getConversationHistory)
+
 	async createThread(chatId: string): Promise<string> {
+		// Existing implementation seems fine - uses chatId as threadId
 		try {
-			logger.info(`Creating new conversation thread for chat ${chatId}`);
-
-			// Update the chat with conversation tracking
+			logger.info(
+				`Creating/confirming conversation thread for chat ${chatId}`,
+			);
 			const chat = await Chat.findByPk(chatId);
-			if (!chat) {
-				throw new Error(`Chat with ID ${chatId} not found`);
+			if (!chat) throw new Error(`Chat with ID ${chatId} not found`);
+
+			if (!chat.claudeThreadId) {
+				chat.claudeThreadId = chatId; // Assign if missing
+				await chat.save();
 			}
 
-			// We use the chat ID as our thread ID for Claude - no external thread needed
-			chat.claudeThreadId = chatId;
-			await chat.save();
-
-			// If this chat has a client, add the client context
 			if (chat.clientId) {
 				await this.refreshClientContext(chatId, chat.clientId);
-
-				// Store that client context is enabled for this chat
 				if (!chat.settings?.clientContext) {
 					chat.settings = {
 						...chat.settings,
@@ -84,99 +97,310 @@ class ThreadManagerService {
 					await chat.save();
 				}
 			}
-
-			logger.info(`Created thread for chat ${chatId}`);
-			return chatId; // We use the chat ID as the thread ID
+			return chat.claudeThreadId;
 		} catch (error) {
-			logger.error('Error creating thread:', error);
+			logger.error(`Error ensuring thread for chat ${chatId}:`, error);
 			throw error;
 		}
 	}
 
-	/**
-	 * Get the thread ID for a chat, creating one if it doesn't exist
-	 * @param chatId ID of the chat
-	 * @returns The thread ID (which is the chat ID in our Claude implementation)
-	 */
 	async getThreadId(chatId: string): Promise<string> {
-		try {
-			// Get the chat from the database
-			const chat = await Chat.findByPk(chatId);
-			if (!chat) {
-				throw new Error(`Chat with ID ${chatId} not found`);
-			}
-
-			// If the chat already has a thread ID for Claude, return it
-			if (chat.claudeThreadId) {
-				return chat.claudeThreadId;
-			}
-
-			// If the chat doesn't have a thread ID, create a new one
-			return await this.createThread(chatId);
-		} catch (error) {
-			logger.error('Error getting thread ID:', error);
-			throw error;
-		}
+		// This can likely just call createThread which ensures it exists
+		return this.createThread(chatId);
 	}
 
 	/**
-	 * Get conversation history for a thread
+	 * Get conversation history for a thread, including tool results and attachment placeholders.
+	 * Optimized for Claude API context limits.
+	 *
 	 * @param threadId ID of the thread (chat ID)
-	 * @param limit Maximum number of messages to retrieve
-	 * @returns Array of messages formatted for Claude
+	 * @param maxTokens Max tokens allowed for the history portion of the context.
+	 * @returns Array of messages formatted for Claude API.
 	 */
 	async getConversationHistory(
-		threadId: string,
-		limit = 20,
+		threadId: string, // This is the chatId
+		maxTokens: number = HISTORY_TOKEN_LIMIT,
 	): Promise<ChatCompletionMessageParam[]> {
+		const startTime = Date.now();
+		let history: ChatCompletionMessageParam[] = [];
+		let currentTokenCount = 0;
+
 		try {
-			// Get the chat messages from the database (most recent first)
+			// Fetch messages chronologically (oldest first) to allow easy truncation later
 			const messages = await ChatMessage.findAll({
 				where: { chatId: threadId },
-				order: [['createdAt', 'DESC']],
-				limit,
+				order: [['createdAt', 'ASC']],
+				// Fetch more initially, then truncate based on tokens
+				// limit: limit * 2 // Example: Fetch double the typical turn limit initially
 			});
 
-			// Reverse the messages to get them in chronological order
-			const chronologicalMessages = [...messages].reverse();
+			if (messages.length === 0) {
+				return [];
+			}
 
-			// Format the messages for Claude
-			return chronologicalMessages.map((msg) => ({
-				role: msg.isBot ? 'assistant' : 'user',
-				content: msg.text,
-			}));
+			logger.debug(
+				`[ThreadManager:${threadId}] Fetched ${messages.length} raw messages for history.`,
+			);
+
+			// Process messages into Claude format
+			const claudeMessages: ChatCompletionMessageParam[] = [];
+			for (const msg of messages) {
+				// Defensive check for malformed messages
+				if (!msg || !msg.id) {
+					logger.warn(
+						`[ThreadManager:${threadId}] Skipping potentially malformed message record.`,
+					);
+					continue;
+				}
+
+				// --- Handle User Message ---
+				if (!msg.isBot) {
+					const userContent: any[] = [];
+					// Add text content
+					if (msg.text && msg.text.trim().length > 0) {
+						userContent.push({ type: 'text', text: msg.text });
+					}
+
+					// Add attachment placeholders
+					if (
+						Array.isArray(msg.attachments) &&
+						msg.attachments.length > 0
+					) {
+						// Ensure attachments are parsed if stored as string
+						let attachments = msg.attachments;
+						if (typeof attachments === 'string') {
+							try {
+								attachments = JSON.parse(attachments);
+							} catch (e) {
+								attachments = [];
+							}
+						}
+
+						if (Array.isArray(attachments)) {
+							attachments.forEach((att) => {
+								if (att && att.id) {
+									// Basic validation
+									userContent.push({
+										type: 'text',
+										text: formatAttachmentPlaceholder(
+											att as MessageAttachment,
+										),
+									});
+								}
+							});
+						}
+					}
+
+					// Add message only if it has content
+					if (userContent.length > 0) {
+						claudeMessages.push({
+							role: 'user',
+							content: userContent,
+						});
+					} else {
+						logger.debug(
+							`[ThreadManager:${threadId}] Skipping user message ${msg.id} with no text or attachments.`,
+						);
+					}
+				}
+				// --- Handle Assistant Message ---
+				else {
+					// isBot == true
+					const assistantContent: any[] = [];
+					// Add text content
+					if (msg.text && msg.text.trim().length > 0) {
+						assistantContent.push({ type: 'text', text: msg.text });
+					}
+
+					// Add tool *use* blocks
+					let toolCalls: ClaudeToolCall[] = [];
+					if (
+						Array.isArray(msg.toolCalls) &&
+						msg.toolCalls.length > 0
+					) {
+						// Ensure toolCalls are parsed if stored as string
+						let rawCalls = msg.toolCalls;
+						if (typeof rawCalls === 'string') {
+							try {
+								rawCalls = JSON.parse(rawCalls);
+							} catch (e) {
+								rawCalls = [];
+							}
+						}
+						if (Array.isArray(rawCalls)) {
+							toolCalls = rawCalls.filter(
+								(tc) => tc && tc.id && tc.name && tc.input,
+							) as ClaudeToolCall[]; // Validate basic structure
+							toolCalls.forEach((call) => {
+								assistantContent.push({
+									type: 'tool_use',
+									id: call.id,
+									name: call.name,
+									input: call.input,
+								});
+							});
+						}
+					}
+
+					// Add assistant message only if it has text or tool calls
+					if (assistantContent.length > 0) {
+						claudeMessages.push({
+							role: 'assistant',
+							content: assistantContent,
+						});
+					} else {
+						logger.debug(
+							`[ThreadManager:${threadId}] Skipping assistant message ${msg.id} with no text or tool calls.`,
+						);
+						// Continue to check for tool results even if assistant message itself was skipped
+					}
+
+					// --- Add *Synthetic* User Message with Tool Results ---
+					// Check if *this assistant message* contained tool calls AND has results stored
+					let toolResults: ToolResult[] = [];
+					if (
+						toolCalls.length > 0 &&
+						Array.isArray(msg.toolResults) &&
+						msg.toolResults.length > 0
+					) {
+						// Ensure toolResults are parsed if stored as string
+						let rawResults = msg.toolResults;
+						if (typeof rawResults === 'string') {
+							try {
+								rawResults = JSON.parse(rawResults);
+							} catch (e) {
+								rawResults = [];
+							}
+						}
+
+						if (Array.isArray(rawResults)) {
+							// Map raw results to the ToolResult structure, ensuring output is stringified
+							toolResults = rawResults
+								.map((res) => ({
+									tool_call_id:
+										res.tool_call_id || res.tool_use_id, // Handle potential key variations
+									output:
+										typeof res.output === 'string'
+											? res.output
+											: JSON.stringify(res.output), // Ensure string output
+									// Include is_error if available
+									...(res.is_error !== undefined && {
+										is_error: Boolean(res.is_error),
+									}),
+								}))
+								.filter(
+									(tr) =>
+										tr.tool_call_id &&
+										tr.output !== undefined,
+								) as ToolResult[]; // Validate
+
+							if (toolResults.length > 0) {
+								const toolResultContent = toolResults.map(
+									(result) => ({
+										type: 'tool_result' as const, // Use const assertion
+										tool_use_id: result.tool_call_id,
+										content: result.output, // Should already be stringified JSON or simple string
+										...(result.is_error && {
+											is_error: true,
+										}), // Add is_error flag if true
+									}),
+								);
+
+								// Add the synthetic user message containing results
+								claudeMessages.push({
+									role: 'user',
+									content: toolResultContent,
+								});
+							}
+						}
+					} else if (toolCalls.length > 0) {
+						// Log if assistant had tool calls but no results were found on the record
+						logger.warn(
+							`[ThreadManager:${threadId}] Assistant message ${msg.id} had ${toolCalls.length} tool calls but no corresponding toolResults found.`,
+						);
+					}
+				}
+			}
+
+			// --- Token Counting and Truncation ---
+			let finalHistory: ChatCompletionMessageParam[] = [];
+			let estimatedTokens = 0;
+
+			// Iterate backwards through the processed Claude messages
+			for (let i = claudeMessages.length - 1; i >= 0; i--) {
+				const message = claudeMessages[i];
+				let messageTokens = 0;
+
+				// Estimate tokens for the message content
+				if (Array.isArray(message.content)) {
+					message.content.forEach((block) => {
+						if (block.type === 'text') {
+							messageTokens += estimateTokens(block.text);
+						} else if (block.type === 'tool_use') {
+							messageTokens += estimateTokens(
+								JSON.stringify(block.input),
+							); // Estimate based on input size
+							messageTokens += 10; // Base cost for tool use block structure
+						} else if (block.type === 'tool_result') {
+							// Content can be large stringified JSON
+							messageTokens += estimateTokens(
+								String(block.content),
+							); // Estimate based on result size
+							messageTokens += 10; // Base cost for tool result block structure
+						}
+					});
+				} else if (typeof message.content === 'string') {
+					// Should ideally always be array now
+					messageTokens += estimateTokens(message.content);
+				}
+
+				// Add message if it fits within the budget
+				if (
+					estimatedTokens + messageTokens <= maxTokens ||
+					finalHistory.length < MIN_HISTORY_MESSAGES
+				) {
+					finalHistory.unshift(message); // Add to the beginning to maintain order
+					estimatedTokens += messageTokens;
+				} else {
+					// Stop adding messages once limit is reached (respecting MIN_HISTORY_MESSAGES)
+					logger.debug(
+						`[ThreadManager:${threadId}] Token limit reached (${estimatedTokens} tokens). Truncating history before message index ${i}.`,
+					);
+					break;
+				}
+			}
+
+			history = finalHistory; // Assign the truncated history
 		} catch (error) {
 			logger.error(
-				`Error getting conversation history from thread ${threadId}:`,
+				`[ThreadManager:${threadId}] Error getting conversation history:`,
 				error,
 			);
-			return [];
+			return []; // Return empty array on error
 		}
+
+		const duration = Date.now() - startTime;
+		logger.info(
+			`[ThreadManager:${threadId}] Constructed history with ${history.length} messages (~${currentTokenCount} tokens) in ${duration}ms.`,
+		);
+		return history;
 	}
 
-	/**
-	 * Generate or retrieve fresh client context for a chat
-	 * @param chatId ID of the chat
-	 * @param clientId ID of the client (optional, will be fetched from chat if not provided)
-	 * @param forceRefresh Force a refresh of the context even if cached
-	 * @returns The generated client context
-	 */
+	// --- refreshClientContext, getClientContextMessage, addMessageToThread etc. ---
+	// Keep existing implementations, ensuring they use the correct patterns for Claude context/system prompts
+
 	private async refreshClientContext(
 		chatId: string,
 		clientId?: string,
 		forceRefresh = false,
 	): Promise<string> {
+		// Existing implementation looks okay
 		try {
-			// If clientId not provided, get it from the chat
 			if (!clientId) {
 				const chat = await Chat.findByPk(chatId, {
 					attributes: ['id', 'clientId', 'settings'],
 				});
-
-				if (!chat || !chat.clientId) {
-					return '';
-				}
-
+				if (!chat || !chat.clientId) return '';
 				clientId = chat.clientId;
 			}
 
@@ -184,7 +408,6 @@ class ThreadManagerService {
 			const cachedContext = this.clientContextCache.get(cacheKey);
 			const now = Date.now();
 
-			// Return cached context if it's still valid and refresh not forced
 			if (
 				!forceRefresh &&
 				cachedContext &&
@@ -195,20 +418,16 @@ class ThreadManagerService {
 				return cachedContext.context;
 			}
 
-			// Generate fresh client context
 			logger.info(
 				`Generating fresh client context for chat ${chatId}, client ${clientId}`,
 			);
 			const context =
 				await clientContextService.generateClientContextForChat(chatId);
-
-			// Cache the new context
 			this.clientContextCache.set(cacheKey, {
 				context,
 				timestamp: now,
 				clientId,
 			});
-
 			return context;
 		} catch (error) {
 			logger.error(
@@ -219,175 +438,117 @@ class ThreadManagerService {
 		}
 	}
 
-	/**
-	 * Ensure a thread has all the necessary messages from the chat history
-	 * and refresh client context if needed
-	 * @param chatId ID of the chat
-	 * @param limit Maximum number of messages to sync (default: 20)
-	 * @returns The thread ID that was synced
-	 */
 	async syncThreadWithChatHistory(
 		chatId: string,
 		limit = 20,
 	): Promise<string> {
+		// Existing implementation looks okay - mainly refreshes context cache
 		try {
-			// Get the thread ID for the chat
-			const threadId = await this.getThreadId(chatId);
-
-			// Get the chat to check for client context
+			const threadId = await this.getThreadId(chatId); // Ensures threadId exists
 			const chat = await Chat.findByPk(chatId, {
 				attributes: ['id', 'clientId', 'settings'],
 			});
+			if (!chat) throw new Error(`Chat with ID ${chatId} not found`);
 
-			if (!chat) {
-				throw new Error(`Chat with ID ${chatId} not found`);
-			}
-
-			// If the chat has a client, refresh the client context
 			if (chat.clientId && chat.settings?.clientContext?.enabled) {
-				await this.refreshClientContext(chatId, chat.clientId, true);
-				logger.info(`Refreshed client context for chat ${chatId}`);
+				await this.refreshClientContext(chatId, chat.clientId, true); // Force refresh on sync
+				logger.info(
+					`Refreshed client context during sync for chat ${chatId}`,
+				);
 			}
-
-			logger.info(`Thread ${threadId} synced for chat ${chatId}`);
-
+			logger.info(
+				`Thread ${threadId} synced (context refreshed) for chat ${chatId}`,
+			);
 			return threadId;
 		} catch (error) {
-			logger.error('Error syncing thread with chat history:', error);
+			logger.error(`Error syncing thread for chat ${chatId}:`, error);
 			throw error;
 		}
 	}
 
-	/**
-	 * Add a message to a thread - for Claude, messages are stored in our DB,
-	 * this method exists for compatibility with the previous OpenAI implementation
-	 *
-	 * @param threadId ID of the thread
-	 * @param content Message content
-	 * @param role Role of the message sender (user or assistant)
-	 * @returns Success status
-	 */
 	async addMessageToThread(
 		threadId: string,
 		content: string,
 		role: 'user' | 'assistant' = 'user',
 	): Promise<boolean> {
+		// Keep existing implementation for logging/compatibility and extended thinking tracking
 		try {
-			// For Claude implementation, we store messages in our database
-			// This method exists for backward compatibility
-
-			// New: Check for extended thinking patterns in assistant responses
 			if (role === 'assistant') {
-				// Track if this response likely used extended thinking
-				// Look for indicators in the content
 				const thinkingIndicators = [
 					/I carefully analyzed|thoroughly examined|considered multiple factors/i,
-					/Taking a step back to consider|Let me think through this systematically/i,
-					/Taking a comprehensive approach/i,
-					/Weighing all the factors/i,
-					/balance of multiple considerations/i,
+					/Taking a step back|systematically/i,
+					/comprehensive approach/i,
+					/Weighing all factors/i,
 				];
-				
-				const usedExtendedThinking = thinkingIndicators.some(pattern => pattern.test(content));
-				
+				const usedExtendedThinking = thinkingIndicators.some(
+					(pattern) => pattern.test(content),
+				);
 				if (usedExtendedThinking) {
-					// Update the extended thinking usage tracking
-					const usageInfo = this.extendedThinkingUsage.get(threadId) || {
-						count: 0,
-						lastUsed: 0,
-						queriesUsedFor: [],
-					};
-					
+					const usageInfo = this.extendedThinkingUsage.get(
+						threadId,
+					) || { count: 0, lastUsed: 0, queriesUsedFor: [] };
 					usageInfo.count++;
 					usageInfo.lastUsed = Date.now();
-					
-					// To track the query, we'd need the user's last message
-					// This would require a separate DB query, so we'll skip for now
-					
 					this.extendedThinkingUsage.set(threadId, usageInfo);
-					
-					logger.info(`Thread ${threadId} utilized extended thinking in response`);
+					logger.info(
+						`Thread ${threadId} potentially utilized extended thinking in response (logged).`,
+					);
 				}
 			}
-
-			// If it's an assistant message that contains a tool call result,
-			// refresh the client context to ensure latest data is used
+			// Potential context refresh trigger (existing logic)
 			if (
 				role === 'assistant' &&
 				(content.includes("I've updated your") ||
-					content.includes('client information') ||
-					content.includes('successfully updated'))
+					content.includes('client information'))
 			) {
-				// Get the chat to find the client ID
 				const chat = await Chat.findOne({
 					where: { claudeThreadId: threadId },
 					attributes: ['id', 'clientId', 'settings'],
 				});
-
 				if (chat && chat.clientId) {
-					// Force refresh client context after changes
 					await this.refreshClientContext(
 						chat.id,
 						chat.clientId,
 						true,
 					);
 					logger.info(
-						`Refreshed client context after assistant update in chat ${chat.id}`,
+						`Refreshed client context after potential assistant update in chat ${chat.id}`,
 					);
 				}
 			}
-
 			logger.debug(
-				`Message added to thread ${threadId} with role ${role}`,
+				`Message content noted for thread ${threadId} with role ${role} (not directly added to Claude state).`,
 			);
 			return true;
 		} catch (error) {
-			logger.error(`Error adding message to thread ${threadId}:`, error);
-			throw error;
+			logger.error(
+				`Error logging message for thread ${threadId}:`,
+				error,
+			);
+			throw error; // Rethrow or return false? Rethrow seems better.
 		}
 	}
 
-	/**
-	 * Delete a thread - for Claude, we don't have external threads to delete,
-	 * but we maintain this method for compatibility with the OpenAI implementation
-	 *
-	 * @param threadId ID of the thread to delete
-	 * @returns Success status
-	 */
 	async deleteThread(threadId: string): Promise<void> {
+		// Existing implementation seems fine
 		try {
-			// For Claude, we don't need to delete anything externally
-			// Just update the chat record to remove the thread reference
-
-			// Find chats that use this thread ID (either OpenAI or Claude)
 			const chats = await Chat.findAll({
-				where: {
-					[Op.or]: [
-						{ claudeThreadId: threadId },
-					],
-				},
+				where: { [Op.or]: [{ claudeThreadId: threadId }] },
 			});
-
-			// Update each chat to remove the thread ID
 			for (const chat of chats) {
 				if (chat.claudeThreadId === threadId) {
-					chat.claudeThreadId = undefined; // Use null instead of undefined for database fields
-				}
+					chat.claudeThreadId = undefined;
+				} // Use null/undefined per DB schema
 				await chat.save();
-
-				// Clear any cached context for this chat
 				if (chat.clientId) {
 					this.clientContextCache.delete(
 						`${chat.id}-${chat.clientId}`,
 					);
 				}
 			}
-
-			// Also remove extended thinking usage tracking
 			this.extendedThinkingUsage.delete(threadId);
-
 			logger.info(
-				`Thread reference ${threadId} removed from associated chats`,
+				`Thread reference ${threadId} removed from associated chats and caches.`,
 			);
 		} catch (error) {
 			logger.error(`Error in deleteThread for ${threadId}:`, error);
@@ -395,15 +556,13 @@ class ThreadManagerService {
 		}
 	}
 
-	/**
-	 * Get client context for a chat formatted for Claude
-	 * Also includes tool instructions to encourage parallel tool usage
-	 * @param chatId ID of the chat
-	 * @returns Client context message or null if not available
-	 */
 	async getClientContextMessage(
 		chatId: string,
 	): Promise<ChatCompletionMessageParam | null> {
+		// This method provides context intended for the SYSTEM PROMPT.
+		// The assistantService should call this and merge its content into the system prompt.
+		// It should NOT return a message intended for the main messages array.
+		// Returning null if no context, or the raw context string to be merged elsewhere.
 		try {
 			const chat = await Chat.findByPk(chatId);
 			if (
@@ -411,10 +570,8 @@ class ThreadManagerService {
 				!chat.clientId ||
 				!chat.settings?.clientContext?.enabled
 			) {
-				return null;
+				return null; // No context to provide
 			}
-
-			// Get fresh client context (this will use cache if available)
 			const clientContext = await this.refreshClientContext(
 				chatId,
 				chat.clientId,
@@ -422,45 +579,36 @@ class ThreadManagerService {
 			if (!clientContext) {
 				return null;
 			}
-
 			logger.info(
-				`Client context retrieved for chat ${chatId}, Context length: ${clientContext.length} chars`,
+				`Client context string retrieved for chat ${chatId} (for system prompt usage). Length: ${clientContext.length}`,
 			);
 
-			// Return as a system message for Claude with enhanced instructions for parallel tool use
-			return {
-				role: 'system',
-				content: `## Client Information:\n${clientContext}\n\n## SYSTEM REFERENCE DATA:\nCLIENT_ID: "${chat.clientId}"\n\n## CRITICAL TOOL USAGE INSTRUCTIONS:\n\nWhen using the manage_client_information tool, you MUST ALWAYS format your tool call EXACTLY like this example:\n\n\`\`\`json\n{\n  "action": "update_client_details",\n  "clientId": "${chat.clientId}",\n  "clientData": {\n    // other parameters here\n  }\n}\n\`\`\`\n\nThe clientId MUST be "${chat.clientId}" in ALL tool calls.\nDo NOT omit the clientId.\nDo NOT change the clientId.\nDo NOT create a new clientId.\n\n## PARALLEL TOOL USE INSTRUCTIONS:\nWhen appropriate, make multiple tool calls simultaneously rather than sequentially. This is especially important when you need to gather different pieces of information or perform multiple actions that don't depend on each other's results. When making tool calls:\n- Generate all necessary tool calls in a single response\n- Don't wait for one tool's result before deciding to call another\n- Use parallel tool calls when working with different aspects of a request\n\n## Instructions for Using Client Data:\n- Always reference client data when responding to questions about the client's preferences, history, or status\n- If the client's stage is updated, confirm the new stage and explain what it means for their journey\n- When suggesting properties, refer to the client's preferences and budget\n- Mention the client by name when appropriate to personalize responses\n- If updating client information, explicitly confirm what was changed`
-			};
+			// Return the context string directly - assistantService will merge it
+			// OR return a structured object if assistantService expects that
+			// For now, let's return null because the previous implementation returned a message
+			// object formatted for the 'messages' array, which is incorrect for system context.
+			// AssistantService needs to be updated to call refreshClientContext directly or handle a string return here.
+			// Let's return null to signal it shouldn't be added to the messages array.
+			// return { role: 'system', content: `## Client Info...` }; // OLD/INCORRECT for message array
+			return null; // Correct approach: Context handled by system prompt in assistantService
 		} catch (error) {
 			logger.error(
-				`Error getting client context for chat ${chatId}:`,
+				`Error getting client context content for chat ${chatId}:`,
 				error,
 			);
 			return null;
 		}
 	}
 
-	/**
-	 * Update client context in a thread
-	 * @param chatId ID of the chat
-	 * @returns The thread ID with updated context
-	 */
 	async updateClientContextInThread(chatId: string): Promise<string> {
+		// Existing implementation looks okay - forces a cache refresh
 		try {
-			// Get the thread ID
 			const threadId = await this.getThreadId(chatId);
-
-			// Get the chat
 			const chat = await Chat.findByPk(chatId);
-			if (!chat || !chat.clientId) {
-				return threadId;
-			}
+			if (!chat || !chat.clientId) return threadId;
 
-			// Force refresh client context
-			await this.refreshClientContext(chatId, chat.clientId, true);
+			await this.refreshClientContext(chatId, chat.clientId, true); // Force refresh
 
-			// Make sure client context is enabled in settings
 			if (!chat.settings?.clientContext?.enabled) {
 				chat.settings = {
 					...chat.settings,
@@ -472,8 +620,9 @@ class ThreadManagerService {
 				};
 				await chat.save();
 			}
-
-			logger.info(`Client context updated for chat ${chatId}`);
+			logger.info(
+				`Client context updated (cache refreshed) for chat ${chatId}`,
+			);
 			return threadId;
 		} catch (error) {
 			logger.error(
@@ -484,42 +633,26 @@ class ThreadManagerService {
 		}
 	}
 
-	/**
-	 * Invalidate client context cache for a specific client
-	 * This should be called when client data is updated outside the normal flow
-	 *
-	 * @param clientId ID of the client whose context should be invalidated
-	 */
 	invalidateClientContextCache(clientId: string): void {
-		// Find and remove all cache entries for this client
+		// Existing implementation looks okay
 		for (const [key, value] of this.clientContextCache.entries()) {
 			if (value.clientId === clientId) {
 				this.clientContextCache.delete(key);
 				logger.debug(
-					`Invalidated client context cache for client ${clientId}`,
+					`Invalidated client context cache for client ${clientId} (Key: ${key})`,
 				);
 			}
 		}
 	}
 
-	/**
-	 * Get extended thinking usage statistics for a thread
-	 * This can be used to adapt system prompts over time
-	 * 
-	 * @param threadId The thread ID to check
-	 * @returns Extended thinking usage information
-	 */
 	getExtendedThinkingUsage(threadId: string): {
 		used: boolean;
 		count: number;
 		lastUsed: number;
 	} {
+		// Existing implementation looks okay
 		const usageInfo = this.extendedThinkingUsage.get(threadId);
-		
-		if (!usageInfo) {
-			return { used: false, count: 0, lastUsed: 0 };
-		}
-		
+		if (!usageInfo) return { used: false, count: 0, lastUsed: 0 };
 		return {
 			used: true,
 			count: usageInfo.count,

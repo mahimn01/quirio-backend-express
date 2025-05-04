@@ -44,6 +44,102 @@ import {
 } from './types'; // Ensure path is correct
 import { ClientDetails } from '../client/types'; // Ensure path is correct
 import streamingService from '../streamingService';
+import { convertAttachmentsToClaudeFormat } from './utils/attachmentHandler';
+import { DEFAULT_CHAT_TITLE } from '../../models/chat.model'; // Import Chat model and default title
+import OpenAI from 'openai'; // Import OpenAI
+
+// Initialize OpenAI client (if not already available globally/imported)
+// Ensure API key is configured
+const openai = new OpenAI({
+    apiKey: process.env.OPENAI_API_KEY,
+});
+
+/**
+ * Generates a concise chat title using GPT-4o based on the first exchange
+ * and updates the Chat record. Runs asynchronously.
+ * @param chatId - The ID of the chat to update.
+ * @param initialUserQuery - The text of the first user message.
+ * @param firstAssistantResponse - The text of the first assistant response.
+ */
+async function generateAndSaveChatTitle(
+    chatId: string,
+    initialUserQuery: string,
+    firstAssistantResponse: string,
+    userId?: string // Pass userId for WebSocket emission
+): Promise<void> {
+    const titleGenRequestId = uuidv4().substring(0, 6);
+    logger.info(`[${titleGenRequestId}] Starting background title generation for chat ${chatId}`);
+
+    try {
+        // Define the prompt for GPT-4o
+        const titlePrompt = `
+Based on the following first user query and the first AI assistant response in a real estate context, generate a very concise and relevant chat title (max 7 words).
+
+USER QUERY: "${initialUserQuery.substring(0, 300)}..."
+
+ASSISTANT RESPONSE: "${firstAssistantResponse.substring(0, 500)}..."
+
+Provide ONLY the generated title in your response, nothing else. Do not wrap it in quotes.
+Example: Analyzing 123 Main St Investment
+`;
+
+        // Call OpenAI API
+        const titleResponse = await openai.chat.completions.create({
+            model: 'gpt-4o', // Or another suitable model like gpt-3.5-turbo for speed/cost
+            messages: [{ role: 'user', content: titlePrompt }],
+            temperature: 0.5,
+            max_tokens: 20, // Generous limit for a short title
+            n: 1,
+            stop: ['\n'], // Stop at newline
+        });
+
+        let generatedTitle = titleResponse.choices[0]?.message?.content?.trim();
+
+        if (!generatedTitle) {
+            logger.warn(`[${titleGenRequestId}] GPT-4o returned empty title for chat ${chatId}. Falling back.`);
+            // Fallback: Use first few words of user query
+            generatedTitle = initialUserQuery.split(' ').slice(0, 5).join(' ') + '...';
+        } else {
+            // Clean up potential quotes or extra formatting
+            generatedTitle = generatedTitle.replace(/^["']|["']$/g, ''); // Remove surrounding quotes
+            logger.info(`[${titleGenRequestId}] Generated title for chat ${chatId}: "${generatedTitle}"`);
+        }
+
+        // Ensure title isn't too long (final sanity check)
+        if (generatedTitle.length > 100) {
+            generatedTitle = generatedTitle.substring(0, 97) + '...';
+        }
+
+        // Update the Chat record in the database
+        const [updateCount] = await Chat.update(
+            { title: generatedTitle },
+            { where: { id: chatId } }
+        );
+
+        if (updateCount > 0) {
+            logger.info(`[${titleGenRequestId}] Successfully updated title for chat ${chatId}`);
+            // Emit WebSocket update to the user who owns the chat
+            if (userId) {
+                websocketService.emitToUser(userId, 'chat:updated', {
+					chatId: chatId,
+					changes: { title: generatedTitle } // Send only the changed field
+					// Optionally send the full chat object if needed by frontend
+                });
+                 logger.info(`[${titleGenRequestId}] Emitted chat:updated event to user ${userId} for chat ${chatId}`);
+            } else {
+                 logger.warn(`[${titleGenRequestId}] Cannot emit chat:updated event, userId not provided for chat ${chatId}`);
+            }
+
+        } else {
+            logger.warn(`[${titleGenRequestId}] Chat ${chatId} not found or title already updated.`);
+        }
+
+    } catch (error) {
+        logger.error(`[${titleGenRequestId}] Failed to generate or save chat title for ${chatId}:`, error);
+        // Optional: Implement a fallback update here if needed
+    }
+}
+
 
 /**
  * Enhanced Assistant Service (Refactored for Perfection)
@@ -74,6 +170,7 @@ export class assistantService {
 		const startTime = Date.now();
 		let messageId: string | undefined;
 		let assistantMessage: Message | null = null;
+		let isFirstAssistantMessage = false; // Flag to track if this is the first response
 		// internalStreamingCallbacks are created later, *after* messageId exists.
 		// This avoids potential issues if message creation fails.
 
@@ -148,6 +245,16 @@ export class assistantService {
 				`[${requestId}] Internal streaming callbacks created for ${messageId}`,
 			);
 
+			// Phase: TITLE GENERATION
+			// Determine if this is the first assistant message
+            const chatInfo = await Chat.findByPk(chatId, { attributes: ['messageCount', 'title'] });
+            // Check if message count is low (e.g., 0 or 1 before this response)
+            // OR if the title is still the default placeholder
+            if (chatInfo && (chatInfo.messageCount <= 1 || chatInfo.title === DEFAULT_CHAT_TITLE)) {
+                isFirstAssistantMessage = true;
+                logger.info(`[${requestId}] Detected first assistant message generation for chat ${chatId}. Will trigger title generation.`);
+            }
+
 			// --- Phase: CONTEXT & INTENT ---
 			await this.updateAssistantMessageState(
 				messageId,
@@ -167,44 +274,42 @@ export class assistantService {
 			);
 
 			// **Declare clientContextMessage here**
-			const clientContextMessage =
-				await threadManager.getClientContextMessage(threadId);
-			if (clientContextMessage) {
-				logger.info(`[${requestId}] Client context message retrieved.`);
-			} else {
-				logger.info(
-					`[${requestId}] No specific client context message found for thread.`,
-				);
-			}
+			// HANDLED in Expoert Prompt
+				// const clientContextMessage =
+				// 	await threadManager.getClientContextMessage(threadId);
+				// if (clientContextMessage) {
+				// 	logger.info(`[${requestId}] Client context message retrieved.`);
+				// } else {
+				// 	logger.info(
+				// 		`[${requestId}] No specific client context message found for thread.`,
+				// 	);
+				// }
 
 			const intentClassification = await classifyIntent(
 				text,
 				attachments,
-				conversationHistory.map((msg) => ({
-					role: msg.role,
-					content: typeof msg.content === 'string' ? msg.content : '',
-				})),
+				conversationHistory,
 			);
 			logger.info(
 				`[${requestId}] Intent classified: ${intentClassification.primaryIntent}, ` +
-					`Stage: ${intentClassification.transactionStage || 'N/A'}, ` +
-					`NeedsKG=${intentClassification.needsKnowledgeGathering}, ` +
-					`NeedsHG=${intentClassification.needsHomeGathering}`,
-			);
+				`Stage: ${intentClassification.transactionStage || 'N/A'}, ` +
+				`NeedsKG=${intentClassification.needsKnowledgeGathering}, ` +
+				`NeedsHG=${intentClassification.needsHomeGathering}`
+            );
 
 			const expertPrompt = await createExpertPrompt(
 				text,
 				intentClassification,
 				clientDetails,
-				threadId,
+				threadId, // Pass threadId (chatId) if needed by prompt logic
 				userId,
 			);
-			logger.info(
-				`[${requestId}] Expert prompt created (${expertPrompt.length} chars).`,
-			);
+			logger.info(`[${requestId}] Expert prompt created (${expertPrompt.length} chars).`);
 
-			const formattedUserMessage = formatUserMessage(text, attachments);
-			// Conceptually, user message is already in history from controller's perspective.
+
+			const formattedUserMessageContent = formatUserMessage(text, attachments);
+
+            // This content will be added to the history *before* calling the response generator
 
 			// --- Phase: GATHERING DECISION & EXECUTION ---
 			// await this.updateAssistantMessageState(
@@ -395,30 +500,61 @@ export class assistantService {
 			// }
 
 			// --- Phase: RESPONSE GENERATION ---
-			await this.updateAssistantMessageState(
-				messageId,
-				MessageStatus.FORMING,
-				MessagePhase.RESPONSE,
-			);
+			await this.updateAssistantMessageState(messageId, MessageStatus.FORMING, MessagePhase.RESPONSE);
 			logger.info(`[${requestId}] --- Phase: RESPONSE GENERATION ---`);
 
-			// Prepare message history for Response Generator
-			const messagesForGenerator: ChatCompletionMessageParam[] = [];
-			// **Use the correctly scoped clientContextMessage**
-			if (clientContextMessage) {
-				messagesForGenerator.push(clientContextMessage);
-			}
-			messagesForGenerator.push(...conversationHistory);
-			messagesForGenerator.push({
-				role: 'user',
-				content: formattedUserMessage,
-			}); // Add the *user's* message
+
+            // 1. Process attachments for the CURRENT turn to get content blocks
+            let currentTurnAttachmentBlocks: any[] = [];
+            if (attachments && attachments.length > 0) {
+                try {
+                    logger.info(`[${requestId}] Processing ${attachments.length} attachments for current turn API call.`);
+                    // Use the existing handler to get Claude-compatible blocks
+                    currentTurnAttachmentBlocks = await convertAttachmentsToClaudeFormat(attachments);
+                    logger.info(`[${requestId}] Generated ${currentTurnAttachmentBlocks.length} content blocks for current attachments.`);
+                } catch (conversionError) {
+                    logger.error(`[${requestId}] Failed to convert current attachments to Claude format:`, conversionError);
+                    // Decide how to handle: proceed without attachments, or throw error?
+                    // Proceeding without attachment content for now:
+                    currentTurnAttachmentBlocks = [{ type: 'text', text: '[Error processing attachments for this turn]' }];
+                }
+            }
+
+            // 2. Format the text part of the user's CURRENT message
+            // Assuming formatUserMessage might just return text, or handle placeholders differently for current turn.
+            // Let's create the text block explicitly.
+            const currentUserTextBlock = { type: 'text', text: text };
+
+            // 3. Combine text and attachment blocks for the CURRENT user message content
+            const currentUserMessageContent = [
+                currentUserTextBlock, // Add text first
+                ...currentTurnAttachmentBlocks // Add processed attachment blocks
+            ];
+
+            // 4. Prepare the full message history for the Response Generator
+			const messagesForGenerator: ChatCompletionMessageParam[] = [
+				...conversationHistory, // Use history from UPDATED threadManager (contains placeholders)
+                // Add the CURRENT user message with its combined content
+                // Ensure content array is not empty
+                ...(currentUserMessageContent.some(block => (block.type === 'text' && block.text) || block.type !== 'text') // Check if there's any meaningful content
+                    ? [{ role: 'user', content: currentUserMessageContent } as ChatCompletionMessageParam]
+                    : [])
+			];
+            logger.debug(`[${requestId}] Prepared ${messagesForGenerator.length} messages for Response Generator (including current turn attachments).`);
+            // Log the structure of the last message for verification
+            if (messagesForGenerator.length > 0) {
+                const lastMessageContent = messagesForGenerator[messagesForGenerator.length - 1].content;
+                const contentStructure = Array.isArray(lastMessageContent)
+                    ? lastMessageContent.map((c: any) => c.type) // Map types if it's an array
+                    : typeof lastMessageContent; // Otherwise, just log the type (e.g., 'string')
+                logger.debug(`[${requestId}] Last message content structure: ${JSON.stringify(contentStructure)}`);
+            }
 
 			const responseResult: ThreadResponse =
 				await responseGenerator.generateClaudeResponseWithThinking(
 					expertPrompt,
 					messagesForGenerator,
-					attachments,
+					currentTurnAttachmentBlocks,
 					text,
 					internalStreamingCallbacks!, // Pass the internal callbacks created earlier
 					threadId,
@@ -442,6 +578,8 @@ export class assistantService {
 				`[${requestId}] Response Generator completed. Thinking Used: ${responseResult.thinkingUsed}, ` +
 					`RG Tools: ${responseResult.toolResults?.length || 0}, Final Text Length: ${responseResult.responseText.length}`,
 			);
+
+
 
 			// --- Phase: FINALIZATION ---
 			logger.info(`[${requestId}] --- Phase: FINALIZATION ---`);
@@ -472,6 +610,24 @@ export class assistantService {
 					`[${requestId}] Failed to clear activeStreamingId for chat ${chatId} post-completion: ${chatUpdateError}`,
 				);
 			}
+
+            // <<< --- TRIGGER TITLE GENERATION --- >>>
+            // Check if it was the first message AND the response generation was successful
+            if (isFirstAssistantMessage && responseResult.responseText && responseResult.responseText.trim()) {
+                logger.info(`[${requestId}] Triggering asynchronous chat title generation for chat ${chatId}...`);
+                // Run in background - DO NOT await
+                generateAndSaveChatTitle(
+                    chatId,
+                    text, // The original user query for this turn
+                    responseResult.responseText, // The generated assistant response
+                    userId // Pass userId for WebSocket
+                ).catch(err => {
+                    // Catch errors specifically from the title generation promise
+                    logger.error(`[${requestId}] Asynchronous title generation failed for chat ${chatId}:`, err);
+                });
+            }
+            // <<< --- END TRIGGER --- >>>
+
 
 			// Construct final AIResponse for the caller
 			const processedResponse: AIResponse = {
@@ -560,23 +716,18 @@ export class assistantService {
 		phase: MessagePhase,
 		additionalFields: Partial<Message> = {},
 	): Promise<void> {
+        // (No changes needed here)
 		if (!messageId) {
-			logger.error(
-				'[AssistantService] Attempted to update state with invalid messageId.',
-			);
+			logger.error('[AssistantService] Attempted to update state with invalid messageId.');
 			return;
 		}
 		try {
 			await Message.update(
-				{ status, phase, ...additionalFields, updatedAt: new Date() }, // Ensure updatedAt is set
+				{ status, phase, ...additionalFields, updatedAt: new Date() },
 				{ where: { id: messageId } },
 			);
-			// Logging happens where this function is called
 		} catch (error) {
-			logger.error(
-				`[AssistantService] Failed to update message ${messageId} state to Status: ${status}, Phase: ${phase}`,
-				error,
-			);
+			logger.error(`[AssistantService] Failed to update message ${messageId} state to Status: ${status}, Phase: ${phase}`, error);
 		}
 	}
 

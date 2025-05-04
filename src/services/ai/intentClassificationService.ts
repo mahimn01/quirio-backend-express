@@ -1,6 +1,6 @@
 // services/intentClassificationService.ts
 import OpenAI from 'openai';
-import { MessageAttachment } from './types';
+import { ChatCompletionMessageParam, MessageAttachment } from './types';
 import logger from '../../lib/logger';
 
 // Initialize OpenAI client
@@ -29,7 +29,7 @@ import { RealEstateIntent, TransactionStage } from './types';
 export async function classifyIntent(
 	text: string,
 	attachments: MessageAttachment[] = [],
-	conversationHistory: { role: string; content: string }[] = [],
+	conversationHistory: ChatCompletionMessageParam[],
 ): Promise<IntentClassification> {
 	try {
 		// Format context from attachments
@@ -165,7 +165,7 @@ function formatAttachmentContext(
  * Format conversation history for context
  */
 function formatConversationHistory(
-	history: { role: string; content: string }[] = [],
+	history: ChatCompletionMessageParam[] = [],
 ): string {
 	if (!history || history.length === 0) {
 		return 'This is a new conversation.';
@@ -175,9 +175,14 @@ function formatConversationHistory(
 	const relevantHistory = history.slice(-6);
 
 	return relevantHistory
-		.map(
-			(msg) =>
-				`${msg.role.toUpperCase()}: ${msg.content.substring(0, 150)}${msg.content.length > 150 ? '...' : ''}`,
-		)
+		.map((msg) => {
+			// Check if content is a string before using string methods
+			const contentText = typeof msg.content === 'string' ? msg.content : '[Non-text content]';
+			// Truncate the string representation
+			const truncatedContent = contentText.substring(0, 150);
+			const ellipsis = contentText.length > 150 ? '...' : '';
+
+			return `${msg.role.toUpperCase()}: ${truncatedContent}${ellipsis}`;
+		})
 		.join('\n');
 }
