@@ -112,6 +112,137 @@ export const UI_CONTROL_TOOL = {
 
 
 /**
+ * Tool definition for Tavily web search functionality
+ * Enables the assistant to perform web searches and extract specific information
+ */
+export const TAVILY_SEARCH_TOOL = {
+  type: "function" as const,
+  toolType: "knowledge", // Background knowledge tool for retrieving information
+  function: {
+    name: "tavily_web_search",
+    description: "Search the web using Tavily's API to find information relevant to user queries. This tool can perform both general searches and targeted information extraction.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "The search query to be executed. Should be clear, concise, and relevant to the user's request."
+        },
+        search_depth: {
+          type: "string",
+          enum: ["basic", "advanced"],
+          description: "The depth of the search to perform. 'basic' for faster, less detailed results, 'advanced' for more thorough but slower searches.",
+          default: "basic"
+        },
+        max_results: {
+          type: "integer",
+          description: "Maximum number of search results to return (1-10).",
+          default: 5,
+          minimum: 1,
+          maximum: 10
+        },
+        include_domains: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of domains to specifically include in the search results.",
+          default: []
+        },
+        exclude_domains: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of domains to exclude from search results.",
+          default: []
+        },
+        include_answer: {
+          type: "boolean",
+          description: "Whether to include Tavily's AI-generated answer in the response.",
+          default: true
+        },
+        include_raw_content: {
+          type: "boolean", 
+          description: "Whether to include the raw content/text from the search results.",
+          default: false
+        },
+        search_type: {
+          type: "string",
+          enum: ["search", "extract", "structured_extract"],  // UPDATED
+          description: "Type of search to perform. 'search' for general web search, 'extract' for targeted information extraction.",
+          default: "search"
+        },
+        extract_properties: {
+          type: "object",
+          description: "Properties to extract when search_type is 'extract'. Each property should have a name and description.",
+          additionalProperties: {
+            type: "object",
+            properties: {
+              description: { 
+                type: "string",
+                description: "Description of what to extract for this property."
+              }
+            },
+            required: ["description"]
+          }
+        }
+      },
+      required: ["query"]
+    }
+  },
+  Examples: [
+    {
+      query: "average home prices in San Francisco 2024",
+      search_depth: "advanced",
+      max_results: 5,
+      include_answer: true,
+      include_raw_content: false,
+      search_type: "search",
+      extract_properties: null
+    },
+    {
+      query: "recent home sales in Miami",
+      search_type: "extract",
+      extract_properties: {
+        average_sale_price: {
+          description: "The average sale price of homes recently sold in Miami."
+        },
+        number_of_sales: {
+          description: "The number of homes sold in Miami in the past month."
+        },
+        median_days_on_market: {
+          description: "The median number of days homes spent on the market before being sold."
+        }
+      }
+    },
+    {
+      query: "best neighborhoods in Austin for families",
+      search_depth: "advanced",
+      max_results: 5,
+      include_answer: true,
+      include_raw_content: false,
+      search_type: "search",
+      extract_properties: null
+    },
+    {
+      "query": "First-time homebuyer programs and assistance options",
+      "search_type": "structured_extract", // Change from "extract" to "structured_extract"
+      "extract_properties": {
+        "program_types": { 
+          "description": "Different types of first-time homebuyer programs available" 
+        },
+        "eligibility_requirements": { 
+          "description": "Common eligibility requirements for first-time homebuyer programs" 
+        },
+        "down_payment_assistance": { 
+          "description": "Types of down payment assistance available to first-time homebuyers" 
+        }
+      },
+      "search_depth": "advanced",
+      "max_results": 5
+    }
+  ]
+};
+
+
+/**
  * Tool definition for document retrieval
  * Enables the assistant to access and analyze document contents
  */
@@ -456,7 +587,8 @@ export const getAllTools = (toolType?: string) => {
     PROPERTY_DATA_TOOL,
     CLIENT_INFO_TOOL,
     retrieveRealEstateKnowledgeTool,
-    batchRetrieveRealEstateKnowledgeTool
+    batchRetrieveRealEstateKnowledgeTool,
+    TAVILY_SEARCH_TOOL
   ];
   
   if (toolType) {
@@ -501,4 +633,12 @@ export const getClientTools = () => [
   CLIENT_INFO_TOOL
 ];
 
-export { retrieveRealEstateKnowledgeTool };
+/**
+ * Get Tavily search tool only
+ * @returns Array of Tavily search tool definitions
+ */
+export const getTavilySearchTools = () => [
+  TAVILY_SEARCH_TOOL
+];
+
+export { retrieveRealEstateKnowledgeTool, batchRetrieveRealEstateKnowledgeTool };

@@ -14,7 +14,7 @@ import { connectDB } from './config/database';
 // import Document from './models/document.model';
 // import Settings from './models/settings.model';
 // import { ClientSuggestedHomes } from './models/clientSuggestedHomes.model';
-import apiLimiter from './middleware/rateLimiter';
+import { apiLimiter } from './middleware/rateLimiter';
 import db, { DbType } from './models';
 import { Model } from 'sequelize-typescript';
 import { QueryTypes } from 'sequelize';

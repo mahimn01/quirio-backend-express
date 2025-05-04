@@ -17,8 +17,9 @@ import { handleBatchRetrieveRealEstateKnowledgeTool, handleRetrieveRealEstateKno
 
 // Import Types and Definitions
 import { ClaudeToolCall, StreamingOptions, MessageAttachment, ToolResult } from '../types'; // Adjust path
-import { PROPERTY_DATA_TOOL, CLIENT_INFO_TOOL, DOCUMENT_TOOL, UI_CONTROL_TOOL } from './definitions'; // Adjust path
+import { PROPERTY_DATA_TOOL, CLIENT_INFO_TOOL, DOCUMENT_TOOL, UI_CONTROL_TOOL, TAVILY_SEARCH_TOOL } from './definitions'; // Adjust path
 import { retrieveRealEstateKnowledgeTool, batchRetrieveRealEstateKnowledgeTool } from '../rag/ragToolDefinition'; // Adjust path
+import handleTavilySearchToolCall from './tavilySearchHandler';
 
 // --- Type Definitions ---
 
@@ -28,6 +29,7 @@ const toolDefinitionsMap: Record<string, any> = {
 	[CLIENT_INFO_TOOL.function.name]: CLIENT_INFO_TOOL,
 	[DOCUMENT_TOOL.function.name]: DOCUMENT_TOOL,
 	[UI_CONTROL_TOOL.function.name]: UI_CONTROL_TOOL,
+	[TAVILY_SEARCH_TOOL.function.name]: TAVILY_SEARCH_TOOL,
 	[retrieveRealEstateKnowledgeTool.function.name]: retrieveRealEstateKnowledgeTool,
     [batchRetrieveRealEstateKnowledgeTool.function.name]: batchRetrieveRealEstateKnowledgeTool,
     // Add other tools here if needed
@@ -243,6 +245,11 @@ async function handleToolCalls(
 						const clientResult = await handleClientInfoToolCall(toolCall.id, input, attachments, text);
 						handlerOutputString = clientResult.output;
 						break;
+                    }
+					case TAVILY_SEARCH_TOOL.function.name: {
+                        // Call the Tavily search handler - returns stringified JSON
+                        handlerOutputString = await handleTavilySearchToolCall(toolCall.id, input, attachments, text);
+                        break;
                     }
 					case retrieveRealEstateKnowledgeTool.function.name:
 						handlerOutputString = await handleRetrieveRealEstateKnowledgeTool(input, userId);
