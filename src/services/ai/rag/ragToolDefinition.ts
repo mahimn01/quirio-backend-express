@@ -100,6 +100,94 @@ export const retrieveRealEstateKnowledgeTool = {
 	},
 };
 
+const singleRagRequestProperties = {
+    query: {
+        type: 'string',
+        description: 'REQUIRED & CRITICAL: The specific, detailed question for this individual search.',
+    },
+    topicFilters: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional: Filter results to documents tagged with ALL these topics.',
+    },
+    requiredKeywords: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional: Filter results to documents containing these specific keywords.',
+    },
+    locationKeywords: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional: Prioritize documents mentioning these locations.',
+    },
+    complexityLevel: {
+        type: 'string',
+        enum: ['basic', 'intermediate', 'advanced', 'technical', 'expert'],
+        description: 'Optional filter: Content complexity level.',
+    },
+    propertyFeatures: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional filter: Require documents mentioning specific property features.',
+    },
+    includeSummary: {
+        type: 'boolean',
+        description: 'Include AI-generated summaries in results.',
+        default: true,
+    },
+    includeTopics: {
+        type: 'boolean',
+        description: 'Include AI-extracted topics in results.',
+        default: true,
+    },
+    maxResults: {
+        type: 'integer',
+        description: 'Max results per query (1-10). Default is 3-5 depending on context.', // Adjust default maybe
+        default: 5, // Keep default 5 for now
+    },
+    searchContext: {
+        type: 'string',
+        description: 'Optional: Context on why you are searching.',
+    },
+    precisenessLevel: {
+        type: 'string',
+        enum: ['high', 'medium', 'low'],
+        description: 'Search strictness. Default is medium.',
+        default: 'medium',
+    },
+};
+
+
+/**
+ * Define the BATCH retrieve_real_estate_knowledge tool for Claude.
+ * This tool accepts an array of search requests to be executed in parallel.
+ */
+export const batchRetrieveRealEstateKnowledgeTool = {
+    toolType: 'knowledge', // Still a knowledge tool
+    function: {
+        name: 'batch_retrieve_real_estate_knowledge', // New name
+        description:
+            'CRITICAL: Use this tool to perform MULTIPLE parallel searches against the real estate knowledge base simultaneously. Provide an array of distinct search requests, each with a specific query and optional filters, in the "requests" parameter. Use this when the user query requires gathering several different pieces of information efficiently.',
+        parameters: {
+            type: 'object',
+            properties: {
+                requests: {
+                    type: 'array',
+                    description: 'REQUIRED: An array of 1 to 5 individual knowledge search requests to execute in parallel.',
+                    minItems: 1, // Enforce at least one request
+                    maxItems: 5, // Limit batch size for performance/cost control
+                    items: {
+                        type: 'object',
+                        properties: singleRagRequestProperties, // Reuse the single request properties
+                        required: ['query'], // Each individual request requires a query
+                    },
+                },
+            },
+            required: ['requests'],
+        },
+    },
+};
+
 // --- Handler function remains largely the same, but needs to use the NEW parameter names ---
 
 /**
@@ -277,4 +365,69 @@ export async function handleRetrieveRealEstateKnowledgeTool(
 		logger.error(`Error handling RAG tool call (Query: "${params?.query || 'N/A'}"):`, error);
 		return JSON.stringify({ success: false, error_type: "INTERNAL_ERROR", error: "An internal error occurred.", message: "Could not retrieve information." });
 	}
+}
+
+
+
+/**
+ * Handle the BATCH retrieve_real_estate_knowledge tool call.
+ * Executes multiple RAG searches in parallel.
+ */
+export async function handleBatchRetrieveRealEstateKnowledgeTool(
+    params: any,
+    userId?: string
+): Promise<string> {
+    logger.debug(`[handleBatchRetrieveRealEstateKnowledgeTool] Received params: ${JSON.stringify(params)}`);
+    try {
+        if (!params || typeof params !== 'object' || !Array.isArray(params.requests) || params.requests.length === 0) {
+            logger.error('Invalid or empty "requests" array received in batch tool call', { params });
+            return JSON.stringify({ success: false, error_type: "INVALID_INPUT", error: "Input must be a JSON object with a non-empty 'requests' array." });
+        }
+
+        const requests = params.requests;
+        logger.info(`Handling batch RAG call with ${requests.length} parallel requests.`);
+
+        // Execute all requests in parallel
+        const promises = requests.map((requestParams: any) => handleRetrieveRealEstateKnowledgeTool(requestParams, userId));
+        const results = await Promise.allSettled(promises);
+
+        // Process results, distinguishing success/failure for each sub-request
+        const finalOutput = results.map((result, index) => {
+            const originalRequest = requests[index];
+            if (result.status === 'fulfilled') {
+                // Return the success/error object from executeSingleRagSearch
+                return {
+                    originalQuery: originalRequest.query, // Include original query for context
+                    ...result.value, // This already contains success/results/error
+                };
+            } else {
+                // Handle unexpected promise rejections during a single search
+                logger.error(`Unexpected error processing request #${index} (Query: "${originalRequest.query}"):`, result.reason);
+                return {
+                    originalQuery: originalRequest.query,
+                    success: false,
+                    error_type: "UNEXPECTED_HANDLER_ERROR",
+                    error: "An unexpected error occurred processing this specific request.",
+                    message: `Could not retrieve information for query: "${originalRequest.query}"`
+                };
+            }
+        });
+
+        const overallSuccess = finalOutput.every(output => output.success); // Check if *all* sub-requests were successful
+        const responsePayload = {
+            success: overallSuccess, // Overall success depends on all sub-requests succeeding
+            batchResults: finalOutput, // Array containing individual results/errors
+            message: overallSuccess
+                ? `Successfully processed ${finalOutput.length} batch requests.`
+                : `Processed ${finalOutput.length} batch requests with one or more failures.`,
+        };
+
+        logger.info(`Batch RAG call completed. Overall Success: ${overallSuccess}`);
+        return JSON.stringify(responsePayload);
+
+    } catch (error) {
+        // Catch errors in the batch handler setup itself
+        logger.error(`Error handling BATCH RAG tool call:`, error);
+        return JSON.stringify({ success: false, error_type: "INTERNAL_BATCH_ERROR", error: "An internal error occurred during batch processing.", message: "Could not process batch request." });
+    }
 }

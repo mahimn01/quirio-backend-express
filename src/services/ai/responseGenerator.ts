@@ -33,13 +33,27 @@ import {
 	ThinkingProgress,
 	ToolResult,
 } from './types';
+import { PropertyDetail } from '../property/types';
+
+// Define interfaces for the input results locally if not imported
+interface KnowledgeResult {
+	gatheredKnowledge: string;
+	knowledgeSources: KnowledgeSource[];
+	toolResults: ToolResult[]; // Results from the KG phase
+	knowledgeSummary: string;
+}
+interface HomeResult {
+	properties: PropertyDetail[];
+	toolResults: ToolResult[]; // Results from the HG phase
+	error?: string;
+}
 
 /**
  * Enhanced response generation with extended thinking, knowledge integration, and parallel tool calls
  */
 export class responseGeneratorService {
 	// Claude context limit for generation
-	private claudeContextLimit: number = 100000;
+	private claudeContextLimit: number = 180000; // Adjusted context limit
 
 	constructor() {
 		logger.info('Enhanced Response Generator Service initialized');
@@ -61,7 +75,7 @@ export class responseGeneratorService {
 	 * @returns A structured response with text and tools/UI commands
 	 */
 	async generateClaudeResponseWithThinking(
-		systemMessage: string,
+		expertPrompt: string,
 		messages: any[],
 		attachments: MessageAttachment[] = [],
 		userQuery: string,
@@ -70,6 +84,8 @@ export class responseGeneratorService {
 		intentData?: IntentClassification,
 		clientDetails?: ClientDetails | null,
 		messageId?: string,
+		knowledgeResult?: KnowledgeResult,
+		homeResult?: HomeResult,
 	): Promise<ThreadResponse> {
 		const requestId = uuidv4().substring(0, 8);
 		const startTime = Date.now();
@@ -79,8 +95,9 @@ export class responseGeneratorService {
 
 		try {
 			const chatId = threadId; // For socket updates
-			let gatheredKnowledge = '';
-			let knowledgeSources: KnowledgeSource[] = [];
+			let gatheredKnowledge = knowledgeResult?.gatheredKnowledge || '';
+			let knowledgeSources: KnowledgeSource[] =
+				knowledgeResult?.knowledgeSources || [];
 			let thinkingTokens = 0;
 
 			// Initialize response tracking for the multi-turn loop
@@ -121,75 +138,56 @@ export class responseGeneratorService {
 			}
 
 			// PHASE 2: Determine if extended thinking should be used for this query
+
+			const homeProperties = homeResult?.properties || [];
+			const homeSearchError = homeResult?.error || '';
+
 			const shouldUseThinking = this.shouldUseExtendedThinking(
 				userQuery,
 				intentData,
 				gatheredKnowledge,
+				homeProperties, // Pass properties to decision logic
 			);
 			let thinkingUsed = shouldUseThinking;
-			let thinkingContentBuffer = ''; // Moved buffer definition higher
-			let  thinkingBudget = 0;
+			let thinkingBudget = 0;
+			let thinkingContentBuffer = ''; // Initialize buffer
+			let thinkingSignatureBuffer: string | null = null; // Buffer for the signature
 
-
-			if (shouldUseThinking) {
-				logger.info(
-					`[${requestId}] Extended thinking enabled for complex query: "${userQuery.substring(0, 50)}..."`,
-				);
-				thinkingUsed = true;
-
-				// Calculate optimal thinking budget based on query complexity, intent, and knowledge
+			if (thinkingUsed) {
 				thinkingBudget = this.calculateOptimalThinkingBudget(
 					userQuery,
 					intentData,
 					gatheredKnowledge,
+					homeProperties, // Pass properties to budget calculation
 				);
-
 				logger.info(
-					`[${requestId}] Using optimized thinking budget of ${thinkingBudget} tokens`,
+					`[${requestId}] Extended thinking enabled with budget: ${thinkingBudget} tokens`,
 				);
-
-				// Update database to indicate thinking is starting
-				if (messageId) {
-					try {
-						await MessageModel.update(
-							{
-								hasThinking: true,
-								thinkingProgress: 0,
-								thinkingBudget,
-								thinkingStartedAt: new Date(),
-							},
-							{ where: { id: messageId } },
-						);
-
-						// Emit event via websocket
-						websocketService.emitMessageUpdate(chatId, messageId, {
-							thinkingStarted: true,
-							thinkingProgress: 0,
-							thinkingBudget,
-						});
-					} catch (dbError) {
-						logger.warn(
-							`[${requestId}] Failed to update thinking status in database: ${dbError}`,
-						);
-					}
-				}
+				// DB/WS updates for thinking start are handled within claudeService now
 			}
 
 			// PHASE 3: Enhance system message with knowledge and thinking guidance
-			const enhancedSystemMessage =
-				this.enhanceSystemMessageWithKnowledge(
-					systemMessage,
-					gatheredKnowledge,
-					knowledgeSources,
-					shouldUseThinking,
-					intentData,
-				);
+			const baseSystemPrompt = `You are Liora, an expert real estate AI assistant. Provide thorough, accurate, and actionable advice. Your personality is professional, knowledgeable, and helpful. Use the provided knowledge and property data to answer the user's query comprehensively. Format responses clearly using markdown.`; // Example base
+
+			const enhancedSystemMessage = this.enhanceSystemMessageWithContext(
+				baseSystemPrompt, // Start with a base prompt
+				expertPrompt, // Add the dynamic expert prompt/task
+				gatheredKnowledge,
+				knowledgeSources,
+				homeProperties, // Pass properties
+				homeSearchError, // Pass search error
+				thinkingUsed,
+				intentData,
+			);
 
 			// PHASE 4: Prepare tools for response generation
-			const actionTools = getActionTools();
-			// const tools = getAllTools();
+			// const actionTools = getActionTools();
+			const allTools = getAllTools();
 			const claudeTools =
-				claudeService.convertToolsToClaudeFormat(actionTools);
+				claudeService.convertToolsToClaudeFormat(allTools);
+			logger.debug(
+				`[${requestId}] Prepared ${claudeTools.length} action tools for response generation.`,
+			);
 
 			// PHASE 5: Setup API parameters for response with appropriate thinking configuration
 			const apiParams: any = {
@@ -216,29 +214,32 @@ export class responseGeneratorService {
 				};
 			}
 
-			// Add parallel tool use encouragement in system message for appropriate queries
-			if (claudeTools.length > 0 && this.isQueryLikelyToNeedMultipleTools(userQuery, intentData)) {
-				apiParams.system = this.addParallelToolInstructions(apiParams.system);
-				logger.info(`[${requestId}] Added parallel tool instructions to system message`);
-			}
+			// Add parallel tool use encouragement in system message for appropriate queries (If Needed for Action Tools)
+			// if (claudeTools.length > 0 && this.isQueryLikelyToNeedMultipleTools(userQuery, intentData)) {
+			// 	apiParams.system = this.addParallelToolInstructions(apiParams.system);
+			// 	logger.info(`[${requestId}] Added parallel tool instructions to system message`);
+			// }
 
-			// --- MODIFICATION START: Tool Chain Processing ---
 			logger.info(
 				`[${requestId}] Starting iterative response generation with ${claudeTools.length} tools, ${thinkingUsed ? 'with' : 'without'} thinking, knowledge: ${gatheredKnowledge.length > 0}`,
 			);
 
 			let currentMessagesForTools = [...messages]; // Use a mutable copy for the loop
 			let toolChainIteration = 0;
-			const MAX_TOOL_CHAIN_ITERATIONS = 5; // Safety limit
+			const MAX_TOOL_CHAIN_ITERATIONS = 7; // Safety limit
 			let shouldContinueToolChain = true;
 			let lastResponseText = ''; // Stores the text from the latest iteration
 			const allToolResults: ToolResult[] = [];
 			let finalUiControlCommands: any[] | null = null;
 
-
-			while (shouldContinueToolChain && toolChainIteration < MAX_TOOL_CHAIN_ITERATIONS) {
+			while (
+				shouldContinueToolChain &&
+				toolChainIteration < MAX_TOOL_CHAIN_ITERATIONS
+			) {
 				toolChainIteration++;
-				logger.info(`[${requestId}] Starting tool chain iteration #${toolChainIteration}`);
+				logger.info(
+					`[${requestId}] Starting tool chain iteration #${toolChainIteration}`,
+				);
 
 				// Variables to capture results from this specific iteration's stream
 				let currentIterationText = '';
@@ -246,183 +247,374 @@ export class responseGeneratorService {
 				let currentIterationError: Error | null = null;
 
 				// Create a promise that the iteration's onComplete/onError will resolve/reject
-				const iterationStreamCompleted = new Promise<void>((resolve, reject) => {
-					// Define streaming options specific to THIS iteration
-					const iterationStreamingOptions: StreamingOptions = {
-						// Pass through base handlers, but override onComplete/onError
-						...streamingCallbacks, // Pass original onStart, onChunk etc.
+				const iterationStreamCompleted = new Promise<void>(
+					(resolve, reject) => {
+						// Define streaming options specific to THIS iteration
+						const iterationStreamingOptions: StreamingOptions = {
+							// Pass through base handlers, but override onComplete/onError
+							...streamingCallbacks, // Pass original onStart, onChunk etc.
 
-						// *** ADD THESE LINES ***
-						enableExtendedThinking: thinkingUsed, // Explicitly pass the flag
-						thinkingBudget: thinkingBudget,       // Pass the calculated budget						
+							// *** ADD THESE LINES ***
+							enableExtendedThinking: thinkingUsed, // Explicitly pass the flag
+							thinkingBudget: thinkingBudget, // Pass the calculated budget
 
-						// --- CRITICAL OVERRIDE: onComplete ---
-						onComplete: (fullMsg) => {
-							try {
-								logger.info(`[${requestId}] API Stream onComplete for Iteration #${toolChainIteration}`);
-								// Extract text and tool calls from this iteration's response
-								if (typeof fullMsg === 'string') {
-									currentIterationText = fullMsg;
-								} else if (Array.isArray((fullMsg as any).content)) {
-									currentIterationText = claudeService.extractTextContent((fullMsg as any).content);
-									currentIterationToolCalls = claudeService.extractToolCalls((fullMsg as any).content);
-									const thinkingChunk = claudeService.extractThinkingContent((fullMsg as any).content);
-									if (thinkingChunk) thinkingContentBuffer += thinkingChunk; // Append thinking
-								} else {
-									currentIterationText = String(fullMsg);
+							// --- CRITICAL OVERRIDE: onComplete ---
+							onComplete: (fullMsg) => {
+								try {
+									logger.info(
+										`[${requestId}] API Stream onComplete for Iteration #${toolChainIteration}`,
+									);
+									// Extract text and tool calls from this iteration's response
+									if (typeof fullMsg === 'string') {
+										currentIterationText = fullMsg;
+									} else if (
+										Array.isArray((fullMsg as any).content)
+									) {
+										currentIterationText =
+											claudeService.extractTextContent(
+												(fullMsg as any).content,
+											);
+										currentIterationToolCalls =
+											claudeService.extractToolCalls(
+												(fullMsg as any).content,
+											);
+										const thinkingChunk =
+											claudeService.extractThinkingContent(
+												(fullMsg as any).content,
+											);
+										if (thinkingChunk)
+											thinkingContentBuffer +=
+												thinkingChunk; // Append thinking
+									} else {
+										currentIterationText = String(fullMsg);
+									}
+									// DO NOT call streamingService.completeStream here
+									resolve(); // Signal this iteration's stream finished
+								} catch (completionError) {
+									logger.error(
+										`[${requestId}] Error in onComplete handler: ${completionError}`,
+									);
+									currentIterationError =
+										completionError instanceof Error
+											? completionError
+											: new Error(
+													String(completionError),
+												);
+									reject(currentIterationError); // Signal error
 								}
-								// DO NOT call streamingService.completeStream here
-								resolve(); // Signal this iteration's stream finished
-							} catch (completionError) {
-								logger.error(`[${requestId}] Error in onComplete handler: ${completionError}`);
-								currentIterationError = completionError instanceof Error ? completionError : new Error(String(completionError));
-								reject(currentIterationError); // Signal error
-							}
-						},
+							},
 
-						// --- CRITICAL OVERRIDE: onError ---
-						onError: (err) => {
-							logger.error(`[${requestId}] API Stream onError for Iteration #${toolChainIteration}: ${err.message}`);
-							currentIterationError = err;
-							// Propagate original error handler if exists
-							streamingCallbacks.onError?.(err);
-							reject(err); // Signal error
-						},
+							// --- CRITICAL OVERRIDE: onError ---
+							onError: (err) => {
+								logger.error(
+									`[${requestId}] API Stream onError for Iteration #${toolChainIteration}: ${err.message}`,
+								);
+								currentIterationError = err;
+								// Propagate original error handler if exists
+								streamingCallbacks.onError?.(err);
+								reject(err); // Signal error
+							},
 
-						// --- Pass Iteration Info to handleTextChunk ---
-						// Modify onChunk slightly to always pass the request ID
-						onChunk: (chunk, fullText, isFollowUp, position) => {
-							// Pass the main requestId and the isFollowUp flag correctly
-							streamingCallbacks.onChunk?.(
+							// --- Pass Iteration Info to handleTextChunk ---
+							// Modify onChunk slightly to always pass the request ID
+							onChunk: (
 								chunk,
 								fullText,
-								toolChainIteration > 1, // isFollowUp is true for iterations > 1
+								isFollowUp,
 								position,
-								requestId // Pass the consistent requestId for the whole process
-							);
-						},
+							) => {
+								// Pass the main requestId and the isFollowUp flag correctly
+								streamingCallbacks.onChunk?.(
+									chunk,
+									fullText,
+									toolChainIteration > 1, // isFollowUp is true for iterations > 1
+									position,
+									requestId, // Pass the consistent requestId for the whole process
+								);
+							},
 
-						// Handle thinking accumulation
-						onThinkingChunk: (chunk, fullThinking) => {
-							thinkingContentBuffer = fullThinking; // Keep track of full thinking
-							streamingCallbacks.onThinkingChunk?.(chunk, fullThinking);
-						},
+							// Handle thinking accumulation
+							onThinkingChunk: (
+								chunk,
+								fullThinking,
+								signature,
+							) => {
+								// Added signature parameter
+								logger.debug(
+									`[ResponseGenerator onThinkingChunk] Received chunk. Signature value: ${signature} (Type: ${typeof signature})`,
+								);
+								thinkingContentBuffer = fullThinking; // Keep track of full thinking content
 
-						messageId: messageId, // Ensure messageId is passed for DB updates within claudeService
-					};
+								// Update the buffer ONLY if a valid signature string is received.
+								// This ensures we store the latest valid signature for the sequence.
+								if (
+									typeof signature === 'string' &&
+									signature.trim().length > 0
+								) {
+									thinkingSignatureBuffer = signature;
+									logger.debug(
+										`[ResponseGenerator onThinkingChunk] Updated thinkingSignatureBuffer: ${thinkingSignatureBuffer}`,
+									);
+								} else if (signature !== undefined) {
+									// Log if we receive something unexpected (like null or empty string) but don't store it
+									logger.debug(
+										`[ResponseGenerator onThinkingChunk] Received non-string or empty signature, buffer remains: ${thinkingSignatureBuffer}`,
+									);
+								}
 
-					// Prepare messages, filtering out any invalid ones (e.g., empty content)
-					const safeMessages = currentMessagesForTools.filter(m => {
-						if (!m || typeof m !== 'object') return false;
-						const content = (m as any).content;
-						// Allow empty string for assistant message if it contains tool_calls
-						if ((m as any).role === 'assistant' && Array.isArray(content) && content.some(block => block.type === 'tool_use')) {
-							return true;
-						}
-						// Otherwise, content should be a non-empty string or a valid array
-						return (typeof content === 'string' && content.trim().length > 0) || (Array.isArray(content) && content.length > 0);
-					});
+								// Call original callback if needed (pass original args)
+								streamingCallbacks.onThinkingChunk?.(
+									chunk,
+									fullThinking,
+								);
+							},
 
+							messageId: messageId, // Ensure messageId is passed for DB updates within claudeService
+						};
 
-					// Make the Claude API call for this iteration
-					claudeService.streamMessage(
-						{
-							...apiParams, // Use base params
-							messages: safeMessages, // Use current, safe message list
-							system: enhancedSystemMessage, // Use the enhanced system message
-						},
-						iterationStreamingOptions, // Use the iteration-specific callbacks
-					).catch(streamError => {
-						// Catch errors initiating the stream itself
-						logger.error(`[${requestId}] Error calling streamMessage: ${streamError}`);
-						currentIterationError = streamError;
-						reject(streamError); // Reject the promise if stream initiation fails
-					});
-				});
+						// Prepare messages, filtering out any invalid ones (e.g., empty content)
+						const safeMessages = currentMessagesForTools.filter(
+							(m) => {
+								if (!m || typeof m !== 'object') return false;
+								const content = (m as any).content;
+								// Allow empty string for assistant message if it contains tool_calls
+								if (
+									(m as any).role === 'assistant' &&
+									Array.isArray(content) &&
+									content.some(
+										(block) => block.type === 'tool_use',
+									)
+								) {
+									return true;
+								}
+								// Otherwise, content should be a non-empty string or a valid array
+								return (
+									(typeof content === 'string' &&
+										content.trim().length > 0) ||
+									(Array.isArray(content) &&
+										content.length > 0)
+								);
+							},
+						);
+
+						// Make the Claude API call for this iteration
+						claudeService
+							.streamMessage(
+								{
+									...apiParams, // Use base params
+									messages: safeMessages, // Use current, safe message list
+									system: enhancedSystemMessage, // Use the enhanced system message
+								},
+								iterationStreamingOptions, // Use the iteration-specific callbacks
+							)
+							.catch((streamError) => {
+								// Catch errors initiating the stream itself
+								logger.error(
+									`[${requestId}] Error calling streamMessage: ${streamError}`,
+								);
+								currentIterationError = streamError;
+								reject(streamError); // Reject the promise if stream initiation fails
+							});
+					},
+				);
 
 				// Wait for the stream part of this iteration to finish (or fail)
 				try {
 					await iterationStreamCompleted;
 				} catch (iterationError) {
-					logger.error(`[${requestId}] Iteration ${toolChainIteration} failed during streaming. Aborting chain.`);
+					logger.error(
+						`[${requestId}] Iteration ${toolChainIteration} failed during streaming. Aborting chain.`,
+					);
 					// Rethrow or handle error state appropriately
 					throw iterationError;
 				}
-
 
 				// Update the latest known text response
 				lastResponseText = currentIterationText;
 
 				// Check if tool calls were returned in this iteration
 				if (currentIterationToolCalls.length > 0) {
-					logger.info(`[${requestId}] Processing ${currentIterationToolCalls.length} tool calls from iteration ${toolChainIteration}`);
+					logger.info(
+						`[${requestId}] Processing ${currentIterationToolCalls.length} tool calls from iteration ${toolChainIteration}`,
+					);
 
 					// Update message state to indicate tool execution (optional but good UX)
 					if (messageId) {
-						MessageModel.update({ status: MessageStatus.TOOL_RUNNING }, { where: { id: messageId } });
-						websocketService.emitMessageUpdate(chatId, messageId, { status: MessageStatus.TOOL_RUNNING });
+						MessageModel.update(
+							{ status: MessageStatus.TOOL_RUNNING },
+							{ where: { id: messageId } },
+						);
+						websocketService.emitMessageUpdate(chatId, messageId, {
+							status: MessageStatus.TOOL_RUNNING,
+						});
 					}
 
 					// Execute tools using the central handler
-					const { toolResults, uiControlCommands } = await handleToolCalls(
-						currentIterationToolCalls,
-						attachments, // Pass necessary context
-						userQuery,
-						streamingCallbacks // Pass base callbacks for potential tool-specific streaming
-					);
+					const { toolResults, uiControlCommands } =
+						await handleToolCalls(
+							currentIterationToolCalls,
+							attachments, // Pass necessary context
+							userQuery,
+							streamingCallbacks, // Pass base callbacks for potential tool-specific streaming
+						);
 
 					// Accumulate results
 					allToolResults.push(...toolResults);
-					if (uiControlCommands?.length) finalUiControlCommands = uiControlCommands;
+					if (uiControlCommands?.length)
+						finalUiControlCommands = uiControlCommands;
 
 					// --- Prepare messages for the *next* iteration ---
+
+					// DEBUG: Check thinking signature before next iteration
+					const signature =
+						streamingService.getThinkingSignature(messageId);
+					logger.debug(
+						`[${requestId}] Current thinking signature status before iteration ${toolChainIteration + 1}: ${signature ? 'Available' : 'Missing'}`,
+					);
+					
 					// 1. Add the Assistant's message (text + tool_calls)
 					const assistantMessageContent: any[] = [];
-					if (lastResponseText && lastResponseText.trim().length > 0) {
-						assistantMessageContent.push({ type: 'text', text: lastResponseText });
+
+					// Add thinking block FIRST if thinking was used in the previous step
+					// and we have thinking content bufferred.
+					// This is in the loop that prepares messages for the next iteration
+					if (
+						thinkingUsed &&
+						thinkingContentBuffer &&
+						thinkingContentBuffer.trim().length > 0
+					) {
+						const thinkingBlock: any = {
+							type: 'thinking',
+							thinking: thinkingContentBuffer,
+						};
+
+						// CRITICAL FIX: Make sure we have a signature
+						if (thinkingSignatureBuffer) {
+							logger.debug(
+								`[${requestId}] Adding thinking block with signature to assistant message.`,
+							);
+							thinkingBlock.signature = thinkingSignatureBuffer;
+						} else {
+							// If buffer doesn't have signature, try to get it from DB or stream cache
+							const messageSignature =
+								await this.getThinkingSignatureFromMessageOrStream(
+									messageId,
+								);
+							if (messageSignature) {
+								thinkingBlock.signature = messageSignature;
+								logger.info(
+									`[${requestId}] Retrieved thinking signature from message for iteration ${toolChainIteration}`,
+								);
+							} else {
+								// FALLBACK STRATEGY: Instead of breaking the loop, continue without thinking content
+								logger.warn(
+									`[${requestId}] No thinking signature available for iteration ${toolChainIteration}. Continuing without thinking block.`,
+								);
+								// Don't add the thinking block to assistantMessageContent, and continue without it
+								thinkingUsed = false; // Disable thinking for this iteration
+								// But DON'T stop the chain - allow it to continue without thinking
+								// shouldContinueToolChain = true; // Keep the chain going
+								// DO NOT add thinking block to assistantMessageContent
+								// Just continue to next steps
+							}
+						}
+
+						// Only add the thinking block if we have a signature
+						if (thinkingBlock.signature) {
+							assistantMessageContent.push(thinkingBlock);
+						}
+					}
+					if (
+						lastResponseText &&
+						lastResponseText.trim().length > 0
+					) {
+						assistantMessageContent.push({
+							type: 'text',
+							text: lastResponseText,
+						});
 					}
 					// Add the tool *use* blocks, not the results
-					currentIterationToolCalls.forEach(tc => {
-						assistantMessageContent.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.input });
+					currentIterationToolCalls.forEach((tc) => {
+						assistantMessageContent.push({
+							type: 'tool_use',
+							id: tc.id,
+							name: tc.name,
+							input: tc.input,
+						});
 					});
-					currentMessagesForTools.push({ role: 'assistant', content: assistantMessageContent });
+
+					// Add the complete assistant message to the history for the next call
+					// Ensure we don't push an empty message (though unlikely here)
+					if (assistantMessageContent.length > 0) {
+						currentMessagesForTools.push({
+							role: 'assistant',
+							content: assistantMessageContent,
+						});
+					} else {
+						logger.warn(
+							`[${requestId}] Attempted to add an empty assistant message content array in iteration ${toolChainIteration}. Skipping.`,
+						);
+					}
 
 					// 2. Add the User's message containing tool results
-					const toolResultsMessageContent: any[] = toolResults.map(tr => ({
-						type: 'tool_result',
-						tool_use_id: tr.tool_call_id, // Use tool_call_id from the result which matches the use ID
-						content: tr.output, // Can be string or JSON block
-						// is_error: tr.is_error // Add if your ToolResult includes this
-					}));
+					const toolResultsMessageContent: any[] = toolResults.map(
+						(tr) => ({
+							type: 'tool_result',
+							tool_use_id: tr.tool_call_id, // Use tool_call_id from the result which matches the use ID
+							content: tr.output, // Can be string or JSON block
+							// is_error: tr.is_error // Add if your ToolResult includes this
+						}),
+					);
 					// Optionally add guidance for the next step
 					// toolResultsMessageContent.push({type: 'text', text: "Based on these results, please continue if necessary."})
 
-					currentMessagesForTools.push({ role: 'user', content: toolResultsMessageContent });
-
+					// Add the tool results message
+					if (toolResultsMessageContent.length > 0) {
+						currentMessagesForTools.push({
+							role: 'user',
+							content: toolResultsMessageContent,
+						});
+					} else {
+						// This case might happen if tool execution failed to produce results
+						logger.warn(
+							`[${requestId}] No tool results generated for message in iteration ${toolChainIteration}.`,
+						);
+						// Decide how to proceed: maybe add a simple text message like:
+						// currentMessagesForTools.push({ role: 'user', content: [{ type: 'text', text: '(Tool execution resulted in no usable output)' }] });
+						// Or potentially break the loop if results are essential
+						shouldContinueToolChain = false; // Example: Stop if tools failed to return results
+					}
 
 					// Check if we've hit the iteration limit
 					if (toolChainIteration >= MAX_TOOL_CHAIN_ITERATIONS) {
-						logger.warn(`[${requestId}] Reached max tool iterations (${MAX_TOOL_CHAIN_ITERATIONS}). Finalizing.`);
+						logger.warn(
+							`[${requestId}] Reached max tool iterations (${MAX_TOOL_CHAIN_ITERATIONS}). Finalizing.`,
+						);
 						shouldContinueToolChain = false;
 					}
 					// Otherwise, the loop continues naturally
 				} else {
 					// No tool calls in this iteration, the chain is complete
-					logger.info(`[${requestId}] No tool calls in iteration ${toolChainIteration}. Response chain finished.`);
+					logger.info(
+						`[${requestId}] No tool calls in iteration ${toolChainIteration}. Response chain finished.`,
+					);
 					shouldContinueToolChain = false;
 				}
 			} // End of while loop
 
 			// --- MODIFICATION END: Tool Chain Processing ---
 
-
 			// --- Finalization Step (AFTER the loop) ---
 			const totalDuration = Date.now() - startTime;
-			logger.info(`[${requestId}] Response generation completed in ${totalDuration}ms with ${toolChainIteration} iterations and ${allToolResults.length} tool calls.`);
+			logger.info(
+				`[${requestId}] Response generation completed in ${totalDuration}ms with ${toolChainIteration} iterations and ${allToolResults.length} tool calls.`,
+			);
 
 			// Save final thinking content and tokens if thinking was used
 			if (thinkingUsed && messageId) {
-				const finalThinkingTokens = Math.round(thinkingContentBuffer.length / 4);
+				const finalThinkingTokens = Math.round(
+					thinkingContentBuffer.length / 4,
+				);
 				await MessageModel.update(
 					{
 						thinkingContent: thinkingContentBuffer,
@@ -430,19 +622,26 @@ export class responseGeneratorService {
 						thinkingCompletedAt: new Date(),
 						thinkingStatus: 'thinking_complete',
 						// Update status if it wasn't already error/cancelled
-						status: (await MessageModel.findByPk(messageId))?.status === MessageStatus.TOOL_RUNNING
-							? MessageStatus.THINKING_COMPLETE // Or FORMING if needed
-							: undefined // Don't override final status yet
+						status:
+							(await MessageModel.findByPk(messageId))?.status ===
+							MessageStatus.TOOL_RUNNING
+								? MessageStatus.THINKING_COMPLETE // Or FORMING if needed
+								: undefined, // Don't override final status yet
 					},
 					{ where: { id: messageId } },
-				).catch(err => logger.warn(`[${requestId}] Failed to save final thinking content: ${err}`));
+				).catch((err) =>
+					logger.warn(
+						`[${requestId}] Failed to save final thinking content: ${err}`,
+					),
+				);
 			}
-
 
 			// **CRITICAL**: Call completeStream ONCE, AFTER the loop is finished.
 			// This ensures the stream state (accumulated text, final tool calls etc.) is finalized correctly.
 			if (messageId) {
-				logger.info(`[${requestId}] Finalizing stream state for message ${messageId}`);
+				logger.info(
+					`[${requestId}] Finalizing stream state for message ${messageId}`,
+				);
 				await streamingService.completeStream(
 					messageId,
 					chatId,
@@ -451,23 +650,34 @@ export class responseGeneratorService {
 					finalUiControlCommands,
 					gatheredKnowledge,
 					undefined, // knowledgeSummary (can be generated in completeStream if needed)
-					false // IMPORTANT: Set preserveStream to false to allow cleanup now
+					false, // IMPORTANT: Set preserveStream to false to allow cleanup now
 				);
 			} else {
 				// Handle case where no messageId was provided (e.g., direct API call without DB persistence)
-				logger.warn(`[${requestId}] No messageId provided, cannot finalize stream state via streamingService.`);
+				logger.warn(
+					`[${requestId}] No messageId provided, cannot finalize stream state via streamingService.`,
+				);
 			}
+
+			logger.info(
+				`[${requestId}] Response generation process finished internally.`,
+			);
 
 			// Return the final compiled response
 			return {
 				responseText: lastResponseText.trim(),
 				uiControlCommands: finalUiControlCommands,
-				toolResults: allToolResults,
-				// toolCallPositions: [], // Let completeStream handle saving final positions
-				knowledgeGathered: gatheredKnowledge.length > 0,
-				knowledgeToolResults: knowledgeSources.length, // Or count from actual knowledge tools if different
+				toolResults: allToolResults, // Tools called *within this phase*
+				knowledgeGathered: !!knowledgeResult?.gatheredKnowledge, // Based on input
+				homesGathered:
+					!!homeResult?.properties &&
+					homeResult.properties.length > 0, // Based on input
 				thinkingUsed,
 				thinkingTokens: Math.round(thinkingContentBuffer.length / 4),
+				parallelToolsUsed: toolCallsIterations > 1, // Detect parallel tools used *in this phase*
+				// Ensure all expected fields for ThreadResponse are present
+				knowledgeToolResults:
+					knowledgeResult?.knowledgeSources?.length || 0, // Example field
 			};
 		} catch (error) {
 			logger.error(
@@ -477,13 +687,42 @@ export class responseGeneratorService {
 			throw error;
 		}
 	}
+
+	/**
+	 * Helper to retrieve thinking signature from either the message or the stream
+	 * Used as a fallback when the buffer doesn't have the signature
+	 */
+	private async getThinkingSignatureFromMessageOrStream(
+		messageId: string | undefined,
+	): Promise<string | undefined> {
+		try {
+			// Try getting from streamingService first (memory cache)
+			const signature = streamingService.getThinkingSignature(messageId!);
+			if (signature) {
+				return signature;
+			}
+
+			// Fallback to database
+			const message = await MessageModel.findByPk(messageId!, {
+				attributes: ['thinkingSignature'],
+			});
+			return message?.thinkingSignature;
+		} catch (error) {
+			logger.error(
+				`Error retrieving thinking signature for message ${messageId}:`,
+				error,
+			);
+			return undefined;
+		}
+	}
+
 	/**
 	 * Determine if the query is likely to need multiple tool calls
 	 * This helps decide when to add parallel tool use instructions
 	 */
 	private isQueryLikelyToNeedMultipleTools(
 		query: string,
-		intentData?: IntentClassification
+		intentData?: IntentClassification,
 	): boolean {
 		if (!query) return false;
 
@@ -493,7 +732,7 @@ export class responseGeneratorService {
 				'investment_analysis',
 				'market_analysis',
 				'property_evaluation',
-				'financing_advice'
+				'financing_advice',
 			];
 
 			if (multiToolIntents.includes(intentData.primaryIntent)) {
@@ -554,135 +793,127 @@ Think carefully about what combination of tool calls would most efficiently addr
 	 * Determine if extended thinking should be used based on query complexity,
 	 * intent, and knowledge availability
 	 */
+	/**
+	 * Determine if extended thinking should be used based on query, intent, knowledge, and property data.
+	 */
 	private shouldUseExtendedThinking(
 		query: string,
 		intentData?: IntentClassification,
 		gatheredKnowledge?: string,
+		homeProperties?: PropertyDetail[], // Add property data
 	): boolean {
-		// Always use extended thinking for complex intents
+		// Existing complex intent check
 		const complexIntents = [
 			'investment_analysis',
 			'market_analysis',
 			'property_evaluation',
 			'legal_compliance',
 			'financing_advice',
+			'transaction_guidance', // Added transaction
 		];
-
 		if (intentData && complexIntents.includes(intentData.primaryIntent)) {
-			logger.info(
-				`Extended thinking enabled due to complex intent: ${intentData.primaryIntent}`,
+			logger.debug(
+				`[ResponseGenerator] Thinking enabled: Complex Intent (${intentData.primaryIntent})`,
 			);
 			return true;
 		}
 
-		// Check query length - longer queries often need more thinking
+		// Existing query length check
 		if (query.length > 250) {
-			logger.info(
-				'Extended thinking enabled due to query length > 250 chars',
+			logger.debug(
+				`[ResponseGenerator] Thinking enabled: Query Length (${query.length})`,
 			);
 			return true;
 		}
 
-		// Check for complex query patterns
-		const complexityPatterns = {
-			financial: [
-				/roi|return on investment|cash flow|cap rate|yield|internal rate of return|irr|cash on cash|appreciation/i,
-				/profit|loss|income|expense|revenue|cost|budget|finance|investment|investor/i,
-			],
-			analysis: [
-				/compare|evaluation|assess|analyze|calculate|estimate|quantify|determine|measure|evaluate/i,
-				/should I|would it be|better option|best choice|optimal|maximize|strategic|decision/i,
-			],
-			mathematical: [
-				/calculate|compute|ratio|percentage|formula|equation|projection|trend|estimate|quantify/i,
-				/forecast|statistical|regression|correlation|variance|deviation|probability|average|median/i,
-			],
-			complex: [
-				/complex|multifaceted|nuanced|intricate|sophisticated|elaborate|comprehensive|thorough/i,
-				/detailed analysis|in-depth|exhaustive|multi-step|strategic|long-term|planning/i,
-			],
-		};
-
-		// Count how many complexity patterns match
-		let complexityScore = 0;
-		for (const category of Object.values(complexityPatterns)) {
-			for (const pattern of category) {
-				if (pattern.test(query)) {
-					complexityScore++;
-				}
-			}
-		}
-
-		// Enable extended thinking for moderately complex queries
-		if (complexityScore >= 2) {
-			logger.info(
-				`Extended thinking enabled due to complexity score: ${complexityScore}`,
+		// Existing complexity patterns check (condensed)
+		const complexPatternRegex =
+			/roi|return on investment|cash flow|cap rate|yield|irr|cash on cash|appreciation|profit|loss|income|expense|revenue|cost|budget|finance|investment|investor|compare|evaluation|assess|analyze|calculate|estimate|quantify|determine|measure|evaluate|should I|would it be|better option|best choice|optimal|maximize|strategic|decision|compute|ratio|percentage|formula|equation|projection|trend|forecast|statistical|regression|correlation|variance|deviation|probability|average|median|complex|multifaceted|nuanced|intricate|sophisticated|elaborate|comprehensive|thorough|detailed analysis|in-depth|exhaustive|multi-step|long-term|planning/i;
+		if (complexPatternRegex.test(query)) {
+			// Count matches if needed for score > 1, or just test once
+			logger.debug(
+				`[ResponseGenerator] Thinking enabled: Complex Keywords`,
 			);
 			return true;
 		}
 
-		// If substantial knowledge was gathered, it probably needs thinking to process
-		if (gatheredKnowledge && gatheredKnowledge.length > 5000) {
-			logger.info(
-				`Extended thinking enabled due to knowledge size: ${gatheredKnowledge.length} chars`,
+		// Existing knowledge size check
+		if (gatheredKnowledge && gatheredKnowledge.length > 4000) {
+			logger.debug(
+				`[ResponseGenerator] Thinking enabled: Knowledge Size (${gatheredKnowledge.length})`,
 			);
 			return true;
 		}
 
-		// Default to standard mode for simple queries
+		// New Check: Multiple properties found often require comparative thinking
+		if (homeProperties && homeProperties.length >= 3) {
+			logger.debug(
+				`[ResponseGenerator] Thinking enabled: Multiple Properties Found (${homeProperties.length})`,
+			);
+			return true;
+		}
+
+		logger.debug(`[ResponseGenerator] Thinking not enabled.`);
 		return false;
 	}
 
 	/**
-	 * Calculate optimal thinking budget based on query complexity and gathered knowledge
+	 * Calculate optimal thinking budget considering properties found.
 	 */
 	private calculateOptimalThinkingBudget(
 		query: string,
 		intentData?: IntentClassification,
 		gatheredKnowledge?: string,
+		homeProperties?: PropertyDetail[], // Add properties
 	): number {
-		// Base budget - always provide minimum required by Anthropic API
-		const baseBudget = 4000;
+		const baseBudget = 4000; // Min budget
+		const maxBudget = 32000; // Max allowed budget
 
-		// Intent-based scaling factors
 		const intentFactors: Record<string, number> = {
 			investment_analysis: 1.0,
 			market_analysis: 0.9,
 			property_evaluation: 0.8,
 			legal_compliance: 0.8,
 			financing_advice: 0.7,
-			transaction_guidance: 0.6,
+			transaction_guidance: 0.7, // Increased weight
 			renovation_assessment: 0.6,
-			property_search: 0.5,
+			property_search: 0.4, // Lower weight if just searching
 			client_communication: 0.3,
 			general: 0.5,
 		};
-
-		// Get intent scaling factor
 		const intentFactor = intentData?.primaryIntent
-			? intentFactors[intentData.primaryIntent] || 0.5
+			? (intentFactors[intentData.primaryIntent] ?? 0.5)
 			: 0.5;
 
-		// Calculate complexity based on query length
-		const lengthFactor = Math.min(1.0, query.length / 500);
-
-		// Factor in knowledge size
+		const lengthFactor = Math.min(1.0, (query?.length || 0) / 500);
 		const knowledgeFactor = gatheredKnowledge
 			? Math.min(1.0, gatheredKnowledge.length / 10000)
-			: 0.3;
+			: 0.1; // Lower base if no knowledge
+		const propertyCount = homeProperties?.length || 0;
+		const propertyFactor = Math.min(1.0, propertyCount / 5); // Scale up to 5 properties
 
-		// Weighted combination of all factors
+		// Weighted combination - Adjust weights as needed
 		const totalFactor =
-			0.4 * intentFactor + 0.3 * lengthFactor + 0.3 * knowledgeFactor;
+			0.3 * intentFactor +
+			0.15 * lengthFactor +
+			0.3 * knowledgeFactor +
+			0.25 * propertyFactor; // Added property weight
 
-		// Scale budget between base and max
-		const maxBudget = 32000;
-		const budget = Math.round(
+		let budget = Math.round(
 			baseBudget + totalFactor * (maxBudget - baseBudget),
 		);
 
+		// Ensure budget is within valid range [1024, max_tokens - safety_margin]
+		budget = Math.max(1024, budget); // Ensure minimum
+		// Assuming apiParams.max_tokens is available or use a default like 4096
+		const effectiveMaxTokens = parseInt(
+			process.env.CLAUDE_MAX_TOKENS || '4096',
+			10,
+		);
+		budget = Math.min(budget, effectiveMaxTokens - 512); // Ensure it's less than max_tokens with a buffer
+
 		logger.info(
-			`Calculated thinking budget: ${budget} tokens (intent: ${intentFactor.toFixed(2)}, length: ${lengthFactor.toFixed(2)}, knowledge: ${knowledgeFactor.toFixed(2)})`,
+			`[ResponseGenerator] Calculated thinking budget: ${budget} tokens (Factors: Intent=${intentFactor.toFixed(2)}, Len=${lengthFactor.toFixed(2)}, KG=${knowledgeFactor.toFixed(2)}, Props=${propertyFactor.toFixed(2)})`,
 		);
 
 		return budget;
@@ -691,91 +922,166 @@ Think carefully about what combination of tool calls would most efficiently addr
 	/**
 	 * Enhance system message with gathered knowledge for Claude 3.7
 	 */
-	private enhanceSystemMessageWithKnowledge(
-		systemMessage: string,
+	/**
+	 * Enhance system message with RAG knowledge, property data, expert prompt, and instructions.
+	 */
+	private enhanceSystemMessageWithContext(
+		baseSystemPrompt: string,
+		expertPrompt: string,
 		gatheredKnowledge: string,
 		knowledgeSources: KnowledgeSource[],
-		useExtendedThinking: boolean,
+		homeProperties: PropertyDetail[],
+		homeSearchError?: string, // Error from HG service catch block or Promise rejection
+		useExtendedThinking?: boolean,
 		intentData?: IntentClassification,
+		// --- ADDED: Pass full results to check for tool errors ---
+		knowledgeResult?: KnowledgeResult,
+		homeResult?: HomeResult,
 	): string {
-		// If no knowledge gathered, just return original system message
-		if (!gatheredKnowledge || gatheredKnowledge.length === 0) {
-			return systemMessage;
-		}
+		let enhancedMessage = `${baseSystemPrompt}\n\n## CORE TASK & PERSONA\n${expertPrompt}\n\n`;
 
-		// Start with base system message
-		let enhancedMessage = systemMessage;
+		// --- Knowledge Section ---
+		enhancedMessage += '## KNOWLEDGE GATHERING RESULTS (RAG)\n';
+		const kgServiceError = (knowledgeResult as any)?.error;
+		const kgSummaryIndicatesError = knowledgeResult?.knowledgeSummary
+			?.toLowerCase()
+			.includes('fail');
+		const kgToolErrors = (knowledgeResult?.toolResults || [])
+			.map((tr) => this.parseToolError(tr))
+			.filter((err) => err !== null);
 
-		// Add knowledge section with clear integration instructions
-		enhancedMessage += '\n\n## GATHERED KNOWLEDGE\n\n';
-
-		// Add a knowledge summary if we have lots of knowledge
-		if (gatheredKnowledge.length > 8000) {
-			// Create a summary from the first and most important chunks
-			const knowledgeSummary = this.createKnowledgeSummary(
-				gatheredKnowledge,
-				knowledgeSources,
-			);
-			enhancedMessage += `### Knowledge Summary\n${knowledgeSummary}\n\n`;
-
-			// Add truncated knowledge
-			enhancedMessage += `### Detailed Knowledge\n${this.truncateForPrompt(gatheredKnowledge, 8000)}\n\n`;
+		if (kgServiceError || kgSummaryIndicatesError) {
+			enhancedMessage += `**Status:** Knowledge gathering phase encountered an error.\n`;
+			// Show summarized error details (not raw stack traces)
+			if (kgServiceError) {
+				enhancedMessage += `**Error Details:** ${this.truncateForPrompt(String(kgServiceError), 300)}\n`;
+			}
+			if (kgSummaryIndicatesError && knowledgeResult?.knowledgeSummary) {
+				enhancedMessage += `**Summary:** ${this.truncateForPrompt(knowledgeResult.knowledgeSummary, 200)}\n`;
+			}
+			enhancedMessage += `**Instruction:** Inform the user you couldn't retrieve all necessary background information due to a system issue. Proceed cautiously.\n`;
+		} else if (kgToolErrors.length > 0) {
+			enhancedMessage += `**Status:** Completed, but ${kgToolErrors.length} specific knowledge tool call(s) failed.\n`;
+			kgToolErrors.forEach((err, idx) => {
+				enhancedMessage += `- Tool Error ${idx + 1}: ${err?.error || 'Unknown error'}\n`;
+			});
+			enhancedMessage += `**Instruction:** Acknowledge that some specific data points might be missing due to tool errors.\n`;
+		} else if (gatheredKnowledge) {
+			enhancedMessage += `**Status:** Success.\n`;
+			enhancedMessage += `**Knowledge Found:**\n${this.truncateForPrompt(gatheredKnowledge, 50000)}\n`;
+			// List sources if present
+			if (knowledgeSources && knowledgeSources.length > 0) {
+				enhancedMessage += `\n**Sources Used:**\n`;
+				knowledgeSources.slice(0, 5).forEach((src, idx) => {
+					const srcTitle = src.title || src.id || 'Untitled Source';
+					enhancedMessage += `  - [${srcTitle}]`;
+					if (src.url) enhancedMessage += ` (${src.url})`;
+					enhancedMessage += '\n';
+				});
+				if (knowledgeSources.length > 5) {
+					enhancedMessage += `  - ...and ${knowledgeSources.length - 5} more.\n`;
+				}
+			}
 		} else {
-			// Add complete knowledge for smaller volumes
-			enhancedMessage += gatheredKnowledge + '\n\n';
+			enhancedMessage +=
+				'**Status:** Completed, but no specific RAG knowledge was found or needed.\n';
+		}
+		enhancedMessage += '---\n';
+
+		// --- Property Search Section ---
+		enhancedMessage += '## PROPERTY SEARCH RESULTS\n';
+		const hgToolErrors = (homeResult?.toolResults || [])
+			.map((tr) => this.parseToolError(tr))
+			.filter((err) => err !== null);
+		let hgCombinedError = homeSearchError; // Start with service-level error
+
+		// If no service error, check for tool errors
+		if (!hgCombinedError && hgToolErrors.length > 0) {
+			hgCombinedError = `Encountered issues with ${hgToolErrors.length} property search step(s). Results might be incomplete.`;
 		}
 
-		// Add knowledge integration instructions
-		enhancedMessage += `
-## KNOWLEDGE INTEGRATION INSTRUCTIONS
+		if (hgCombinedError) {
+			enhancedMessage += `**Status:** Property search phase encountered an issue.\n`;
+			enhancedMessage += `**Details:** ${this.truncateForPrompt(hgCombinedError, 250)}\n`;
+			enhancedMessage += `**Instruction:** Inform the user you had trouble searching for properties due to a technical issue. Apologize and suggest refining the search or trying again later. Do NOT show raw technical errors.\n`;
+		} else if (homeProperties && homeProperties.length > 0) {
+			enhancedMessage += `**Status:** Success. Found ${homeProperties.length} properties.\n`;
+			enhancedMessage += `**Full Property Details Found:**\n\n`; // Changed heading
 
-1. Use the above gathered knowledge to inform your response to the user's query
-2. Seamlessly integrate this information without explicitly mentioning "gathered knowledge"
-3. Include relevant facts, data points, and insights from the gathered knowledge
-4. When referencing specific facts, include proper source attribution using [Source: Name] format
-5. Balance comprehensive information with concise, accessible delivery
-6. If the gathered knowledge has contradictions or uncertainties, acknowledge them appropriately
-7. Prioritize the most relevant and recent information for the user's specific query
+			const propertyJson = JSON.stringify(homeProperties, null, 2);
+			enhancedMessage += `\`\`\`json\n${propertyJson}\n\`\`\`\n\n`;
+		} else {
+			enhancedMessage +=
+				'**Status:** Completed successfully, but the property search tool did not find relevant properties matching the current criteria.\n';
+			enhancedMessage +=
+				'**Instruction:** Inform the user that no properties matched their exact criteria. Suggest broadening the search (e.g., price range, location, features) or exploring different quicklists.\n';
+		}
+		enhancedMessage += '---\n';
+
+		// --- Section: Core Response Instructions (Adjusted for Errors) ---
+		enhancedMessage += `
+## RESPONSE GENERATION INSTRUCTIONS
+1.  **Synthesize:** Integrate information from GATHERED KNOWLEDGE and PROPERTY SEARCH RESULTS.
+2.  **Address Issues:** If issues occurred (indicated above, e.g., KG errors, HG errors, or HG finding zero results), **politely inform the user**. Explain the situation simply (e.g., "I couldn't find properties matching *exactly* that," or "I encountered a temporary issue searching properties," or "Some background data might be missing"). **Do not expose raw error details.** Apologize if appropriate for errors.
+3.  **Adapt:** If crucial data is missing due to errors or zero results, adapt your response and suggest alternative actions (e.g., refining search, asking clarifying questions).
+4.  **Fulfill Core Task:** Focus on the CORE TASK & PERSONA using the *available* information.
+5.  **Accuracy & Clarity:** Be accurate, use markdown, avoid jargon.
+6.  **Action Tools:** Use if necessary.
+${useExtendedThinking ? `7.  **Extended Thinking:** Apply deeper analysis as outlined below, considering any data limitations due to errors.\n` : ''}
 `;
 
-		// Add extended thinking instructions if enabled
+		// --- Add Extended Thinking Approach (if applicable) ---
 		if (useExtendedThinking) {
 			enhancedMessage += `
 ## EXTENDED THINKING APPROACH
-
-When analyzing this query with extended thinking:
-1. Break down the problem into logical components
-2. Consider multiple perspectives on the real estate situation
-3. Evaluate the gathered knowledge systematically
-4. Identify key insights most relevant to the user's specific situation
-5. Consider both financial and practical implications of your analysis
-6. When appropriate, note limitations or uncertainties in your reasoning
-7. Structure your final response to clearly communicate your analysis in an accessible way, however when the task is complex, you may not need to be as accessible
+-   **Deconstruct:** Break down complex queries into smaller, manageable parts.
+-   **Analyze:** Systematically evaluate the provided knowledge and property data.
+-   **Connect:** Identify relationships and implications between different pieces of information.
+-   **Infer & Reason:** Draw logical conclusions and provide justification for your analysis.
+-   **Consider Trade-offs:** Acknowledge pros and cons, risks and rewards where applicable.
+-   **Structure:** Organize your complex thoughts into a clear, coherent, and accessible response.
 `;
 		}
 
-		// Add parallel tool use instructions if the response may need multiple tools
-		if (this.isQueryLikelyToNeedMultipleTools(gatheredKnowledge, intentData)) {
-			enhancedMessage += `
-## PARALLEL TOOL USE INSTRUCTIONS
-
-If you need to use tools to respond to this query:
-1. Make multiple tool calls simultaneously when needed rather than one at a time
-2. Do not wait for the result of one tool before deciding to call another related tool
-3. For data-heavy queries, use multiple specialized tool calls rather than one general call
-4. If you need different pieces of information, get them all at once with parallel tool calls
-5. When analyzing complex data, break it down and use parallel calls for different components
-`;
-		}
-
-		// Add intent-specific guidance
+		// --- Add Intent-Specific Guidance (if applicable) ---
 		if (intentData?.primaryIntent) {
 			enhancedMessage += this.getIntentSpecificGuidance(
 				intentData.primaryIntent,
 			);
 		}
 
-		return enhancedMessage;
+		// --- Add Parallel Tool Use Instructions (now mainly handled by claudeService, but can reinforce here) ---
+		// enhancedMessage += `
+		// ## PARALLEL TOOL USE INSTRUCTIONS (If using Action Tools)
+		// - If multiple tool calls are needed to fulfill the request, generate them simultaneously in a single response turn.
+		// `;
+
+		return enhancedMessage.trim();
+	}
+
+	/**
+	 * Helper to safely parse tool result output for error info.
+	 * Returns error details object if found, otherwise null.
+	 */
+	private parseToolError(
+		toolResult: ToolResult,
+	): { success: false; error: string; errorDetails?: string } | null {
+		if (!toolResult || typeof toolResult.output !== 'string') {
+			return null; // Not a valid result or output isn't string
+		}
+		try {
+			const data = JSON.parse(toolResult.output);
+			if (data && data.success === false && data.error) {
+				return {
+					success: false,
+					error: data.error,
+					errorDetails: data.errorDetails,
+				};
+			}
+			return null; // Parsed successfully, but not an error structure we recognize
+		} catch (e) {
+			return null; // Not valid JSON
+		}
 	}
 
 	/**

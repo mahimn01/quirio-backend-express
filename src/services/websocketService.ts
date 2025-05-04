@@ -684,6 +684,24 @@ class WebSocketService {
   }
 
   /**
+     * Emit a granular thinking text chunk for real-time display.
+     */
+  emitThinkingTextChunk(chatId: string, messageId: string, chunk: string, sequence: number) {
+    if (!this.io) {
+        logger.info('warn', 'Tx', `Cannot emit thinking text chunk to chat ${chatId}: WebSocket server not initialized`);
+        return;
+    }
+    logger.info('log', 'Tx', `Emitting THINKING_TEXT_CHUNK for ${messageId}, Size: ${chunk.length}, Seq: ${sequence}`);
+    this.io.to(`chat:${chatId}`).emit('message:thinking_text_chunk', {
+        chatId,
+        messageId,
+        chunk,
+        sequence, // Include sequence if needed for ordering on frontend
+        timestamp: Date.now(),
+    });
+}
+
+  /**
    * Emit a phase transition event
    */
   emitPhaseTransition(

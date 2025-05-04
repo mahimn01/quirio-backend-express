@@ -146,7 +146,7 @@ function extractLocation(
  * List of valid BatchData API QuickList values
  * These are the only QuickList names that the API will accept
  */
-const VALID_QUICKLISTS = [
+export const VALID_QUICKLISTS = [
 	'absentee-owner',
 	'in-state-absentee-owner',
 	'out-of-state-absentee-owner',
@@ -362,7 +362,7 @@ async function handlePropertyDataToolCall(
 	args: any,
 	attachments: MessageAttachment[] = [],
 	text = '',
-): Promise<any> {
+): Promise<string> {
 	try {
 		const action = args.action;
 		logger.info(`Processing property data lookup with action: ${action}`);
@@ -409,9 +409,10 @@ async function handlePropertyDataToolCall(
 				logger.info(
 					`Property details: Type: ${propertyData.general?.propertyTypeDetail || 'N/A'}, Year built: ${propertyData.building?.yearBuilt || 'N/A'}`,
 				);
-				logger.info(
-					`Here is the property data: ${JSON.stringify(propertyData)}`,
-				)
+				// log complete data
+				logger.debug(
+					`Full property data structure: ${JSON.stringify(propertyData, null, 2)}`,
+				);
 
 				// Log financial information if available
 				if (propertyData.sale?.lastSale) {
@@ -438,21 +439,15 @@ async function handlePropertyDataToolCall(
 			}
 
 			if (propertyData) {
-				return {
-					tool_call_id: toolCallId,
-					output: JSON.stringify({
-						success: true,
-						property: propertyData,
-					}),
-				};
+				return JSON.stringify({
+					success: true,
+					property: propertyData,
+				});
 			} else {
-				return {
-					tool_call_id: toolCallId,
-					output: JSON.stringify({
-						success: false,
-						error: `No property found at ${args.street}, ${args.city}, ${args.state} ${args.zip || ''}`,
-					}),
-				};
+				return JSON.stringify({
+					success: false,
+					error: `No property found at ${args.street}, ${args.city}, ${args.state} ${args.zip || ''}`,
+				});
 			}
 		} else if (action === 'get_comparable_properties') {
 			let address: Partial<Location> = {};
@@ -502,15 +497,12 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					baseAddress: address,
-					comparableProperties,
-					count: comparableProperties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				baseAddress: address,
+				comparableProperties,
+				count: comparableProperties.length,
+			});
 		} else if (action === 'get_market_statistics') {
 			const location = extractLocation(args, attachments, text);
 
@@ -524,14 +516,11 @@ async function handlePropertyDataToolCall(
 			const marketStats =
 				await propertySearchService.getMarketStatistics(location);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					marketStatistics: marketStats,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				marketStatistics: marketStats,
+			});
 		} else if (action === 'get_recently_sold') {
 			const location = extractLocation(args, attachments, text);
 
@@ -553,28 +542,22 @@ async function handlePropertyDataToolCall(
 					searchOptions,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					months,
-					recentlySold,
-					count: recentlySold.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				months,
+				recentlySold,
+				count: recentlySold.length,
+			});
 		} else if (action === 'get_active_listings') {
 			const location = extractLocation(args, attachments, text);
 
 			// Check if location is valid
 			if (!location) {
-				return {
-					tool_call_id: toolCallId,
-					output: JSON.stringify({
-						success: false,
-						error: 'Could not determine location. Please provide city and state.',
-					}),
-				};
+				return JSON.stringify({
+					success: false,
+					error: 'Could not determine location. Please provide city and state.',
+				});
 			}
 
 			// Proceed with the search
@@ -598,20 +581,17 @@ async function handlePropertyDataToolCall(
 					searchOptions,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					priceRange,
-					activeListings,
-					count: activeListings.length,
-					message:
-						activeListings.length === 0
-							? `No active listings found in ${location.city}, ${location.state}.`
-							: `Found ${activeListings.length} active listings in ${location.city}, ${location.state}.`,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				priceRange,
+				activeListings,
+				count: activeListings.length,
+				message:
+					activeListings.length === 0
+						? `No active listings found in ${location.city}, ${location.state}.`
+						: `Found ${activeListings.length} active listings in ${location.city}, ${location.state}.`,
+				});
 		} else if (action === 'analyze_attached_property') {
 			// Validate attachment index
 			if (
@@ -722,20 +702,17 @@ async function handlePropertyDataToolCall(
 			}
 
 			// Return comprehensive analysis
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					property,
-					enrichedData:
+			return JSON.stringify({
+				success: true,
+				property,
+				enrichedData:
 						enrichedData.length > 0 ? enrichedData[0] : null,
 					comparableProperties: {
 						count: comparableProperties.length,
 						properties: comparableProperties,
 					},
 					marketStatistics: marketStats,
-				}),
-			};
+				});
 		}
 
 		// ENHANCED SEARCH CAPABILITIES
@@ -800,13 +777,11 @@ async function handlePropertyDataToolCall(
 						);
 					}
 
-					return {
-						tool_call_id: toolCallId,
-						output: JSON.stringify({
-							success: true,
-							location,
-							quicklist: args.quicklist,
-							normalizedQuicklists: [
+					return JSON.stringify({
+						success: true,
+						location,
+						quicklist: args.quicklist,
+						normalizedQuicklists: [
 								'not-vacant',
 								'not-owner-occupied',
 							],
@@ -816,8 +791,7 @@ async function handlePropertyDataToolCall(
 								properties.length === 0
 									? `No properties found matching quicklist '${args.quicklist}'.`
 									: `Found ${properties.length} properties matching quicklist '${args.quicklist}'.`,
-						}),
-					};
+						});
 				}
 
 				// Normal case - use the normalized quicklist
@@ -855,35 +829,29 @@ async function handlePropertyDataToolCall(
 					);
 				}
 
-				return {
-					tool_call_id: toolCallId,
-					output: JSON.stringify({
-						success: true,
-						location,
-						quicklist: args.quicklist,
-						normalizedQuicklist,
-						properties,
-						count: properties.length,
-						message:
-							properties.length === 0
-								? `No properties found matching quicklist '${normalizedQuicklist}'.`
-								: `Found ${properties.length} properties matching quicklist '${normalizedQuicklist}'.`,
-					}),
-				};
+				return JSON.stringify({
+					success: true,
+					location,
+					quicklist: args.quicklist,
+					normalizedQuicklist,
+					properties,
+					count: properties.length,
+					message:
+						properties.length === 0
+							? `No properties found matching quicklist '${normalizedQuicklist}'.`
+							: `Found ${properties.length} properties matching quicklist '${normalizedQuicklist}'.`,
+					});
 			} catch (error) {
 				// Handle QuickList validation errors with a clear message
 				logger.error(`QuickList validation error: ${error}`);
-				return {
-					tool_call_id: toolCallId,
-					output: JSON.stringify({
-						success: false,
-						error:
-							error instanceof Error
+				return JSON.stringify({
+					success: false,
+					error:
+						error instanceof Error
 								? error.message
 								: 'Invalid QuickList name',
 						validQuickLists: VALID_QUICKLISTS,
-					}),
-				};
+					});
 			}
 		} else if (action === 'search_by_multiple_quicklists') {
 			if (
@@ -915,35 +883,29 @@ async function handlePropertyDataToolCall(
 						options,
 					);
 
-				return {
-					tool_call_id: toolCallId,
-					output: JSON.stringify({
-						success: true,
-						location,
-						quicklists: args.quicklists,
-						normalizedQuicklists,
-						properties,
-						count: properties.length,
-						message:
-							properties.length === 0
-								? `No properties found matching all quicklists: ${normalizedQuicklists.join(', ')}.`
+				return JSON.stringify({
+					success: true,
+					location,
+					quicklists: args.quicklists,
+					normalizedQuicklists,
+					properties,
+					count: properties.length,
+					message:
+						properties.length === 0
+							? `No properties found matching all quicklists: ${normalizedQuicklists.join(', ')}.`
 								: `Found ${properties.length} properties matching all quicklists: ${normalizedQuicklists.join(', ')}.`,
-					}),
-				};
-			} catch (error) {
+				});	
+				} catch (error) {
 				// Handle QuickList validation errors with a clear message
 				logger.error(`QuickList validation error: ${error}`);
-				return {
-					tool_call_id: toolCallId,
-					output: JSON.stringify({
+				return JSON.stringify({
 						success: false,
 						error:
 							error instanceof Error
 								? error.message
 								: 'Invalid QuickList name in array',
 						validQuickLists: VALID_QUICKLISTS,
-					}),
-				};
+					});
 			}
 		} else if (action === 'search_by_radius') {
 			if (args.latitude === undefined || args.longitude === undefined) {
@@ -966,20 +928,17 @@ async function handlePropertyDataToolCall(
 				options,
 			);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					geoPoint,
-					radiusMiles,
+			return JSON.stringify({
+				success: true,
+				geoPoint,
+				radiusMiles,
 					properties,
 					count: properties.length,
 					message:
 						properties.length === 0
 							? `No properties found within ${radiusMiles} miles of the specified location.`
 							: `Found ${properties.length} properties within ${radiusMiles} miles of the specified location.`,
-				}),
-			};
+				});
 		} else if (action === 'search_by_owner_property_count') {
 			const location = extractLocation(args, attachments, text);
 
@@ -1001,21 +960,18 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					minCount,
-					maxCount,
-					properties,
-					count: properties.length,
-					message:
-						properties.length === 0
+			return JSON.stringify({
+				success: true,
+				location,
+				minCount,
+				maxCount,
+				properties,
+				count: properties.length,
+				message:
+					properties.length === 0
 							? `No properties found with owners owning between ${minCount} and ${maxCount} properties.`
 							: `Found ${properties.length} properties with owners owning between ${minCount} and ${maxCount} properties.`,
-				}),
-			};
+				});
 		} else if (action === 'search_by_mls') {
 			const location = extractLocation(args, attachments, text);
 
@@ -1066,16 +1022,13 @@ async function handlePropertyDataToolCall(
 				options,
 			);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					mlsCriteria,
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				mlsCriteria,
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_recent_listings') {
 			const location = extractLocation(args, attachments, text);
 
@@ -1094,16 +1047,13 @@ async function handlePropertyDataToolCall(
 				options,
 			);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					maxDaysOnMarket,
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				maxDaysOnMarket,
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_pre_foreclosures') {
 			const location = extractLocation(args, attachments, text);
 			const options = prepareSearchOptions(args);
@@ -1113,15 +1063,12 @@ async function handlePropertyDataToolCall(
 				options,
 			);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_notice_of_default_properties') {
 			// Validate required parameters
 			if (!args.startDate || !args.endDate) {
@@ -1144,17 +1091,14 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					startDate: startDate.toISOString(),
-					endDate: endDate.toISOString(),
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				startDate: startDate.toISOString(),
+				endDate: endDate.toISOString(),
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_properties_with_auction_dates') {
 			// Validate required parameters
 			if (!args.startDate || !args.endDate) {
@@ -1177,17 +1121,14 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					startDate: startDate.toISOString(),
-					endDate: endDate.toISOString(),
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				startDate: startDate.toISOString(),
+				endDate: endDate.toISOString(),
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_vacant_properties') {
 			const location = extractLocation(args, attachments, text);
 			const options = prepareSearchOptions(args);
@@ -1197,15 +1138,12 @@ async function handlePropertyDataToolCall(
 				options,
 			);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_not_vacant_not_owner_occupied') {
 			const location = extractLocation(args, attachments, text);
 			const options = prepareSearchOptions(args);
@@ -1216,15 +1154,12 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_residential_vacant_land') {
 			const location = extractLocation(args, attachments, text);
 			const options = prepareSearchOptions(args);
@@ -1235,15 +1170,12 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_properties_with_loan_types') {
 			if (
 				!args.loanTypes ||
@@ -1265,16 +1197,13 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					loanTypes: args.loanTypes,
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				loanTypes: args.loanTypes,
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_off_market_properties_with_loan_types') {
 			if (
 				!args.loanTypes ||
@@ -1296,16 +1225,13 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					loanTypes: args.loanTypes,
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				loanTypes: args.loanTypes,
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_single_family_properties') {
 			const location = extractLocation(args, attachments, text);
 			const options = prepareSearchOptions(args);
@@ -1316,15 +1242,12 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_multi_family_properties') {
 			const location = extractLocation(args, attachments, text);
 			const options = prepareSearchOptions(args);
@@ -1335,15 +1258,12 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_off_market_subject_to_properties') {
 			const location = extractLocation(args, attachments, text);
 			const maxInterestRate = args.maxInterestRate || 3;
@@ -1356,16 +1276,13 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					maxInterestRate,
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				maxInterestRate,
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_on_market_long_listing_properties') {
 			const location = extractLocation(args, attachments, text);
 			const minDaysOnMarket = args.minDaysOnMarket || 90;
@@ -1380,17 +1297,14 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					minDaysOnMarket,
-					maxInterestRate,
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				minDaysOnMarket,
+				maxInterestRate,
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_vacant_pre_foreclosures') {
 			const location = extractLocation(args, attachments, text);
 			const options = prepareSearchOptions(args);
@@ -1401,15 +1315,12 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_older_pre_foreclosures') {
 			const location = extractLocation(args, attachments, text);
 			const maxYearBuilt = args.maxYearBuilt || 1990;
@@ -1426,17 +1337,14 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					maxYearBuilt,
-					maxRecordingDate: maxRecordingDate.toISOString(),
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				maxYearBuilt,
+				maxRecordingDate: maxRecordingDate.toISOString(),
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'get_small_vacant_properties') {
 			const location = extractLocation(args, attachments, text);
 			const maxYearBuilt = args.maxYearBuilt || 1990;
@@ -1457,12 +1365,10 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					criteria: {
+			return JSON.stringify({
+				success: true,
+				location,
+				criteria: {
 						maxYearBuilt,
 						maxSqFt,
 						minOwnershipYears,
@@ -1471,9 +1377,8 @@ async function handlePropertyDataToolCall(
 					},
 					properties,
 					count: properties.length,
-				}),
-			};
-		} else if (action === 'get_mid_range_vacant_properties') {
+				});
+			} else if (action === 'get_mid_range_vacant_properties') {
 			const location = extractLocation(args, attachments, text);
 			const minBedrooms = args.minBedrooms || 3;
 			const minBathrooms = args.minBathrooms || 2;
@@ -1489,21 +1394,18 @@ async function handlePropertyDataToolCall(
 					options,
 				);
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					criteria: {
+			return JSON.stringify({
+				success: true,
+				location,
+				criteria: {
 						minBedrooms,
 						minBathrooms,
 						minOwnershipYears,
 					},
 					properties,
 					count: properties.length,
-				}),
-			};
-		} else if (action === 'get_cash_buyer_properties') {
+				});
+			} else if (action === 'get_cash_buyer_properties') {
 			const location = extractLocation(args, attachments, text);
 			const ownerType = args.ownerType || 'Individual';
 			const options = prepareSearchOptions(args);
@@ -1528,16 +1430,13 @@ async function handlePropertyDataToolCall(
 				);
 			}
 
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					location,
-					ownerType,
-					properties,
-					count: properties.length,
-				}),
-			};
+			return JSON.stringify({
+				success: true,
+				location,
+				ownerType,
+				properties,
+				count: properties.length,
+			});
 		} else if (action === 'build_complex_search') {
 			const location = extractLocation(args, attachments, text);
 
@@ -1700,17 +1599,14 @@ async function handlePropertyDataToolCall(
 				logger.error(
 					`QuickList validation error in complex search: ${error}`,
 				);
-				return {
-					tool_call_id: toolCallId,
-					output: JSON.stringify({
-						success: false,
-						error:
-							error instanceof Error
+				return JSON.stringify({
+					success: false,
+					error:
+						error instanceof Error
 								? error.message
 								: 'Invalid QuickList name in complex search',
 						validQuickLists: VALID_QUICKLISTS,
-					}),
-				};
+					});
 			}
 
 			// Get search options
@@ -1794,27 +1690,24 @@ async function handlePropertyDataToolCall(
 					);
 				}
 
-				return {
-					tool_call_id: toolCallId,
-					output: JSON.stringify({
-						success: true,
-						location,
-						criteria: {
-							propertyType,
-							buildingCriteria,
-							saleCriteria,
-							ownerCriteria,
-							foreclosureCriteria,
-							mlsCriteria,
-							openLienCriteria,
-							valuationCriteria,
-							lotCriteria,
-							quicklists,
+				return JSON.stringify({
+					success: true,
+					location,
+					criteria: {
+						propertyType,
+						buildingCriteria,
+						saleCriteria,
+						ownerCriteria,	
+						foreclosureCriteria,
+						mlsCriteria,
+						openLienCriteria,
+						valuationCriteria,
+						lotCriteria,
+						quicklists,
 						},
 						properties,
 						count: properties.length,
-					}),
-				};
+					});
 			} catch (searchError) {
 				logger.error(`Error in complex search:`, searchError);
 				throw new Error(
@@ -1833,13 +1726,10 @@ async function handlePropertyDataToolCall(
 			error,
 		);
 
-		return {
-			tool_call_id: toolCallId,
-			output: JSON.stringify({
-				success: false,
-				error: `Error retrieving property data: ${error instanceof Error ? error.message : 'Unknown error'}`,
-			}),
-		};
+		return JSON.stringify({
+			success: false,
+			error: `Error retrieving property data: ${error instanceof Error ? error.message : 'Unknown error'}`,
+		});
 	}
 }
 

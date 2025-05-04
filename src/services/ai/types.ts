@@ -14,6 +14,7 @@ export interface ThinkingProgress {
 	totalChars?: number;
 	completedBlocks?: number;
 	error?: string;
+	signature?: string;
   }
 
 // 2. Update ClaudeToolCall status to include 'complete' and 'error'
@@ -90,6 +91,7 @@ export interface StreamingOptions {
 	onComplete?: (fullMessage: any) => void;
 	onFollowUpStart?: () => void;
 	onFollowUpComplete?: (fullMessage: any) => void;
+	onSignatureUpdate?: (blockId: string, signature: string) => void;
 	onError?: (error: any) => void;
 	phase?: 'knowledge' | 'response'; // Added phase tracking
 	messageId?: string; // Optional message ID for tracking in the streaming process
@@ -98,7 +100,7 @@ export interface StreamingOptions {
 
 	// Add the missing callbacks for thinking functionality
 	onThinkingProgress?: (progress: ThinkingProgress) => void;
-	onThinkingChunk?: (chunk: string, fullThinking: string) => void;
+	onThinkingChunk?: (chunk: string, fullThinking: string, signature?: string) => void;
 
 	onContentBlock?: any;
 	toolExecutionHandler?: (toolCall: ClaudeToolCall) => Promise<ToolResult>;
@@ -209,6 +211,7 @@ export interface AIResponse {
 
 /** Thread response type with positioned tool calls */
 export interface ThreadResponse {
+	parallelToolsUsed: any;
 	responseText: string;
 	uiControlCommands: any[] | null;
 	toolCallPositions?: ToolCallPosition[]; // Added for tracking tool call positionsanyany
@@ -224,6 +227,7 @@ export interface ThreadResponse {
 	thinkingErrorType?: string;
 	thinkingErrorCode?: string;
 	thinkingTokens?: number;
+	homesGathered?: boolean;
 }
 
 // Message type with enhanced position tracking for tool calls

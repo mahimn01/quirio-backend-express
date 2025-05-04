@@ -13,7 +13,8 @@ export interface IntentClassification {
 	primaryIntent: RealEstateIntent;
 	transactionStage?: TransactionStage;
 	confidenceScore?: number;
-	needsKnowledgeGathering?: boolean; // New field to determine if knowledge gathering is needed
+	needsKnowledgeGathering?: boolean;
+	needsHomeGathering?: boolean; // New field for home search trigger
 }
 
 import { RealEstateIntent, TransactionStage } from './types';
@@ -38,15 +39,16 @@ export async function classifyIntent(
 		const historyContext = formatConversationHistory(conversationHistory);
 
 		// Create specialized classification prompt
+		// Updated prompt to include needsHomeGathering determination
 		const classificationPrompt = `
-        Analyze this real estate query and determine the primary intent category, transaction stage, and whether this query requires gathering specialized knowledge:
-        
+        Analyze this real estate query and determine the primary intent category, transaction stage, and whether this query requires gathering specialized knowledge OR searching for properties:
+
         USER QUERY: "${text}"
-        
+
         ${attachmentContext ? `ATTACHMENT CONTEXT: ${attachmentContext}\n` : ''}
-        
+
         ${historyContext ? `PREVIOUS CONVERSATION: ${historyContext}\n` : ''}
-        
+
         CHOOSE ONE PRIMARY INTENT:
         - property_search: User is looking for properties or filtering listings
         - property_evaluation: User wants analysis of a specific property's value or features
@@ -58,7 +60,7 @@ export async function classifyIntent(
         - renovation_assessment: User is asking about property improvements or modifications
         - client_communication: User wants help with client interactions or outreach
         - general: None of the above categories apply
-        
+
         ALSO IDENTIFY TRANSACTION STAGE (if applicable):
         - early_search: Just starting to look at properties
         - active_search: Actively viewing properties
@@ -69,28 +71,22 @@ export async function classifyIntent(
         - closing_preparation: Preparing for closing
         - post_closing: After purchase completed
         - not_applicable: No clear transaction stage or not in active transaction
-        
-        DETERMINE IF KNOWLEDGE GATHERING IS NEEDED:
-        - Set needsKnowledgeGathering to FALSE for:
-          - Simple conversational queries (e.g., "What's your name?", "How are you?")
-          - General questions about the assistant itself
-          - Basic questions any AI can answer without specialized knowledge
-          - Clarification questions about previous responses
-        
-        - Set needsKnowledgeGathering to TRUE for:
-          - Specific real estate market questions
-          - Property data inquiries
-          - Investment analysis requests
-          - Neighborhood information requests
-          - Any query that would benefit from current market data
-          - Queries with property listings or documents attached
-        
-        RETURN ONLY THE INTENT, STAGE, AND KNOWLEDGE GATHERING REQUIREMENT AS JSON:
+
+        DETERMINE IF KNOWLEDGE GATHERING IS NEEDED (needsKnowledgeGathering):
+        - Set to FALSE for simple conversational queries, general AI questions, or clarifications.
+        - Set to TRUE for specific real estate market questions, investment analysis, legal/compliance queries, financing details, complex evaluations, or if attachments suggest deep analysis is needed. Queries about specific data points, trends, regulations, or complex financial calculations require knowledge gathering.
+
+        DETERMINE IF HOME GATHERING IS NEEDED (needsHomeGathering):
+        - Set to FALSE if the user is NOT explicitly or implicitly asking for property listings, specific property details via MLS/address, or property comparisons based on search criteria.
+        - Set to TRUE if the user explicitly asks to "find homes", "search listings", "look for properties", mentions specific addresses/MLS numbers, provides search criteria (location, price, beds/baths), asks for comparable properties (comps), or attaches property listings they want details on. Intent 'property_search' almost always needs home gathering. 'property_evaluation' and 'investment_analysis' might need it for comps or specific data.
+
+        RETURN ONLY THE INTENT, STAGE, CONFIDENCE, AND GATHERING REQUIREMENTS AS JSON:
         {
           "primaryIntent": "[INTENT CATEGORY]",
           "transactionStage": "[TRANSACTION STAGE]",
           "confidenceScore": [0-1 DECIMAL],
-          "needsKnowledgeGathering": [true/false]
+          "needsKnowledgeGathering": [true/false],
+          "needsHomeGathering": [true/false]
         }
         `;
 
@@ -109,21 +105,24 @@ export async function classifyIntent(
 			throw new Error('Empty classification response');
 		}
 
+		// Parse the updated structure
 		const intentData = JSON.parse(responseContent) as IntentClassification;
 
 		logger.info(
-			`Intent classified as: ${intentData.primaryIntent}, Stage: ${intentData.transactionStage}, Needs Knowledge Gathering: ${intentData.needsKnowledgeGathering}`,
+			`Intent classified as: ${intentData.primaryIntent}, Stage: ${intentData.transactionStage}, Needs KG: ${intentData.needsKnowledgeGathering}, Needs HG: ${intentData.needsHomeGathering}`,
 		);
 
 		return intentData;
 	} catch (error) {
 		logger.error('Error classifying intent:', error);
 		// Return default classification on error
+		// Update default classification
 		return {
 			primaryIntent: 'general',
 			transactionStage: 'not_applicable',
 			confidenceScore: 0.5,
 			needsKnowledgeGathering: false, // Default to false on error
+			needsHomeGathering: false, // Default to false on error
 		};
 	}
 }

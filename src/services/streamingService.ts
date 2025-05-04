@@ -43,6 +43,7 @@ interface ActiveStream {
 	thinkingContent?: string;
 	thinkingStatus?: string;
 	thinkingStartTime?: number;
+	thinkingSignature?: string; // Add this field to store the signature
 	contentBlocks?: Map<string, any>; // Track content blocks by ID
 	// New: parallel tool tracking
 	parallelToolsDetected?: boolean;
@@ -56,7 +57,7 @@ interface ActiveStream {
 	currentIteration: number;
 	accumulatedText: string;
 	lastToolPosition?: number; // Track the position of the last tool call
-	iterationToolPositions: Map<string, number>; // Map tool IDs to positions within iterations	
+	iterationToolPositions: Map<string, number>; // Map tool IDs to positions within iterations
 	firstChunkReceived: boolean; // Track if we've received the first chunk
 	currentRequestId: string; // Track the current request ID
 	// Add thinking completion timestamp
@@ -102,14 +103,7 @@ class StreamingService extends EventEmitter {
 	/**
 	 * Track streaming phases by message ID
 	 */
-	private streamingPhases = new Map<
-		string,
-		| 'thinking'
-		| 'knowledge'
-		| 'knowledge_deep'
-		| 'synthesizing'
-		| 'response' | 'complete'
-	>();
+	private streamingPhases = new Map<string, MessagePhase>();
 
 	/**
 	 * Track knowledge gathering completion state
@@ -162,21 +156,16 @@ class StreamingService extends EventEmitter {
 	createStreamingCallbacks(
 		messageId: string,
 		chatId: string,
-		phase:
-			| 'knowledge'
-			| 'knowledge_deep'
-			| 'synthesizing'
-			| 'thinking'
-			| 'response' = 'response',
+		phase: MessagePhase = MessagePhase.RESPONSE,
 	): StreamingOptions {
 		this.streamingPhases.set(messageId, phase);
 
 		const isKnowledgePhase =
-			phase === 'knowledge' ||
-			phase === 'knowledge_deep' ||
-			phase === 'synthesizing';
-		const isThinkingPhase = phase === 'thinking'; // Assuming 'thinking' is for the response generation thinking
-		const isSynthesisPhase = phase === 'synthesizing'; // Specifically the final synthesis step
+			phase === MessagePhase.KNOWLEDGE ||
+			phase === MessagePhase.KNOWLEDGE_DEEP ||
+			phase === MessagePhase.SYNTHESIZING;
+		const isThinkingPhase = phase === MessagePhase.THINKING;
+		const isSynthesisPhase = phase === MessagePhase.SYNTHESIZING;
 
 		logger.info(
 			`[STREAM] Creating streaming callbacks for ${messageId} in ${phase} phase.`,
@@ -185,45 +174,95 @@ class StreamingService extends EventEmitter {
 		// Get or initialize stream state immediately
 		let stream = this.activeStreams.get(messageId);
 		if (!stream) {
-			logger.warn(`[STREAM] Initializing stream state within createStreamingCallbacks for ${messageId} (Phase: ${phase}). This might indicate recovery or unexpected order.`);
+			logger.warn(
+				`[STREAM] Initializing stream state within createStreamingCallbacks for ${messageId} (Phase: ${phase}). This might indicate recovery or unexpected order.`,
+			);
 			// Find corresponding MessagePhase
 			let messagePhase: MessagePhase;
 			let initialStatus: MessageStatus;
 			switch (phase) {
-				case 'knowledge': messagePhase = MessagePhase.KNOWLEDGE; initialStatus = MessageStatus.GATHERING; break;
-				case 'knowledge_deep': messagePhase = MessagePhase.KNOWLEDGE_DEEP; initialStatus = MessageStatus.GATHERING_DEEP; break;
-				case 'synthesizing': messagePhase = MessagePhase.KNOWLEDGE; initialStatus = MessageStatus.SYNTHESIZING; break; // Synthesis still part of KNOWLEDGE phase logically
-				case 'thinking': messagePhase = MessagePhase.THINKING; initialStatus = MessageStatus.THINKING; break;
+				case 'knowledge':
+					messagePhase = MessagePhase.KNOWLEDGE;
+					initialStatus = MessageStatus.GATHERING;
+					break;
+				case 'knowledge_deep':
+					messagePhase = MessagePhase.KNOWLEDGE_DEEP;
+					initialStatus = MessageStatus.GATHERING_DEEP;
+					break;
+				case 'synthesizing':
+					messagePhase = MessagePhase.KNOWLEDGE;
+					initialStatus = MessageStatus.SYNTHESIZING;
+					break; // Synthesis still part of KNOWLEDGE phase logically
+				case 'thinking':
+					messagePhase = MessagePhase.THINKING;
+					initialStatus = MessageStatus.THINKING;
+					break;
 				case 'response':
-				default: messagePhase = MessagePhase.RESPONSE; initialStatus = MessageStatus.STREAMING; break;
+				default:
+					messagePhase = MessagePhase.RESPONSE;
+					initialStatus = MessageStatus.STREAMING;
+					break;
 			}
 
 			stream = {
-				messageId, sequence: 0, text: '', toolCalls: [], toolCallPositions: [], status: initialStatus, phase: messagePhase, lastDbUpdate: Date.now(), iterationHistory: [], currentIteration: 1, accumulatedText: '', iterationToolPositions: new Map(), firstChunkReceived: false, currentRequestId: '', metadata: {}, activeToolCalls: new Map(), contentBlocks: new Map()
+				messageId,
+				sequence: 0,
+				text: '',
+				toolCalls: [],
+				toolCallPositions: [],
+				status: initialStatus,
+				phase: messagePhase,
+				lastDbUpdate: Date.now(),
+				iterationHistory: [],
+				currentIteration: 1,
+				accumulatedText: '',
+				iterationToolPositions: new Map(),
+				firstChunkReceived: false,
+				currentRequestId: '',
+				metadata: {},
+				activeToolCalls: new Map(),
+				contentBlocks: new Map(),
 			};
 			this.activeStreams.set(messageId, stream);
 		} else {
 			// Ensure phase is updated if callbacks are recreated mid-process
-			stream.phase = phase === 'knowledge_deep' ? MessagePhase.KNOWLEDGE_DEEP :
-				phase === 'thinking' ? MessagePhase.THINKING :
-					phase === 'response' ? MessagePhase.RESPONSE :
-						MessagePhase.KNOWLEDGE; // Default knowledge phases to KNOWLEDGE enum
-			stream.status = phase === 'knowledge' ? MessageStatus.GATHERING :
-				phase === 'knowledge_deep' ? MessageStatus.GATHERING_DEEP :
-					phase === 'synthesizing' ? MessageStatus.SYNTHESIZING :
-						phase === 'thinking' ? MessageStatus.THINKING :
-							MessageStatus.STREAMING; // Default response phase
+			stream.phase =
+				phase === 'knowledge_deep'
+					? MessagePhase.KNOWLEDGE_DEEP
+					: phase === 'thinking'
+						? MessagePhase.THINKING
+						: phase === 'response'
+							? MessagePhase.RESPONSE
+							: MessagePhase.KNOWLEDGE; // Default knowledge phases to KNOWLEDGE enum
+			stream.status =
+				phase === 'knowledge'
+					? MessageStatus.GATHERING
+					: phase === 'knowledge_deep'
+						? MessageStatus.GATHERING_DEEP
+						: phase === 'synthesizing'
+							? MessageStatus.SYNTHESIZING
+							: phase === 'thinking'
+								? MessageStatus.THINKING
+								: MessageStatus.STREAMING; // Default response phase
 			this.activeStreams.set(messageId, stream);
 		}
 
 		return {
 			onStart: () => {
-				logger.info(`[STREAM] Stream API call started for ${messageId} (Phase: ${phase})`);
+				logger.info(
+					`[STREAM] Stream API call started for ${messageId} (Phase: ${phase})`,
+				);
 				// Status is already set/updated when getting/initializing stream state above
 				// Optionally emit WS update here if needed, but status is likely already correct
 			},
 
-			onChunk: (chunk: string, fullText: string | null, isFollowUp?: boolean, position?: number, requestId?: string) => {
+			onChunk: (
+				chunk: string,
+				fullText: string | null,
+				isFollowUp?: boolean,
+				position?: number,
+				requestId?: string,
+			) => {
 				// Handle text chunks - silent during knowledge gathering/synthesis
 				if (isKnowledgePhase) {
 					const stream = this.activeStreams.get(messageId);
@@ -232,38 +271,76 @@ class StreamingService extends EventEmitter {
 						// stream.sequence++; // Sequence managed by handleTextChunk now
 						this.activeStreams.set(messageId, stream);
 					}
-					logger.debug(`[STREAM] Silent knowledge/synthesis chunk (${chunk.length} chars) for ${messageId}`);
-				}
-				else if (isThinkingPhase) {
+					logger.debug(
+						`[STREAM] Silent knowledge/synthesis chunk (${chunk.length} chars) for ${messageId}`,
+					);
+				} else if (isThinkingPhase) {
 					// Also silent during dedicated thinking phase (progress handled separately)
 					const stream = this.activeStreams.get(messageId);
 					if (stream) {
 						stream.text = (stream.text || '') + chunk; // Track text internally
 						this.activeStreams.set(messageId, stream);
 					}
-					logger.debug(`[STREAM] Silent thinking phase chunk (${chunk.length} chars) for ${messageId}`);
-				}
-				else {
+					logger.debug(
+						`[STREAM] Silent thinking phase chunk (${chunk.length} chars) for ${messageId}`,
+					);
+				} else {
 					// Normal text handling for response phase
-					this.handleTextChunk(messageId, chatId, chunk, fullText, position, isFollowUp, requestId);
+					this.handleTextChunk(
+						messageId,
+						chatId,
+						chunk,
+						fullText,
+						position,
+						isFollowUp,
+						requestId,
+					);
 				}
 			},
 
 			onThinkingProgress: (progress: ThinkingProgress) => {
-				if (isThinkingPhase || isSynthesisPhase) { // Handle progress during thinking or synthesis
+				if (isThinkingPhase || isSynthesisPhase) {
+					// Handle progress during thinking or synthesis
 					this.handleThinkingProgress(messageId, chatId, progress);
 				} else {
-					logger.warn(`[STREAM] Received thinking progress for ${messageId} during non-thinking phase (${phase})`);
+					logger.warn(
+						`[STREAM] Received thinking progress for ${messageId} during non-thinking phase (${phase})`,
+					);
 				}
 			},
 
-			onThinkingChunk: (chunk: string, fullThinking: string) => {
-				if (isThinkingPhase || isSynthesisPhase) {
-					this.handleThinkingChunk(messageId, chatId, chunk, fullThinking);
-				} else {
-					logger.warn(`[STREAM] Received thinking chunk for ${messageId} during non-thinking phase (${phase})`);
-					// print chunk
+			onThinkingChunk: (
+				chunk: string,
+				fullThinking: string,
+				signature?: string,
+			) => {
+				// Always process thinking chunks, regardless of phase
+				this.handleThinkingChunk(
+					messageId,
+					chatId,
+					chunk,
+					fullThinking,
+					signature,
+				);
+
+				// Only log a warning if it's not an expected phase
+				if (!isThinkingPhase && !isSynthesisPhase) {
+					logger.warn(
+						`[STREAM] Received thinking chunk for ${messageId} during non-thinking phase (${phase})`,
+					);
 					console.log('THINKING CHUNK:', chunk);
+				}
+			},
+
+			onSignatureUpdate: (blockId: string, signature: string) => {
+				// Always handle signatures regardless of phase
+				this.handleSignatureUpdate(messageId, blockId, signature);
+
+				// Only log a warning if it's not an expected phase
+				if (!isThinkingPhase && !isSynthesisPhase) {
+					logger.warn(
+						`[STREAM] Received signature update for ${messageId} during non-thinking phase (${phase})`,
+					);
 				}
 			},
 
@@ -295,12 +372,16 @@ class StreamingService extends EventEmitter {
 
 			// --- MODIFIED onComplete Handler ---
 			onComplete: async (fullMessage: any) => {
-				logger.info(`[STREAM] API call completed for message ${messageId} (Phase: ${phase})`);
+				logger.info(
+					`[STREAM] API call completed for message ${messageId} (Phase: ${phase})`,
+				);
 				const stream = this.activeStreams.get(messageId);
 
 				if (isKnowledgePhase) {
 					// --- Knowledge Phase Completion (of one iteration or synthesis) ---
-					logger.debug(`[STREAM] Knowledge/Synthesis stream iteration complete for ${messageId}. No action needed here.`);
+					logger.debug(
+						`[STREAM] Knowledge/Synthesis stream iteration complete for ${messageId}. No action needed here.`,
+					);
 					// The KnowledgeGatheringService loop handles extracting calls, executing tools,
 					// appending results, and deciding the next step or starting synthesis.
 					// StreamingService just needs to reflect the *status* after the tools ran (if any).
@@ -308,54 +389,84 @@ class StreamingService extends EventEmitter {
 					if (stream?.lastActionWasToolComplete) {
 						// If tools just ran, update status back to GATHERING_DEEP (or SYNTHESIZING if that was the phase)
 						// to indicate readiness for the *next* decision by KnowledgeGatheringService.
-						const nextStatus = isSynthesisPhase ? MessageStatus.SYNTHESIZING : MessageStatus.GATHERING_DEEP;
-						const nextPhase = isSynthesisPhase ? MessagePhase.KNOWLEDGE : MessagePhase.KNOWLEDGE_DEEP;
-						await this._updateMessageStatus(messageId, chatId, nextStatus, nextPhase);
+						const nextStatus = isSynthesisPhase
+							? MessageStatus.SYNTHESIZING
+							: MessageStatus.GATHERING_DEEP;
+						const nextPhase = isSynthesisPhase
+							? MessagePhase.KNOWLEDGE
+							: MessagePhase.KNOWLEDGE_DEEP;
+						await this._updateMessageStatus(
+							messageId,
+							chatId,
+							nextStatus,
+							nextPhase,
+						);
 						if (stream) {
 							stream.status = nextStatus;
 							stream.phase = nextPhase;
 							stream.lastActionWasToolComplete = false; // Reset flag
 							this.activeStreams.set(messageId, stream);
 						}
-						logger.info(`[STREAM] Updated status post-tool execution in knowledge phase for ${messageId} to ${nextStatus}`);
+						logger.info(
+							`[STREAM] Updated status post-tool execution in knowledge phase for ${messageId} to ${nextStatus}`,
+						);
 					} else if (isSynthesisPhase) {
 						// If synthesis phase stream finished without tool calls, it means synthesis text is complete.
 						// KnowledgeGatheringService will handle saving the text and signaling completion.
-						logger.info(`[STREAM] Synthesis stream complete for ${messageId}. KGS will handle finalization.`);
+						logger.info(
+							`[STREAM] Synthesis stream complete for ${messageId}. KGS will handle finalization.`,
+						);
 						// No status change needed here, KGS handles transition to FORMING/COMPLETE.
 					} else {
 						// If a knowledge iteration finished *without* tool calls, KGS will detect this
 						// and proceed to the Synthesis phase. No status change needed here.
-						logger.info(`[STREAM] Knowledge iteration complete (no tools) for ${messageId}. KGS will handle next step.`);
+						logger.info(
+							`[STREAM] Knowledge iteration complete (no tools) for ${messageId}. KGS will handle next step.`,
+						);
 					}
 
 					// DO NOT call completeStream here.
 					// DO NOT signal knowledge completion here.
-				}
-				else if (isThinkingPhase) {
+				} else if (isThinkingPhase) {
 					// --- Dedicated Thinking Phase Completion ---
-					logger.info(`[STREAM] Thinking phase API call complete for ${messageId}.`);
+					logger.info(
+						`[STREAM] Thinking phase API call complete for ${messageId}.`,
+					);
 					// Extract final thinking content and update DB/status
 					let thinkingContent = '';
-					if (fullMessage?.content && Array.isArray(fullMessage.content)) {
-						thinkingContent = claudeService.extractThinkingContent(fullMessage.content);
+					if (
+						fullMessage?.content &&
+						Array.isArray(fullMessage.content)
+					) {
+						thinkingContent = claudeService.extractThinkingContent(
+							fullMessage.content,
+						);
 					}
 
-					const thinkingTokens = Math.round((thinkingContent?.length || 0) / 4);
-					await Message.update({
-						thinkingContent: thinkingContent || stream?.thinkingContent || '', // Use accumulated if final is empty
-						thinkingProgress: 100,
-						thinkingCompletedAt: new Date(),
-						thinkingTokens: thinkingTokens,
-						thinkingStatus: 'thinking_complete',
-						status: MessageStatus.THINKING_COMPLETE // Mark thinking as done
-					}, { where: { id: messageId } });
+					const thinkingTokens = Math.round(
+						(thinkingContent?.length || 0) / 4,
+					);
+					await Message.update(
+						{
+							thinkingContent:
+								thinkingContent ||
+								stream?.thinkingContent ||
+								'', // Use accumulated if final is empty
+							thinkingProgress: 100,
+							thinkingCompletedAt: new Date(),
+							thinkingTokens: thinkingTokens,
+							thinkingStatus: 'thinking_complete',
+							status: MessageStatus.THINKING_COMPLETE, // Mark thinking as done
+						},
+						{ where: { id: messageId } },
+					);
 
 					if (stream) {
 						stream.status = MessageStatus.THINKING_COMPLETE;
 						stream.thinkingStatus = 'thinking_complete';
 						stream.thinkingProgress = 100;
-						stream.thinkingContent = thinkingContent || stream.thinkingContent || '';
+						stream.thinkingContent =
+							thinkingContent || stream.thinkingContent || '';
 						stream.thinkingCompletedAt = Date.now();
 						this.activeStreams.set(messageId, stream);
 					}
@@ -370,12 +481,15 @@ class StreamingService extends EventEmitter {
 					});
 
 					this.emit('thinking:complete', messageId, chatId);
-					logger.info(`[STREAM] Updated thinking state to complete for ${messageId}.`);
+					logger.info(
+						`[STREAM] Updated thinking state to complete for ${messageId}.`,
+					);
 					// Note: The response generator service should handle the transition to the actual response phase after this.
-				}
-				else {
+				} else {
 					// --- Response Phase Completion ---
-					logger.info(`[STREAM] Response phase API call complete for ${messageId}. Finalizing.`);
+					logger.info(
+						`[STREAM] Response phase API call complete for ${messageId}. Finalizing.`,
+					);
 					// This case is handled correctly by the existing completeStream logic.
 					// ResponseGeneratorService loop will call completeStream appropriately.
 					// No direct action needed here in the callback itself, as the calling
@@ -385,14 +499,21 @@ class StreamingService extends EventEmitter {
 			},
 
 			onError: (error) => {
-				logger.error(`[STREAM] Error received in ${phase} phase for message ${messageId}:`, error);
+				logger.error(
+					`[STREAM] Error received in ${phase} phase for message ${messageId}:`,
+					error,
+				);
 				this._handleStreamError(messageId, chatId, error);
 				// Signal knowledge completion (as failure) if applicable
 				if (isKnowledgePhase || isSynthesisPhase) {
 					// Use the specific signal function which handles cleanup
-					this.signalKnowledgeCompletion(messageId, false).catch(err => {
-						logger.error(`[STREAM] Error signaling knowledge completion after error: ${err}`);
-					});
+					this.signalKnowledgeCompletion(messageId, false).catch(
+						(err) => {
+							logger.error(
+								`[STREAM] Error signaling knowledge completion after error: ${err}`,
+							);
+						},
+					);
 				}
 				this.emit('error', messageId, chatId, error); // Emit generic error
 			},
@@ -422,20 +543,40 @@ class StreamingService extends EventEmitter {
 
 		this.on(
 			'knowledge:phase_update',
-			async (messageId: string, chatId: string, phase: 'knowledge' | 'knowledge_deep' | 'synthesizing', progress: number, label: string, status: MessageStatus) => {
-				logger.info(`[STREAM] Received knowledge:phase_update event for ${messageId}: Phase ${phase}, Progress ${progress}, Status ${status}`);
+			async (
+				messageId: string,
+				chatId: string,
+				phase: 'knowledge' | 'knowledge_deep' | 'synthesizing',
+				progress: number,
+				label: string,
+				status: MessageStatus,
+			) => {
+				logger.info(
+					`[STREAM] Received knowledge:phase_update event for ${messageId}: Phase ${phase}, Progress ${progress}, Status ${status}`,
+				);
 				// Update internal tracking and emit WS update
 				const stream = this.activeStreams.get(messageId);
 				if (stream) {
-					stream.phase = phase === 'knowledge_deep' ? MessagePhase.KNOWLEDGE_DEEP : MessagePhase.KNOWLEDGE;
+					stream.phase =
+						phase === 'knowledge_deep'
+							? MessagePhase.KNOWLEDGE_DEEP
+							: MessagePhase.KNOWLEDGE;
 					stream.status = status;
 					stream.knowledgeProgress = progress;
 					stream.knowledgeSummary = label; // Use summary for label temporarily
 					this.activeStreams.set(messageId, stream);
 				}
-				this.streamingPhases.set(messageId, phase);
+				this.streamingPhases.set(
+					messageId,
+					phase === 'knowledge_deep'
+						? MessagePhase.KNOWLEDGE_DEEP
+						: MessagePhase.KNOWLEDGE,
+				);
 				websocketService.emitMessageUpdate(chatId, messageId, {
-					phase: phase === 'knowledge_deep' ? MessagePhase.KNOWLEDGE_DEEP : MessagePhase.KNOWLEDGE,
+					phase:
+						phase === 'knowledge_deep'
+							? MessagePhase.KNOWLEDGE_DEEP
+							: MessagePhase.KNOWLEDGE,
 					status: status,
 					knowledgeProgress: progress,
 					knowledgeStatusLabel: label,
@@ -443,7 +584,6 @@ class StreamingService extends EventEmitter {
 				});
 			},
 		);
-
 
 		this.on(
 			'thinking:complete',
@@ -483,14 +623,14 @@ class StreamingService extends EventEmitter {
 					// Optionally emit this to the client if your frontend supports it
 					websocketService.emitMessageUpdate(chatId, messageId, {
 						parallelToolsDetected: true,
-						parallelToolCount: toolCount
+						parallelToolCount: toolCount,
 					});
 				} catch (error) {
 					logger.error(
 						`Error handling parallel tools detection event: ${error}`,
 					);
 				}
-			}
+			},
 		);
 
 		this.on('error', (messageId: string, chatId: string, error: Error) => {
@@ -833,7 +973,7 @@ class StreamingService extends EventEmitter {
 							// Calculate which paragraph should get this tool
 							const paragraphIndex = Math.floor(
 								((paragraphs.length - 1) * (index + 1)) /
-								(remainingTools.length + 1),
+									(remainingTools.length + 1),
 							);
 							const paragraph = paragraphs[paragraphIndex];
 
@@ -853,7 +993,7 @@ class StreamingService extends EventEmitter {
 						remainingTools.forEach((tool, index) => {
 							const position = Math.floor(
 								(fullText.length * (index + 1)) /
-								(remainingTools.length + 1),
+									(remainingTools.length + 1),
 							);
 							positionMap.set(tool.id, position);
 							logger.debug(
@@ -892,7 +1032,12 @@ class StreamingService extends EventEmitter {
 				this.activeStreams.set(messageId, stream);
 
 				// Emit event for parallel tool detection
-				this.emit('parallel_tools:detected', messageId, stream.messageId, toolCalls.length);
+				this.emit(
+					'parallel_tools:detected',
+					messageId,
+					stream.messageId,
+					toolCalls.length,
+				);
 
 				logger.info(
 					`[STREAM] Detected ${toolCalls.length} parallel tool calls in message ${messageId}`,
@@ -915,10 +1060,7 @@ class StreamingService extends EventEmitter {
 	 * Track a content block for tool positioning
 	 * Enhanced for parallel tool calls
 	 */
-	private trackContentBlock(
-		messageId: string,
-		contentBlock: any,
-	): void {
+	private trackContentBlock(messageId: string, contentBlock: any): void {
 		try {
 			let contentBlocks = this.toolCallContentBlocks.get(messageId);
 			if (!contentBlocks) {
@@ -1034,8 +1176,12 @@ class StreamingService extends EventEmitter {
 				// Add extended thinking tracking
 				thinkingProgress: initialPhase === 'thinking' ? 0 : undefined,
 				thinkingContent: '',
-				thinkingStatus: initialPhase === 'thinking' ? 'thinking_started' : undefined,
-				thinkingStartTime: initialPhase === 'thinking' ? Date.now() : undefined,
+				thinkingStatus:
+					initialPhase === 'thinking'
+						? 'thinking_started'
+						: undefined,
+				thinkingStartTime:
+					initialPhase === 'thinking' ? Date.now() : undefined,
 				contentBlocks: new Map(),
 				// Initialize parallel tool tracking
 				parallelToolsDetected: false,
@@ -1079,7 +1225,18 @@ class StreamingService extends EventEmitter {
 			}
 
 			// Track phase
-			this.streamingPhases.set(message.id, initialPhase);
+			this.streamingPhases.set(
+				message.id,
+				initialPhase === 'knowledge'
+					? MessagePhase.KNOWLEDGE
+					: initialPhase === 'knowledge_deep'
+						? MessagePhase.KNOWLEDGE_DEEP
+						: initialPhase === 'synthesizing'
+							? MessagePhase.SYNTHESIZING
+							: initialPhase === 'thinking'
+								? MessagePhase.THINKING
+								: MessagePhase.RESPONSE,
+			);
 
 			// Emit initial state via WebSocket with enhanced phase information
 			websocketService.emitMessageUpdate(chatId, message.id, {
@@ -1143,23 +1300,25 @@ class StreamingService extends EventEmitter {
 				// This depends on how errors are propagated. Let's stick to resolve(false) for now.
 				resolver?.(false); // Resolve false if resolver exists
 			} else {
-				logger.warn(`[STREAM] No knowledge completion resolver/rejecter found for ${messageId} or success=${success} mismatch.`);
+				logger.warn(
+					`[STREAM] No knowledge completion resolver/rejecter found for ${messageId} or success=${success} mismatch.`,
+				);
 			}
 
 			// Clean up maps only after resolving/rejecting
 			this.knowledgeCompletionResolvers.delete(messageId);
 			this.knowledgeCompletionRejecters.delete(messageId);
 			this.knowledgeCompletionPromises.delete(messageId); // Also clear the promise map entry
-
 		} catch (error) {
-			logger.error(`[STREAM] Error signaling knowledge completion: ${error}`);
+			logger.error(
+				`[STREAM] Error signaling knowledge completion: ${error}`,
+			);
 			// Ensure cleanup even if signaling fails
 			this.knowledgeCompletionResolvers.delete(messageId);
 			this.knowledgeCompletionRejecters.delete(messageId);
 			this.knowledgeCompletionPromises.delete(messageId);
 		}
 	}
-
 
 	/**
 	 * Wait for knowledge gathering to complete for a message
@@ -1179,43 +1338,62 @@ class StreamingService extends EventEmitter {
 
 			// If already marked complete, return immediately
 			if (this.knowledgeGatheringComplete.get(messageId) === true) {
-				logger.info(`[STREAM] Knowledge already marked complete for ${messageId}.`);
+				logger.info(
+					`[STREAM] Knowledge already marked complete for ${messageId}.`,
+				);
 				return true; // Or retrieve actual success status if stored
 			}
 
 			// Check if a promise exists; if not, gathering wasn't initiated or already finished/cleaned up
-			let knowledgePromise = this.knowledgeCompletionPromises.get(messageId);
+			let knowledgePromise =
+				this.knowledgeCompletionPromises.get(messageId);
 			if (!knowledgePromise) {
 				// Double-check DB in case state was lost
-				const msg = await Message.findByPk(messageId, { attributes: ['phase', 'knowledgeProgress'] });
-				if (msg?.phase === MessagePhase.COMPLETE || (msg?.knowledgeProgress && msg.knowledgeProgress >= 100)) {
-					logger.info(`[STREAM] Knowledge completion confirmed via DB for ${messageId}.`);
+				const msg = await Message.findByPk(messageId, {
+					attributes: ['phase', 'knowledgeProgress'],
+				});
+				if (
+					msg?.phase === MessagePhase.COMPLETE ||
+					(msg?.knowledgeProgress && msg.knowledgeProgress >= 100)
+				) {
+					logger.info(
+						`[STREAM] Knowledge completion confirmed via DB for ${messageId}.`,
+					);
 					this.knowledgeGatheringComplete.set(messageId, true); // Mark complete locally
 					return true;
 				} else {
-					logger.info(`[STREAM] No knowledge gathering promise found for message ${messageId}, assuming not needed or already done.`);
+					logger.info(
+						`[STREAM] No knowledge gathering promise found for message ${messageId}, assuming not needed or already done.`,
+					);
 					return true;
 				}
 			}
 
-			logger.info(`[STREAM] Waiting for knowledge gathering to complete for message ${messageId} (timeout: ${timeout}ms)`);
+			logger.info(
+				`[STREAM] Waiting for knowledge gathering to complete for message ${messageId} (timeout: ${timeout}ms)`,
+			);
 
 			let progressInterval: NodeJS.Timeout | null = null;
 			if (onProgress) {
-				progressInterval = setInterval(async () => { // Make interval async for DB check
+				progressInterval = setInterval(async () => {
+					// Make interval async for DB check
 					try {
 						const stream = this.activeStreams.get(messageId);
 						let progress = stream?.knowledgeProgress;
 						// Fallback to DB if stream cache unavailable
 						if (progress === undefined) {
-							const msg = await Message.findByPk(messageId, { attributes: ['knowledgeProgress'] });
+							const msg = await Message.findByPk(messageId, {
+								attributes: ['knowledgeProgress'],
+							});
 							progress = msg?.knowledgeProgress;
 						}
 						if (progress !== undefined) {
 							onProgress(progress);
 						}
 					} catch (error) {
-						logger.error(`[STREAM] Error in progress checking: ${error}`);
+						logger.error(
+							`[STREAM] Error in progress checking: ${error}`,
+						);
 					}
 				}, checkInterval);
 			}
@@ -1223,21 +1401,28 @@ class StreamingService extends EventEmitter {
 			try {
 				const timeoutPromise = new Promise<boolean>((resolve) => {
 					setTimeout(() => {
-						logger.warn(`[STREAM] Knowledge gathering timed out for message ${messageId}`);
+						logger.warn(
+							`[STREAM] Knowledge gathering timed out for message ${messageId}`,
+						);
 						resolve(false); // Resolve false on timeout
 					}, timeout);
 				});
 
 				// Race the knowledge promise against the timeout
-				const result = await Promise.race([knowledgePromise, timeoutPromise]);
+				const result = await Promise.race([
+					knowledgePromise,
+					timeoutPromise,
+				]);
 
-				logger.info(`[STREAM] Knowledge wait completed for ${messageId}. Result: ${result}`);
+				logger.info(
+					`[STREAM] Knowledge wait completed for ${messageId}. Result: ${result}`,
+				);
 				// Update local completion status based on result
-				if (result === true || result === false) { // Check it's boolean result not error
+				if (result === true || result === false) {
+					// Check it's boolean result not error
 					this.knowledgeGatheringComplete.set(messageId, true);
 				}
 				return result; // Return true (success) or false (timeout/failure)
-
 			} finally {
 				if (progressInterval) {
 					clearInterval(progressInterval);
@@ -1245,7 +1430,9 @@ class StreamingService extends EventEmitter {
 				// Do NOT clean up promise/resolvers here, signalKnowledgeCompletion does that.
 			}
 		} catch (error) {
-			logger.error(`[STREAM] Error waiting for knowledge completion for ${messageId}: ${error}`);
+			logger.error(
+				`[STREAM] Error waiting for knowledge completion for ${messageId}: ${error}`,
+			);
 			// Ensure completion is marked as false on error and promise is rejected/cleaned up
 			this.knowledgeGatheringComplete.set(messageId, true); // Mark as 'attempted' or 'finished'
 			this.signalKnowledgeCompletion(messageId, false); // Signal failure
@@ -1301,7 +1488,16 @@ class StreamingService extends EventEmitter {
 			}
 
 			// Update stream phase
-			this.streamingPhases.set(messageId, toPhase);
+			this.streamingPhases.set(
+				messageId,
+				toPhase === 'knowledge'
+					? MessagePhase.KNOWLEDGE
+					: toPhase === 'knowledge_deep'
+						? MessagePhase.KNOWLEDGE_DEEP
+						: toPhase === 'synthesizing'
+							? MessagePhase.SYNTHESIZING
+							: MessagePhase.RESPONSE,
+			);
 
 			// Update the message in the database
 			await Message.update(
@@ -1466,18 +1662,18 @@ class StreamingService extends EventEmitter {
 		messageId: string,
 		chatId: string,
 		knowledgeSummary?: string,
-		preserveIterationContext: boolean = true
+		preserveIterationContext: boolean = true,
 	): Promise<void> {
 		try {
 			logger.info(
-				`[STREAM] Transitioning message ${messageId} to response phase with enhanced integration and iteration preservation`
+				`[STREAM] Transitioning message ${messageId} to response phase with enhanced integration and iteration preservation`,
 			);
 
 			// Get existing message to preserve ALL knowledge, thinking data, and iteration history
 			const existingMessage = await Message.findByPk(messageId);
 			if (!existingMessage) {
 				logger.warn(
-					`[STREAM] Message ${messageId} not found for transition`
+					`[STREAM] Message ${messageId} not found for transition`,
 				);
 				return;
 			}
@@ -1486,7 +1682,7 @@ class StreamingService extends EventEmitter {
 			const stream = this.activeStreams.get(messageId);
 			if (!stream) {
 				logger.warn(
-					`[STREAM] No active stream found for message ${messageId} during transition`
+					`[STREAM] No active stream found for message ${messageId} during transition`,
 				);
 			}
 
@@ -1494,31 +1690,41 @@ class StreamingService extends EventEmitter {
 			const existingKnowledge = existingMessage.gatheredKnowledge || '';
 			const existingSources = existingMessage.knowledgeSources || [];
 			const existingSummary = existingMessage.knowledgeSummary || '';
-			const existingToolResults = existingMessage.knowledgeToolResults || [];
-			const existingThinkingContent = existingMessage.thinkingContent || '';
+			const existingToolResults =
+				existingMessage.knowledgeToolResults || [];
+			const existingThinkingContent =
+				existingMessage.thinkingContent || '';
 			const thinkingTokens = existingMessage.thinkingTokens || 0;
 
 			// Preserve iteration data (most important for text continuity)
 			const currentIterationNum = stream?.currentIteration || 1;
 			const currentText = stream?.text || '';
-			const accumulatedText = stream?.accumulatedText || existingMessage.text || '';
-			const toolPositions = stream?.toolCallPositions || existingMessage.toolCallPositions || [];
-			const toolCalls = stream?.toolCalls || existingMessage.toolCalls || [];
+			const accumulatedText =
+				stream?.accumulatedText || existingMessage.text || '';
+			const toolPositions =
+				stream?.toolCallPositions ||
+				existingMessage.toolCallPositions ||
+				[];
+			const toolCalls =
+				stream?.toolCalls || existingMessage.toolCalls || [];
 
 			// Use provided summary or existing one
-			const finalSummary = knowledgeSummary || existingSummary || 'Knowledge gathering complete';
+			const finalSummary =
+				knowledgeSummary ||
+				existingSummary ||
+				'Knowledge gathering complete';
 
 			// Ensure we log the current knowledge, thinking, and iteration state
 			logger.info(
 				`[STREAM] Message ${messageId} transition state:` +
-				`\n- Knowledge: ${existingKnowledge.length} chars` +
-				`\n- Sources: ${existingSources.length}` +
-				`\n- Tool results: ${existingToolResults.length}` +
-				`\n- Thinking content: ${existingThinkingContent.length} chars` +
-				`\n- Current iteration: ${currentIterationNum}` +
-				`\n- Current text: ${currentText.length} chars` +
-				`\n- Accumulated text: ${accumulatedText.length} chars` +
-				`\n- Tool positions: ${toolPositions}`
+					`\n- Knowledge: ${existingKnowledge.length} chars` +
+					`\n- Sources: ${existingSources.length}` +
+					`\n- Tool results: ${existingToolResults.length}` +
+					`\n- Thinking content: ${existingThinkingContent.length} chars` +
+					`\n- Current iteration: ${currentIterationNum}` +
+					`\n- Current text: ${currentText.length} chars` +
+					`\n- Accumulated text: ${accumulatedText.length} chars` +
+					`\n- Tool positions: ${toolPositions}`,
 			);
 
 			// Update stream status if it exists
@@ -1533,19 +1739,21 @@ class StreamingService extends EventEmitter {
 				// Most importantly - preserve the accumulated text
 				if (!stream.accumulatedText && accumulatedText) {
 					stream.accumulatedText = accumulatedText;
-					logger.info(`[STREAM] Restored accumulated text during transition: ${accumulatedText.length} chars`);
+					logger.info(
+						`[STREAM] Restored accumulated text during transition: ${accumulatedText.length} chars`,
+					);
 				}
 
 				this.activeStreams.set(messageId, stream);
 			}
 
 			// Update phase
-			this.streamingPhases.set(messageId, 'response');
+			this.streamingPhases.set(messageId, MessagePhase.RESPONSE);
 
 			// Mark knowledge gathering as complete and signal to any waiting processes
 			this.signalKnowledgeCompletion(messageId, true).catch((error) => {
 				logger.error(
-					`[STREAM] Error signaling knowledge completion: ${error}`
+					`[STREAM] Error signaling knowledge completion: ${error}`,
 				);
 			});
 
@@ -1585,10 +1793,10 @@ class StreamingService extends EventEmitter {
 						transitionPhase: 'tool_to_response',
 						accumulatedTextLength: accumulatedText.length,
 						currentTextLength: currentText.length,
-						preservedIterations: true
-					}
+						preservedIterations: true,
+					},
 				},
-				{ where: { id: messageId } }
+				{ where: { id: messageId } },
 			);
 
 			// Emit comprehensive update with all knowledge, thinking, and iteration data
@@ -1616,7 +1824,7 @@ class StreamingService extends EventEmitter {
 				hasMultipleIterations: currentIterationNum > 1,
 				preservedText: accumulatedText.length > 0,
 				toolCalls: toolCalls,
-				toolCallPositions: toolPositions
+				toolCallPositions: toolPositions,
 			});
 
 			// Small delay for UI transition
@@ -1628,9 +1836,9 @@ class StreamingService extends EventEmitter {
 					status: MessageStatus.STREAMING,
 					phase: MessagePhase.RESPONSE,
 					// Critical: preserve the accumulated text again
-					text: accumulatedText
+					text: accumulatedText,
 				},
-				{ where: { id: messageId } }
+				{ where: { id: messageId } },
 			);
 
 			// Update the message status for response phase
@@ -1659,18 +1867,18 @@ class StreamingService extends EventEmitter {
 				hasMultipleIterations: currentIterationNum > 1,
 				preservedText: accumulatedText.length > 0,
 				toolCalls: toolCalls,
-				toolCallPositions: toolPositions
+				toolCallPositions: toolPositions,
 			});
 
 			logger.info(
 				`[STREAM] Transition complete for message ${messageId}:` +
-				`\n- Status: response phase` +
-				`\n- Knowledge sources: ${existingSources.length}` +
-				`\n- Knowledge length: ${existingKnowledge.length} chars` +
-				`\n- Thinking content: ${existingThinkingContent.length} chars` +
-				`\n- Iteration: ${currentIterationNum}` +
-				`\n- Text preserved: ${accumulatedText.length} chars` +
-				`\n- Tool positions: ${toolPositions}`
+					`\n- Status: response phase` +
+					`\n- Knowledge sources: ${existingSources.length}` +
+					`\n- Knowledge length: ${existingKnowledge.length} chars` +
+					`\n- Thinking content: ${existingThinkingContent.length} chars` +
+					`\n- Iteration: ${currentIterationNum}` +
+					`\n- Text preserved: ${accumulatedText.length} chars` +
+					`\n- Tool positions: ${toolPositions}`,
 			);
 		} catch (error) {
 			logger.error(
@@ -1687,7 +1895,7 @@ class StreamingService extends EventEmitter {
 						phase: MessagePhase.RESPONSE, // Move to response phase
 						knowledgeProgress: 100, // Mark as complete
 					},
-					{ where: { id: messageId } }
+					{ where: { id: messageId } },
 				);
 
 				// Signal knowledge completion even on error to avoid deadlocks
@@ -1696,7 +1904,7 @@ class StreamingService extends EventEmitter {
 						logger.error(
 							`[STREAM] Error signaling knowledge completion after error: ${signalError}`,
 						);
-					}
+					},
 				);
 			} catch (fallbackError) {
 				logger.error(
@@ -1714,45 +1922,54 @@ class StreamingService extends EventEmitter {
 		gatheredKnowledge: string;
 		knowledgeSummary: string;
 		knowledgeSources: KnowledgeSource[];
+		thinkingSignature?: string; // Add this
 	}> {
 		try {
-			// logger.debug(`[STREAM] Getting gathered knowledge for message ${messageId}`); // More verbose log
 			// Check active streams cache first
 			const stream = this.activeStreams.get(messageId);
 			if (stream?.gatheredKnowledge) {
-				// logger.debug(`[STREAM] Found knowledge for ${messageId} in stream cache.`);
 				return {
 					gatheredKnowledge: stream.gatheredKnowledge,
 					knowledgeSummary: stream.knowledgeSummary || '',
 					knowledgeSources: stream.knowledgeSources || [],
+					thinkingSignature: stream.thinkingSignature, // Include the signature
 				};
 			}
 
 			// Fallback to database
 			const message = await Message.findByPk(messageId, {
-				attributes: ['gatheredKnowledge', 'knowledgeSummary', 'knowledgeSources']
+				attributes: [
+					'gatheredKnowledge',
+					'knowledgeSummary',
+					'knowledgeSources',
+					'thinkingSignature',
+				],
 			});
 			if (message?.gatheredKnowledge) {
-				// logger.debug(`[STREAM] Found knowledge for ${messageId} in database.`);
-				// Optionally update cache if missing
-				if (stream && !stream.gatheredKnowledge) {
-					stream.gatheredKnowledge = message.gatheredKnowledge;
-					stream.knowledgeSummary = message.knowledgeSummary || '';
-					stream.knowledgeSources = message.knowledgeSources || [];
-					this.activeStreams.set(messageId, stream);
-				}
 				return {
 					gatheredKnowledge: message.gatheredKnowledge,
 					knowledgeSummary: message.knowledgeSummary || '',
 					knowledgeSources: message.knowledgeSources || [],
+					thinkingSignature: message.thinkingSignature, // Include the signature
 				};
 			}
 
-			// logger.warn(`[STREAM] No gathered knowledge found for message ${messageId}`);
-			return { gatheredKnowledge: '', knowledgeSummary: '', knowledgeSources: [] };
+			return {
+				gatheredKnowledge: '',
+				knowledgeSummary: '',
+				knowledgeSources: [],
+				thinkingSignature: undefined,
+			};
 		} catch (error) {
-			logger.error(`[STREAM] Error getting gathered knowledge for ${messageId}: ${error}`);
-			return { gatheredKnowledge: '', knowledgeSummary: '', knowledgeSources: [] }; // Return empty on error
+			logger.error(
+				`[STREAM] Error getting gathered knowledge for ${messageId}: ${error}`,
+			);
+			return {
+				gatheredKnowledge: '',
+				knowledgeSummary: '',
+				knowledgeSources: [],
+				thinkingSignature: undefined,
+			};
 		}
 	}
 
@@ -1762,9 +1979,9 @@ class StreamingService extends EventEmitter {
 	// Key fix for handleTextChunk in streamingService.ts:
 	// In streamingService.ts
 	/**
- * Enhanced handleTextChunk method with proper iteration and accumulation tracking
- * This is the core function that needs fixing to handle the text accumulation properly
- */
+	 * Enhanced handleTextChunk method with proper iteration and accumulation tracking
+	 * This is the core function that needs fixing to handle the text accumulation properly
+	 */
 
 	handleTextChunk(
 		messageId: string,
@@ -1773,12 +1990,14 @@ class StreamingService extends EventEmitter {
 		fullText: string | null, // This 'fullText' from the callback is often just the current chunk's full message, not the accumulated one.
 		position?: number,
 		isFollowUp: boolean = false, // This will be controlled by responseGeneratorService loop state
-		requestId?: string // Added parameter
+		requestId?: string, // Added parameter
 	): void {
 		try {
 			let stream = this.activeStreams.get(messageId);
 			if (!stream) {
-				logger.info(`[STREAM] Creating new stream instance for message ${messageId} (likely first chunk or recovery)`);
+				logger.info(
+					`[STREAM] Creating new stream instance for message ${messageId} (likely first chunk or recovery)`,
+				);
 				// Initialize with defaults, assuming iteration 1 if created fresh
 				stream = {
 					messageId,
@@ -1803,23 +2022,36 @@ class StreamingService extends EventEmitter {
 			}
 
 			// Log incoming chunk details with context
-			logger.info(`[STREAM] handleTextChunk received - messageId: ${messageId}, chunk: ${chunk.length} chars, isFollowUp: ${isFollowUp}, currentIter: ${stream.currentIteration}, received reqId: ${requestId || 'N/A'}, stored reqId: ${stream.currentRequestId}`);
-
+			logger.info(
+				`[STREAM] handleTextChunk received - messageId: ${messageId}, chunk: ${chunk.length} chars, isFollowUp: ${isFollowUp}, currentIter: ${stream.currentIteration}, received reqId: ${requestId || 'N/A'}, stored reqId: ${stream.currentRequestId}`,
+			);
 
 			// --- Iteration Detection Logic ---
 			// Check if the requestId has changed, indicating a new API call / iteration
-			const isNewApiRequest = requestId && requestId !== stream.currentRequestId;
+			const isNewApiRequest =
+				requestId && requestId !== stream.currentRequestId;
 			// Also treat explicit isFollowUp=true as potential start of new iteration if requestId logic isn't enough
-			const isStartOfNewIteration = isNewApiRequest || (isFollowUp && stream.sequence === 0 && stream.currentIteration > 1); // Refined check
+			const isStartOfNewIteration =
+				isNewApiRequest ||
+				(isFollowUp &&
+					stream.sequence === 0 &&
+					stream.currentIteration > 1); // Refined check
 
-
-			if (isStartOfNewIteration && stream.text && stream.text.length > 0) {
+			if (
+				isStartOfNewIteration &&
+				stream.text &&
+				stream.text.length > 0
+			) {
 				// --- Start of a New Iteration ---
-				logger.info(`[STREAM] New Iteration Detected. Current Iter: ${stream.currentIteration}, New ReqId: ${requestId}, Prev Text Len: ${stream.text.length}`);
+				logger.info(
+					`[STREAM] New Iteration Detected. Current Iter: ${stream.currentIteration}, New ReqId: ${requestId}, Prev Text Len: ${stream.text.length}`,
+				);
 
 				// 1. Save the completed text of the PREVIOUS iteration to history
 				stream.iterationHistory.push(stream.text);
-				logger.info(`[STREAM] Saved iteration ${stream.currentIteration} text (${stream.text.length} chars) to history. History size: ${stream.iterationHistory.length}`);
+				logger.info(
+					`[STREAM] Saved iteration ${stream.currentIteration} text (${stream.text.length} chars) to history. History size: ${stream.iterationHistory.length}`,
+				);
 
 				// 2. Increment iteration counter
 				stream.currentIteration++;
@@ -1831,14 +2063,19 @@ class StreamingService extends EventEmitter {
 				// 4. Update the request ID tracker
 				if (requestId) stream.currentRequestId = requestId;
 
-				logger.info(`[STREAM] Advanced to iteration ${stream.currentIteration}. Reset current text & sequence.`);
+				logger.info(
+					`[STREAM] Advanced to iteration ${stream.currentIteration}. Reset current text & sequence.`,
+				);
 			} else if (!stream.firstChunkReceived) {
 				// --- First Chunk Ever for this Stream Instance ---
 				// This handles the very first time the stream object processes a chunk
-				logger.info(`[STREAM] First chunk ever for this stream instance.`);
+				logger.info(
+					`[STREAM] First chunk ever for this stream instance.`,
+				);
 				isFollowUp = false; // Force isFollowUp false for the absolute first chunk
 				stream.firstChunkReceived = true;
-				if (requestId && !stream.currentRequestId) stream.currentRequestId = requestId; // Store initial ID
+				if (requestId && !stream.currentRequestId)
+					stream.currentRequestId = requestId; // Store initial ID
 			}
 
 			// --- Text Accumulation ---
@@ -1870,7 +2107,6 @@ class StreamingService extends EventEmitter {
 			// 	`IterText ${stream.text.length} chars, AccumText ${stream.accumulatedText.length} chars`
 			// );
 
-
 			// --- Database Update ---
 			const now = Date.now();
 			const timeSinceLastUpdate = now - stream.lastDbUpdate;
@@ -1879,13 +2115,17 @@ class StreamingService extends EventEmitter {
 				stream.sequence <= 3 || // Update frequently at the start
 				stream.sequence % 10 === 0; // Update periodically
 
-			if (shouldUpdateDb && stream.accumulatedText && stream.accumulatedText.length > 0) {
+			if (
+				shouldUpdateDb &&
+				stream.accumulatedText &&
+				stream.accumulatedText.length > 0
+			) {
 				// **CRITICAL**: Always update DB with the full accumulated text
 				this._updateMessageContent(
 					messageId,
 					chatId,
 					stream.accumulatedText,
-					stream.sequence // Pass sequence for logging/debugging if needed
+					stream.sequence, // Pass sequence for logging/debugging if needed
 				);
 				stream.lastDbUpdate = now;
 			}
@@ -1904,19 +2144,22 @@ class StreamingService extends EventEmitter {
 
 			// Update the stored stream state in memory
 			this.activeStreams.set(messageId, stream);
-
 		} catch (error) {
-			logger.error(`[STREAM] Error in handleTextChunk for message ${messageId}:`, error);
+			logger.error(
+				`[STREAM] Error in handleTextChunk for message ${messageId}:`,
+				error,
+			);
 		}
 	}
 
 	/**
- * Handle thinking progress from Claude's extended thinking feature
- */
+	 * Handle thinking progress from Claude's extended thinking feature
+	 */
 	handleThinkingProgress(
 		messageId: string,
 		chatId: string,
 		progress: ThinkingProgress,
+		signature?: string, // Add signature parameter
 	): void {
 		try {
 			// Get stream data
@@ -1931,6 +2174,11 @@ class StreamingService extends EventEmitter {
 			// Update thinking status in stream
 			stream.thinkingProgress = progress.progress;
 			stream.thinkingStatus = progress.status;
+
+			// Store signature if provided
+			if (signature) {
+				stream.thinkingSignature = signature;
+			}
 
 			if (progress.status === 'thinking_complete') {
 				stream.status = MessageStatus.THINKING_COMPLETE;
@@ -1949,13 +2197,15 @@ class StreamingService extends EventEmitter {
 				timeSinceLastUpdate > this.THINKING_UPDATE_INTERVAL ||
 				progress.status === 'thinking_complete'
 			) {
-				this._updateThinkingStatus(messageId, progress).catch(
-					(error) => {
-						logger.error(
-							`[STREAM] Error updating thinking status in DB: ${error}`,
-						);
-					},
-				);
+				this._updateThinkingStatus(
+					messageId,
+					progress,
+					stream.thinkingSignature,
+				).catch((error) => {
+					logger.error(
+						`[STREAM] Error updating thinking status in DB: ${error}`,
+					);
+				});
 				stream.lastDbUpdate = now;
 			}
 
@@ -1985,48 +2235,121 @@ class StreamingService extends EventEmitter {
 	 * Handle thinking content chunks from Claude's extended thinking
 	 */
 	handleThinkingChunk(
+        messageId: string,
+        chatId: string,
+        chunk: string, // The granular delta
+        fullThinking: string, // The accumulated content for this block
+        signature?: string,
+    ): void {
+        try {
+            let stream = this.activeStreams.get(messageId);
+            if (!stream) {
+                // Create a new stream if it doesn't exist (add necessary defaults)
+                logger.warn(`[STREAM] Creating new stream for thinking chunk for message ${messageId}`);
+                stream = {
+                    messageId,
+                    sequence: 0, text: '', toolCalls: [], toolCallPositions: [],
+                    status: MessageStatus.THINKING, // Assume thinking if we get a chunk
+                    phase: MessagePhase.THINKING, // Assume thinking phase
+                    lastDbUpdate: Date.now(), iterationHistory: [], currentIteration: 1,
+                    accumulatedText: '', iterationToolPositions: new Map(),
+                    firstChunkReceived: false, currentRequestId: '', metadata: {},
+                    thinkingContent: '', // Initialize thinkingContent
+                    activeToolCalls: new Map(), contentBlocks: new Map(), // Add missing fields if needed
+                };
+                this.activeStreams.set(messageId, stream);
+            }
+
+            // 1. Update full thinking content and signature in stream cache (existing logic)
+            stream.thinkingContent = fullThinking;
+            if (signature) {
+                stream.thinkingSignature = signature;
+                // Update DB signature asynchronously (existing logic)
+                this.updateThinkingSignatureInDB(messageId, signature).catch(err =>
+                    logger.error(`[STREAM] Error updating thinking signature in DB: ${err}`)
+                );
+            }
+            this.activeStreams.set(messageId, stream);
+
+            // 2. *** NEW: Emit the granular chunk for real-time display ***
+            if (chunk && chunk.length > 0) {
+                // Use a dedicated event for displayable thinking text chunks
+                websocketService.emitThinkingTextChunk(
+                    chatId,
+                    messageId,
+                    chunk,
+                    stream.sequence // Pass sequence for potential ordering/debugging
+                );
+                 // Increment sequence after emitting chunk associated with it
+                 stream.sequence++;
+                 this.activeStreams.set(messageId, stream); // Save updated sequence
+            }
+
+            // 3. Optionally update DB with fullThinking periodically (if needed, maybe less frequently)
+            const now = Date.now();
+            if (now - (stream.lastDbUpdate || 0) > 2000) { // e.g., update DB every 2 seconds
+                this.updateThinkingContentInDB(messageId, fullThinking)
+                    .catch(err => logger.error(`[STREAM] Background thinking content DB update failed: ${err}`));
+                stream.lastDbUpdate = now;
+                this.activeStreams.set(messageId, stream); // Save updated lastDbUpdate
+            }
+
+        } catch (error) {
+            logger.error(`[STREAM] Error handling thinking chunk: ${error}`);
+        }
+    }
+
+	private async updateThinkingContentInDB(messageId: string, content: string): Promise<void> {
+		try {
+			await Message.update(
+				{ thinkingContent: content },
+				{ where: { id: messageId } }
+			);
+		} catch(dbError) {
+			logger.error(`[STREAM] Failed to update thinking content in DB for ${messageId}: ${dbError}`);
+		}
+	}
+	
+	
+	handleSignatureUpdate(
 		messageId: string,
-		chatId: string,
-		chunk: string,
-		fullThinking: string,
+		blockId: string,
+		signature: string,
 	): void {
 		try {
-			// Get stream data
 			const stream = this.activeStreams.get(messageId);
 			if (!stream) {
 				logger.warn(
-					`[STREAM] No stream found for thinking chunk for message ${messageId}`,
+					`[STREAM] No stream found for signature update for message ${messageId}`,
 				);
 				return;
 			}
 
-			// Update thinking content in stream
-			stream.thinkingContent = fullThinking;
-			this.activeStreams.set(messageId, stream);
-
-			// Optionally emit to client if configured
-			if (process.env.EMIT_THINKING_CHUNKS === 'true') {
-				websocketService.emitToChat(chatId, 'message:thinking_chunk', {
-					messageId,
-					chunk:
-						chunk.substring(0, 100) +
-						(chunk.length > 100 ? '...' : ''),
-					chunkLength: chunk.length,
-					timestamp: Date.now(),
-				});
-			}
-
+			// Store the signature directly
+			stream.thinkingSignature = signature;
 			logger.debug(
-				`[STREAM] Received thinking chunk for message ${messageId}: ${chunk.length} chars`,
+				`[STREAM] Updated thinking signature for message ${messageId}: ${signature.substring(0, 20)}...`,
 			);
+
+			this.activeStreams.set(messageId, stream);
 		} catch (error) {
-			logger.error(`[STREAM] Error handling thinking chunk: ${error}`);
+			logger.error(`[STREAM] Error handling signature update: ${error}`);
+		}
+	}
+
+	getThinkingSignature(messageId: string | undefined): string | undefined {
+		try {
+			const stream = this.activeStreams.get(messageId!);
+			return stream?.thinkingSignature;
+		} catch (error) {
+			logger.error(`[STREAM] Error getting thinking signature: ${error}`);
+			return undefined;
 		}
 	}
 
 	/**
- * Enhanced tool call handling to maintain correct positions and iteration context
- */
+	 * Enhanced tool call handling to maintain correct positions and iteration context
+	 */
 	handleToolCall(
 		messageId: string,
 		chatId: string,
@@ -2034,30 +2357,35 @@ class StreamingService extends EventEmitter {
 			position?: number;
 			contentBlockId?: string;
 		},
-		eventType: 'starting' | 'update' | 'complete'
+		eventType: 'starting' | 'update' | 'complete',
 	): void {
 		try {
 			// Get stream data
 			const stream = this.activeStreams.get(messageId);
 			if (!stream) {
-				logger.error(`[STREAM] No active stream found for message ${messageId}`);
+				logger.error(
+					`[STREAM] No active stream found for message ${messageId}`,
+				);
 				return;
 			}
 
 			// Log the current state before processing
-			logger.info(`[STREAM] Text before tool call processing: ${stream.text?.length || 0} chars`);
+			logger.info(
+				`[STREAM] Text before tool call processing: ${stream.text?.length || 0} chars`,
+			);
 
 			// Get tool position, defaulting to end of current text if not provided
-			const toolPosition = toolCall.position !== undefined ?
-				toolCall.position :
-				(stream.text?.length || 0);
+			const toolPosition =
+				toolCall.position !== undefined
+					? toolCall.position
+					: stream.text?.length || 0;
 
 			// Track tool position in the current iteration
 			stream.iterationToolPositions.set(toolCall.id, toolPosition);
 
 			// Update tool call in collection
 			const existingToolCallIndex = stream.toolCalls.findIndex(
-				(tc) => tc.id === toolCall.id
+				(tc) => tc.id === toolCall.id,
 			);
 
 			if (existingToolCallIndex >= 0) {
@@ -2067,7 +2395,7 @@ class StreamingService extends EventEmitter {
 					...toolCall,
 					position: toolPosition,
 					status: eventType === 'complete' ? 'ready' : 'in_progress',
-					iteration: stream.currentIteration // Store which iteration this belongs to
+					iteration: stream.currentIteration, // Store which iteration this belongs to
 				};
 			} else {
 				// Add new tool call
@@ -2075,13 +2403,13 @@ class StreamingService extends EventEmitter {
 					...toolCall,
 					position: toolPosition,
 					status: eventType === 'complete' ? 'ready' : 'in_progress',
-					iteration: stream.currentIteration
+					iteration: stream.currentIteration,
 				});
 			}
 
 			// Update the tool call position in the positions array
 			const positionIndex = stream.toolCallPositions.findIndex(
-				(pos) => pos.id === toolCall.id
+				(pos) => pos.id === toolCall.id,
 			);
 
 			if (positionIndex >= 0) {
@@ -2089,7 +2417,7 @@ class StreamingService extends EventEmitter {
 				stream.toolCallPositions[positionIndex] = {
 					...stream.toolCallPositions[positionIndex],
 					position: toolPosition,
-					iteration: stream.currentIteration
+					iteration: stream.currentIteration,
 				};
 			} else {
 				// Add new position
@@ -2098,7 +2426,7 @@ class StreamingService extends EventEmitter {
 					name: toolCall.name,
 					position: toolPosition,
 					placeholder: `[TOOL_CALL:${toolCall.id}]`,
-					iteration: stream.currentIteration
+					iteration: stream.currentIteration,
 				});
 			}
 
@@ -2106,7 +2434,9 @@ class StreamingService extends EventEmitter {
 			if (stream.toolCalls.length > 1 && !stream.parallelToolsDetected) {
 				stream.parallelToolsDetected = true;
 				stream.parallelToolCount = stream.toolCalls.length;
-				logger.info(`[STREAM] Detected ${stream.toolCalls.length} parallel tool calls in message ${messageId}`);
+				logger.info(
+					`[STREAM] Detected ${stream.toolCalls.length} parallel tool calls in message ${messageId}`,
+				);
 			}
 
 			// Update database with proper text preservation
@@ -2119,16 +2449,20 @@ class StreamingService extends EventEmitter {
 				stream.status,
 				stream.parallelToolsDetected,
 				stream.parallelToolCount,
-				stream.accumulatedText // Critical: Use accumulated text to preserve content
+				stream.accumulatedText, // Critical: Use accumulated text to preserve content
 			);
 
 			// Update stream in cache
 			this.activeStreams.set(messageId, stream);
 
 			// Log completion
-			logger.info(`[STREAM] Updated message ${messageId} with tool call ${toolCall.id} (${eventType})`);
+			logger.info(
+				`[STREAM] Updated message ${messageId} with tool call ${toolCall.id} (${eventType})`,
+			);
 		} catch (error) {
-			logger.error(`[STREAM] Error handling tool call: ${error instanceof Error ? error.message : String(error)}`);
+			logger.error(
+				`[STREAM] Error handling tool call: ${error instanceof Error ? error.message : String(error)}`,
+			);
 		}
 	}
 
@@ -2137,8 +2471,8 @@ class StreamingService extends EventEmitter {
 	 * rather than after completion
 	 */
 	/**
- * Enhanced completeStream method to properly handle final text with iterations
- */
+	 * Enhanced completeStream method to properly handle final text with iterations
+	 */
 	async completeStream(
 		messageId: string,
 		chatId: string,
@@ -2147,21 +2481,39 @@ class StreamingService extends EventEmitter {
 		uiControls: any = null,
 		gatheredKnowledge?: string,
 		knowledgeSummary?: string,
-		preserveStream: boolean = false // Controlled by responseGeneratorService
+		preserveStream: boolean = false, // Controlled by responseGeneratorService
 	): Promise<void> {
-		logger.info(`[STREAM] completeStream called for message ${messageId}. preserveStream: ${preserveStream}`);
+		logger.info(
+			`[STREAM] completeStream called for message ${messageId}. preserveStream: ${preserveStream}`,
+		);
 		try {
 			const stream = this.activeStreams.get(messageId);
 			if (!stream && !preserveStream) {
-				logger.warn(`[STREAM] No active stream found for final completion of message ${messageId}, potentially already cleaned up or state lost.`);
+				logger.warn(
+					`[STREAM] No active stream found for final completion of message ${messageId}, potentially already cleaned up or state lost.`,
+				);
 				// Attempt to update DB status anyway, but text/tools might be missing
-				await Message.update({ status: MessageStatus.SENT, phase: MessagePhase.COMPLETE, streamComplete: true, processingComplete: true }, { where: { id: messageId } });
-				websocketService.emitMessageUpdate(chatId, messageId, { status: MessageStatus.SENT, phase: MessagePhase.COMPLETE, complete: true });
+				await Message.update(
+					{
+						status: MessageStatus.SENT,
+						phase: MessagePhase.COMPLETE,
+						streamComplete: true,
+						processingComplete: true,
+					},
+					{ where: { id: messageId } },
+				);
+				websocketService.emitMessageUpdate(chatId, messageId, {
+					status: MessageStatus.SENT,
+					phase: MessagePhase.COMPLETE,
+					complete: true,
+				});
 				return;
 			}
 			if (!stream && preserveStream) {
 				// This case shouldn't happen if preserveStream is used correctly
-				logger.error(`[STREAM] CRITICAL: preserveStream=true but no active stream found for message ${messageId}! State lost.`);
+				logger.error(
+					`[STREAM] CRITICAL: preserveStream=true but no active stream found for message ${messageId}! State lost.`,
+				);
 				// Avoid cleanup, but log the error. The process might hang.
 				return;
 			}
@@ -2170,7 +2522,10 @@ class StreamingService extends EventEmitter {
 			let finalMessageText = '';
 			const sourcesChecked: string[] = [];
 
-			const checkSource = (sourceName: string, textValue: string | undefined | null) => {
+			const checkSource = (
+				sourceName: string,
+				textValue: string | undefined | null,
+			) => {
 				sourcesChecked.push(sourceName);
 				if (textValue && textValue.trim().length > 0) {
 					return textValue;
@@ -2179,56 +2534,80 @@ class StreamingService extends EventEmitter {
 			};
 
 			// Priority 1: Stream's fully accumulated text (should be most accurate)
-			finalMessageText = checkSource('stream.accumulatedText', stream?.accumulatedText) ?? finalMessageText;
+			finalMessageText =
+				checkSource(
+					'stream.accumulatedText',
+					stream?.accumulatedText,
+				) ?? finalMessageText;
 
 			// Priority 2: Rebuild from history + final iteration text (if stream state available)
 			if (!finalMessageText && stream) {
 				const historyText = stream.iterationHistory.join('\n\n');
 				let rebuiltText = historyText;
 				// Use stream.text (last iteration's partial/full text) if available, else use finalTextFromLoop
-				const lastIterText = (stream.text && stream.text.length > 0) ? stream.text : finalTextFromLoop;
+				const lastIterText =
+					stream.text && stream.text.length > 0
+						? stream.text
+						: finalTextFromLoop;
 				if (lastIterText && lastIterText.length > 0) {
-					if (rebuiltText.length > 0) rebuiltText += '\n\n' + lastIterText;
+					if (rebuiltText.length > 0)
+						rebuiltText += '\n\n' + lastIterText;
 					else rebuiltText = lastIterText;
 				}
-				finalMessageText = checkSource('rebuiltHistory+LastIter', rebuiltText) ?? finalMessageText;
+				finalMessageText =
+					checkSource('rebuiltHistory+LastIter', rebuiltText) ??
+					finalMessageText;
 			}
 
 			// Priority 3: Text directly from the last iteration's completion (passed as arg)
 			if (!finalMessageText) {
-				finalMessageText = checkSource('finalTextFromLoop', finalTextFromLoop) ?? finalMessageText;
+				finalMessageText =
+					checkSource('finalTextFromLoop', finalTextFromLoop) ??
+					finalMessageText;
 			}
 
 			// Priority 4: Database lookup (as a last resort before giving up)
 			if (!finalMessageText) {
 				try {
 					const message = await Message.findByPk(messageId);
-					finalMessageText = checkSource('database', message?.text) ?? finalMessageText;
+					finalMessageText =
+						checkSource('database', message?.text) ??
+						finalMessageText;
 				} catch (dbError) {
-					logger.error(`[STREAM] Error retrieving message text from DB during completion: ${dbError}`);
+					logger.error(
+						`[STREAM] Error retrieving message text from DB during completion: ${dbError}`,
+					);
 				}
 			}
 
-			logger.info(`[STREAM] Final text determination for ${messageId}: Selected ${finalMessageText.length} chars. Sources checked: ${sourcesChecked.join(', ')}`);
+			logger.info(
+				`[STREAM] Final text determination for ${messageId}: Selected ${finalMessageText.length} chars. Sources checked: ${sourcesChecked.join(', ')}`,
+			);
 			if (!finalMessageText) {
-				logger.warn(`[STREAM] Could not determine final text for message ${messageId}. Saving empty text.`);
+				logger.warn(
+					`[STREAM] Could not determine final text for message ${messageId}. Saving empty text.`,
+				);
 				finalMessageText = ''; // Ensure it's a string
 			}
-
 
 			// --- Prepare Final Update Data ---
 			// Use data from the stream state if available, otherwise use defaults/passed args
 			const finalToolCalls = stream?.toolCalls || []; // Should include tools from all iterations if state preserved
 			const finalToolPositions = stream?.toolCallPositions || [];
 			const finalIterationCount = stream?.currentIteration || 1;
-			const finalStatus = preserveStream ? (stream?.status || MessageStatus.STREAMING) : MessageStatus.SENT; // Don't mark as SENT if preserving
-			const finalPhase = preserveStream ? (stream?.phase || MessagePhase.RESPONSE) : MessagePhase.COMPLETE;
+			const finalStatus = preserveStream
+				? stream?.status || MessageStatus.STREAMING
+				: MessageStatus.SENT; // Don't mark as SENT if preserving
+			const finalPhase = preserveStream
+				? stream?.phase || MessagePhase.RESPONSE
+				: MessagePhase.COMPLETE;
 			const finalStreamComplete = !preserveStream;
 			const finalProcessingComplete = !preserveStream;
 
-
 			// --- Database Update (Transactional) ---
-			logger.info(`[STREAM] Performing final DB update for ${messageId}. Status: ${finalStatus}, Phase: ${finalPhase}, Preserve: ${preserveStream}`);
+			logger.info(
+				`[STREAM] Performing final DB update for ${messageId}. Status: ${finalStatus}, Phase: ${finalPhase}, Preserve: ${preserveStream}`,
+			);
 			const transaction = await Message.sequelize?.transaction();
 			try {
 				const updateObject: any = {
@@ -2241,14 +2620,20 @@ class StreamingService extends EventEmitter {
 					toolCalls: finalToolCalls, // Final list from stream state
 					toolCallPositions: finalToolPositions,
 					uiControls: uiControls,
-					gatheredKnowledge: gatheredKnowledge || stream?.gatheredKnowledge || '',
-					knowledgeSummary: knowledgeSummary || stream?.knowledgeSummary || '',
+					gatheredKnowledge:
+						gatheredKnowledge || stream?.gatheredKnowledge || '',
+					knowledgeSummary:
+						knowledgeSummary || stream?.knowledgeSummary || '',
 					knowledgeSources: stream?.knowledgeSources || [],
 					knowledgeProgress: 100, // Assume knowledge is done by this point
 					// Preserve thinking data if stream exists
 					thinkingContent: stream?.thinkingContent || '',
-					thinkingTokens: Math.round((stream?.thinkingContent?.length || 0) / 4),
-					thinkingStatus: stream?.thinkingStatus || 'thinking_complete',
+					thinkingTokens: Math.round(
+						(stream?.thinkingContent?.length || 0) / 4,
+					),
+					thinkingSignature: stream?.thinkingSignature || '', // Include the signature
+					thinkingStatus:
+						stream?.thinkingStatus || 'thinking_complete',
 					thinkingProgress: stream?.thinkingProgress || 100,
 					// thinkingCompletedAt: stream?.thinkingCompletedAt || new Date(),
 					// Add final metadata
@@ -2257,7 +2642,7 @@ class StreamingService extends EventEmitter {
 						totalIterations: finalIterationCount,
 						finalCompletionTime: new Date().toISOString(),
 						completionSourceText: sourcesChecked[0], // Log which text source was primarily used
-					}
+					},
 				};
 
 				await Message.update(updateObject, {
@@ -2278,19 +2663,24 @@ class StreamingService extends EventEmitter {
 				}
 
 				await transaction?.commit();
-				logger.info(`[STREAM] Final DB update successful for ${messageId}.`);
-
+				logger.info(
+					`[STREAM] Final DB update successful for ${messageId}.`,
+				);
 			} catch (dbError) {
 				await transaction?.rollback();
-				logger.error(`[STREAM] Error during final transactional update for ${messageId}:`, dbError);
+				logger.error(
+					`[STREAM] Error during final transactional update for ${messageId}:`,
+					dbError,
+				);
 				// Don't proceed with cleanup if DB update failed
 				throw dbError; // Rethrow to be handled by outer catch
 			}
 
-
 			// --- Cleanup and Final Emit ---
 			if (!preserveStream) {
-				logger.info(`[STREAM] Cleaning up streaming resources for message ${messageId} (final completion)`);
+				logger.info(
+					`[STREAM] Cleaning up streaming resources for message ${messageId} (final completion)`,
+				);
 				this.cleanupStreamingResources(messageId);
 
 				// Emit final state update
@@ -2305,17 +2695,25 @@ class StreamingService extends EventEmitter {
 					complete: true,
 					// Include other final data (knowledge, thinking, iterations)
 					totalIterations: finalIterationCount,
-					thinkingComplete: (stream?.thinkingContent?.length || 0) > 0,
+					thinkingComplete:
+						(stream?.thinkingContent?.length || 0) > 0,
 					// ... other relevant final fields
 				});
 
 				// Emit overall processing complete event
-				websocketService.emitToChat(chatId, 'message:processing_complete', { messageId, chatId });
-				logger.info(`[STREAM] Successfully completed stream and cleanup for message ${messageId}.`);
-
+				websocketService.emitToChat(
+					chatId,
+					'message:processing_complete',
+					{ messageId, chatId },
+				);
+				logger.info(
+					`[STREAM] Successfully completed stream and cleanup for message ${messageId}.`,
+				);
 			} else {
 				// Stream is preserved for potential further interaction (e.g., waiting for user input after tools)
-				logger.info(`[STREAM] Preserved streaming resources for message ${messageId} as requested.`);
+				logger.info(
+					`[STREAM] Preserved streaming resources for message ${messageId} as requested.`,
+				);
 				// Emit an update reflecting the current (intermediate) state
 				websocketService.emitMessageUpdate(chatId, messageId, {
 					status: stream?.status, // Reflect current status
@@ -2329,9 +2727,11 @@ class StreamingService extends EventEmitter {
 					// ... other relevant fields
 				});
 			}
-
 		} catch (error) {
-			logger.error(`[STREAM] Error in completeStream for message ${messageId}:`, error);
+			logger.error(
+				`[STREAM] Error in completeStream for message ${messageId}:`,
+				error,
+			);
 			// Ensure error handling is called even during completion phase
 			await this._handleStreamError(messageId, chatId, error);
 		}
@@ -2373,6 +2773,7 @@ class StreamingService extends EventEmitter {
 	private async _updateThinkingStatus(
 		messageId: string,
 		progress: ThinkingProgress,
+		signature?: string, // Add signature parameter
 	): Promise<void> {
 		try {
 			const updateData: any = {
@@ -2380,6 +2781,11 @@ class StreamingService extends EventEmitter {
 				thinkingStatus: progress.status,
 				thinkingUpdatedAt: new Date(),
 			};
+
+			// Add signature if provided
+			if (signature) {
+				updateData.thinkingSignature = signature;
+			}
 
 			// Add completion date if complete
 			if (progress.status === 'thinking_complete') {
@@ -2392,7 +2798,7 @@ class StreamingService extends EventEmitter {
 			await Message.update(updateData, { where: { id: messageId } });
 
 			logger.debug(
-				`[STREAM] Updated thinking status in DB for ${messageId}: ${progress.status} at ${progress.progress}%`,
+				`[STREAM] Updated thinking status in DB for ${messageId}: ${progress.status} at ${progress.progress}%${signature ? ' with signature' : ''}`,
 			);
 		} catch (error) {
 			logger.error(`[STREAM] Error updating thinking status: ${error}`);
@@ -2406,16 +2812,31 @@ class StreamingService extends EventEmitter {
 		messageId: string,
 		chatId: string,
 		error: Error,
+		phase?: MessagePhase,
 	): Promise<void> {
-		await this._handleStreamError(messageId, chatId, error);
+		await this._handleStreamError(messageId, chatId, error, phase);
 	}
+
+	private async updateThinkingSignatureInDB(messageId: string, signature: string): Promise<void> {
+		try {
+			await Message.update(
+				{ thinkingSignature: signature },
+				{ where: { id: messageId } }
+			);
+			logger.debug(`[STREAM] Saved thinking signature to DB for message ${messageId}`);
+		} catch (error) {
+			logger.error(`[STREAM] Error saving thinking signature to DB: ${error}`);
+		}
+	}
+	
+	
 
 	/**
 	 * Private helper to update message content
 	 */
 	/**
- * Private helper to update message content with proper validation
- */
+	 * Private helper to update message content with proper validation
+	 */
 	private async _updateMessageContent(
 		messageId: string,
 		chatId: string, // Keep chatId for potential logging/context
@@ -2426,7 +2847,9 @@ class StreamingService extends EventEmitter {
 		try {
 			// Basic validation
 			if (typeof text !== 'string') {
-				logger.error(`[STREAM] _updateMessageContent: Invalid text type for message ${messageId}`);
+				logger.error(
+					`[STREAM] _updateMessageContent: Invalid text type for message ${messageId}`,
+				);
 				return; // Don't update with non-string
 			}
 
@@ -2439,12 +2862,15 @@ class StreamingService extends EventEmitter {
 					streamSequence: sequence, // Update sequence number
 					// Avoid overwriting other fields unless necessary
 				},
-				{ where: { id: messageId } }
+				{ where: { id: messageId } },
 			);
 
 			// logger.debug(`[STREAM] Successfully updated DB content for message ${messageId}`);
 		} catch (error) {
-			logger.error(`[STREAM] Error in _updateMessageContent for message ${messageId}:`, error);
+			logger.error(
+				`[STREAM] Error in _updateMessageContent for message ${messageId}:`,
+				error,
+			);
 		}
 	}
 
@@ -2487,8 +2913,8 @@ class StreamingService extends EventEmitter {
 	 * Enhanced to include parallel tool metrics
 	 */
 	/**
- * Private helper to update message with tool call and preserve text
- */
+	 * Private helper to update message with tool call and preserve text
+	 */
 	// Fix for _updateMessageWithToolCall function
 	private async _updateMessageWithToolCall(
 		messageId: string,
@@ -2499,7 +2925,7 @@ class StreamingService extends EventEmitter {
 		status: MessageStatus,
 		parallelToolsDetected: boolean = false,
 		parallelToolCount: number = 0,
-		currentText: string = ''
+		currentText: string = '',
 	): Promise<void> {
 		try {
 			const stream = this.activeStreams.get(messageId);
@@ -2508,17 +2934,26 @@ class StreamingService extends EventEmitter {
 			// --- Reliable Text Retrieval Logic ---
 			if (stream?.accumulatedText && stream.accumulatedText.length > 0) {
 				textToPreserve = stream.accumulatedText;
-				logger.info(`[STREAM] _updateMessageWithToolCall: Using stream's accumulated text (${textToPreserve.length} chars)`);
+				logger.info(
+					`[STREAM] _updateMessageWithToolCall: Using stream's accumulated text (${textToPreserve.length} chars)`,
+				);
 			}
 			// Fallback: Try current iteration text if accumulated is missing (shouldn't happen often with fixed handleTextChunk)
 			else if (stream?.text && stream.text.length > 0) {
 				textToPreserve = stream.text; // Might be incomplete if called mid-iteration stream
-				logger.warn(`[STREAM] _updateMessageWithToolCall: Accumulated text missing, falling back to current iteration text (${textToPreserve.length} chars)`);
+				logger.warn(
+					`[STREAM] _updateMessageWithToolCall: Accumulated text missing, falling back to current iteration text (${textToPreserve.length} chars)`,
+				);
 			}
 			// Fallback: Try rebuilding from history (less ideal, missing current chunk)
-			else if (stream?.iterationHistory && stream.iterationHistory.length > 0) {
+			else if (
+				stream?.iterationHistory &&
+				stream.iterationHistory.length > 0
+			) {
 				textToPreserve = stream.iterationHistory.join('\n\n');
-				logger.warn(`[STREAM] _updateMessageWithToolCall: Accumulated & current text missing, falling back to history (${textToPreserve.length} chars)`);
+				logger.warn(
+					`[STREAM] _updateMessageWithToolCall: Accumulated & current text missing, falling back to history (${textToPreserve.length} chars)`,
+				);
 			}
 			// Last Resort: Database lookup (expensive, potentially stale)
 			else {
@@ -2526,21 +2961,28 @@ class StreamingService extends EventEmitter {
 					const message = await Message.findByPk(messageId);
 					if (message?.text && message.text.length > 0) {
 						textToPreserve = message.text;
-						logger.warn(`[STREAM] _updateMessageWithToolCall: All stream text missing, falling back to DB text (${textToPreserve.length} chars)`);
+						logger.warn(
+							`[STREAM] _updateMessageWithToolCall: All stream text missing, falling back to DB text (${textToPreserve.length} chars)`,
+						);
 					} else {
-						logger.error(`[STREAM] _updateMessageWithToolCall: Cannot find any text to preserve for message ${messageId}`);
+						logger.error(
+							`[STREAM] _updateMessageWithToolCall: Cannot find any text to preserve for message ${messageId}`,
+						);
 					}
 				} catch (dbError) {
-					logger.error(`[STREAM] _updateMessageWithToolCall: Error retrieving text from DB: ${dbError}`);
+					logger.error(
+						`[STREAM] _updateMessageWithToolCall: Error retrieving text from DB: ${dbError}`,
+					);
 				}
 			}
 
 			// Ensure textToPreserve is a string
 			textToPreserve = String(textToPreserve || '');
 
-
 			// --- Database Update ---
-			logger.info(`[STREAM] Updating DB for tool call: Text length ${textToPreserve.length}, Tool Calls: ${toolCalls.length}, Positions: ${toolCallPositions.length}`);
+			logger.info(
+				`[STREAM] Updating DB for tool call: Text length ${textToPreserve.length}, Tool Calls: ${toolCalls.length}, Positions: ${toolCallPositions.length}`,
+			);
 			await Message.update(
 				{
 					toolCalls: toolCalls, // Save the potentially updated list
@@ -2556,7 +2998,7 @@ class StreamingService extends EventEmitter {
 					// 	lastToolUpdateTime: new Date().toISOString(),
 					// }
 				},
-				{ where: { id: messageId } }
+				{ where: { id: messageId } },
 			);
 
 			// --- Stream Cache Update ---
@@ -2577,9 +3019,11 @@ class StreamingService extends EventEmitter {
 				parallelToolCount: parallelToolCount,
 				currentIteration: stream?.currentIteration, // Add iteration info
 			});
-
 		} catch (error) {
-			logger.error(`[STREAM] Error in _updateMessageWithToolCall for message ${messageId}:`, error);
+			logger.error(
+				`[STREAM] Error in _updateMessageWithToolCall for message ${messageId}:`,
+				error,
+			);
 		}
 	}
 	/**
@@ -2589,6 +3033,7 @@ class StreamingService extends EventEmitter {
 		messageId: string,
 		chatId: string,
 		error: Error | any,
+		phase?: MessagePhase,
 	): Promise<void> {
 		try {
 			logger.error(
@@ -2600,9 +3045,11 @@ class StreamingService extends EventEmitter {
 			await Message.update(
 				{
 					status: MessageStatus.ERROR,
-					error: error instanceof Error ? error.message : String(error),
+					error:
+						error instanceof Error ? error.message : String(error),
 					streamComplete: true,
 					processingComplete: true,
+					phase: phase || MessagePhase.ERROR,
 				},
 				{ where: { id: messageId } },
 			);
@@ -2621,17 +3068,20 @@ class StreamingService extends EventEmitter {
 
 			// Signal knowledge completion to avoid deadlocks
 			if (this.knowledgeCompletionResolvers.has(messageId)) {
-				this.signalKnowledgeCompletion(messageId, false).catch((error) => {
-					logger.error(
-						`[STREAM] Error signaling knowledge completion during cancellation: ${error}`,
-					);
-				});
+				this.signalKnowledgeCompletion(messageId, false).catch(
+					(error) => {
+						logger.error(
+							`[STREAM] Error signaling knowledge completion during cancellation: ${error}`,
+						);
+					},
+				);
 			}
 
 			// Emit error message via WebSocket
 			websocketService.emitMessageUpdate(chatId, messageId, {
 				status: MessageStatus.ERROR,
-				errorMessage: error instanceof Error ? error.message : String(error),
+				errorMessage:
+					error instanceof Error ? error.message : String(error),
 				timestamp: Date.now(),
 			});
 
@@ -2642,7 +3092,9 @@ class StreamingService extends EventEmitter {
 				timestamp: Date.now(),
 			});
 
-			logger.info(`[STREAM] Error recovery completed for message ${messageId}`);
+			logger.info(
+				`[STREAM] Error recovery completed for message ${messageId}`,
+			);
 		} catch (recoveryError) {
 			logger.error(
 				`[STREAM] Error during stream error recovery: ${recoveryError}`,
@@ -2726,11 +3178,13 @@ class StreamingService extends EventEmitter {
 
 			// Signal knowledge completion to avoid deadlocks
 			if (this.knowledgeCompletionResolvers.has(messageId)) {
-				this.signalKnowledgeCompletion(messageId, false).catch((error) => {
-					logger.error(
-						`[STREAM] Error signaling knowledge completion during cancellation: ${error}`,
-					);
-				});
+				this.signalKnowledgeCompletion(messageId, false).catch(
+					(error) => {
+						logger.error(
+							`[STREAM] Error signaling knowledge completion during cancellation: ${error}`,
+						);
+					},
+				);
 			}
 
 			// Emit cancellation via WebSocket
@@ -2771,7 +3225,9 @@ class StreamingService extends EventEmitter {
 			// Get stream data
 			const stream = this.activeStreams.get(messageId);
 			if (!stream) {
-				throw new Error(`No active stream found for message ${messageId}`);
+				throw new Error(
+					`No active stream found for message ${messageId}`,
+				);
 			}
 
 			// Update status to indicate tool is running
@@ -2800,15 +3256,23 @@ class StreamingService extends EventEmitter {
 				{}, // Empty callbacks as we'll handle updates directly
 			);
 
-			if (!executionResult.toolResults || executionResult.toolResults.length === 0) {
-				throw new Error(`No results returned from tool handler for ${toolCall.id}`);
+			if (
+				!executionResult.toolResults ||
+				executionResult.toolResults.length === 0
+			) {
+				throw new Error(
+					`No results returned from tool handler for ${toolCall.id}`,
+				);
 			}
 
 			// Get the result for this specific tool call
 			const toolResult = executionResult.toolResults[0];
 
 			// Update UI controls if any were returned
-			if (executionResult.uiControlCommands && executionResult.uiControlCommands.length > 0) {
+			if (
+				executionResult.uiControlCommands &&
+				executionResult.uiControlCommands.length > 0
+			) {
 				// Update message with UI controls
 				await Message.update(
 					{
@@ -2897,9 +3361,10 @@ class StreamingService extends EventEmitter {
 	 * Detect parallel tool calls in a response
 	 * Useful for analytics and monitoring
 	 */
-	detectParallelToolCalls(
-		toolCalls: ClaudeToolCall[],
-	): { isParallel: boolean; count: number } {
+	detectParallelToolCalls(toolCalls: ClaudeToolCall[]): {
+		isParallel: boolean;
+		count: number;
+	} {
 		if (!toolCalls || toolCalls.length <= 1) {
 			return { isParallel: false, count: toolCalls?.length || 0 };
 		}
@@ -2912,13 +3377,9 @@ class StreamingService extends EventEmitter {
 		// Sort tool calls by their sequence if available
 		const sortedCalls = [...toolCalls].sort((a, b) => {
 			const seqA =
-				a.sequence !== undefined
-					? a.sequence
-					: Number.MAX_SAFE_INTEGER;
+				a.sequence !== undefined ? a.sequence : Number.MAX_SAFE_INTEGER;
 			const seqB =
-				b.sequence !== undefined
-					? b.sequence
-					: Number.MAX_SAFE_INTEGER;
+				b.sequence !== undefined ? b.sequence : Number.MAX_SAFE_INTEGER;
 			return seqA - seqB;
 		});
 
@@ -2945,17 +3406,20 @@ class StreamingService extends EventEmitter {
 	/**
 	 * Get the current active streams for monitoring and diagnostics
 	 */
-	getActiveStreamsInfo(): Record<string, {
-		messageId: string;
-		status: string;
-		phase: string;
-		toolCallsCount: number;
-		knowledgeProgress?: number;
-		thinkingProgress?: number;
-		parallelToolsDetected?: boolean;
-		parallelToolCount?: number;
-		lastUpdateTime: number;
-	}> {
+	getActiveStreamsInfo(): Record<
+		string,
+		{
+			messageId: string;
+			status: string;
+			phase: string;
+			toolCallsCount: number;
+			knowledgeProgress?: number;
+			thinkingProgress?: number;
+			parallelToolsDetected?: boolean;
+			parallelToolCount?: number;
+			lastUpdateTime: number;
+		}
+	> {
 		try {
 			const result: Record<string, any> = {};
 
@@ -2975,7 +3439,9 @@ class StreamingService extends EventEmitter {
 
 			return result;
 		} catch (error) {
-			logger.error(`[STREAM] Error getting active streams info: ${error}`);
+			logger.error(
+				`[STREAM] Error getting active streams info: ${error}`,
+			);
 			return {};
 		}
 	}
@@ -3035,7 +3501,9 @@ class StreamingService extends EventEmitter {
 				parallelToolStreams,
 			};
 		} catch (error) {
-			logger.error(`[STREAM] Error generating streaming progress summary: ${error}`);
+			logger.error(
+				`[STREAM] Error generating streaming progress summary: ${error}`,
+			);
 			return {
 				activeStreams: 0,
 				thinkingStreams: 0,
@@ -3053,7 +3521,11 @@ class StreamingService extends EventEmitter {
 	private _getToolAction(toolCall: ClaudeToolCall): string {
 		try {
 			// Extract action property from tool input if available
-			if (toolCall.input && typeof toolCall.input === 'object' && toolCall.input.action) {
+			if (
+				toolCall.input &&
+				typeof toolCall.input === 'object' &&
+				toolCall.input.action
+			) {
 				return String(toolCall.input.action);
 			}
 

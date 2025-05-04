@@ -20,6 +20,7 @@ import { ClientDetails } from '../client/types';
 import { IntentClassification } from './intentClassificationService';
 import handleToolCalls from './tools/handlers'; // Central tool handler
 import { ToolResult } from './types'; // Central ToolResult type
+import { batchRetrieveRealEstateKnowledgeTool } from './rag/ragToolDefinition'; // Import the new tool
 
 // Import types from central types definition
 import {
@@ -97,7 +98,7 @@ export class KnowledgeGatheringService {
 	constructor() {
 		this.knowledgeTools = getKnowledgeTools(); // Load knowledge-specific tools
 		logger.info(
-			'Iterative Knowledge Gathering Service (Agent Style) initialized',
+			'Iterative Knowledge Gathering Service (Agent Style) initialized WITH BATCH TOOL',
 		);
 	}
 

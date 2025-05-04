@@ -122,36 +122,36 @@ export async function createExpertPrompt(
 		const stageContext = STAGE_CONTEXT[stage];
 
 		// Get RAG context if available
-		let knowledgeBase = '';
-		if (threadId) {
-			try {
-				logger.debug(`Retrieving RAG context for thread ${threadId}`);
-				const ragContext =
-					await ragContextManager.createRAGContextForExpertPrompt(
-						userQuery,
-						intentData,
-						threadId,
-						clientDetails,
-						userId,
-					);
+		// let knowledgeBase = '';
+		// if (threadId) {
+		// 	try {
+		// 		logger.debug(`Retrieving RAG context for thread ${threadId}`);
+		// 		const ragContext =
+		// 			await ragContextManager.createRAGContextForExpertPrompt(
+		// 				userQuery,
+		// 				intentData,
+		// 				threadId,
+		// 				clientDetails,
+		// 				userId,
+		// 			);
 
-				if (ragContext) {
-					logger.info(
-						`Retrieved ${ragContext.length} characters of RAG context for prompt ${promptId}`,
-					);
-					knowledgeBase = ragContext;
-				} else {
-					logger.info(
-						`No RAG context available for thread ${threadId}`,
-					);
-				}
-			} catch (error) {
-				logger.error(
-					`Error adding RAG context to expert prompt ${promptId}:`,
-					error,
-				);
-			}
-		}
+		// 		if (ragContext) {
+		// 			logger.info(
+		// 				`Retrieved ${ragContext.length} characters of RAG context for prompt ${promptId}`,
+		// 			);
+		// 			knowledgeBase = ragContext;
+		// 		} else {
+		// 			logger.info(
+		// 				`No RAG context available for thread ${threadId}`,
+		// 			);
+		// 		}
+		// 	} catch (error) {
+		// 		logger.error(
+		// 			`Error adding RAG context to expert prompt ${promptId}:`,
+		// 			error,
+		// 		);
+		// 	}
+		// }
 
 		// Determine if we should enable knowledge gathering
 		const shouldGatherKnowledge =
@@ -167,6 +167,8 @@ export async function createExpertPrompt(
 		const queryFocus = extractQueryFocus(userQuery);
 
 		// Build the optimized user prompt with a cleaner structure
+		// Removed: knowledgeBase
+// ${knowledgeBase ? `<relevant_knowledge>\n${knowledgeBase}\n</relevant_knowledge>\n` : ''}
 		// Using a simpler XML structure as recommended by Anthropic
 		const enhancedUserPrompt = `<liora_task>
 <intent>${intentData.primaryIntent}</intent>
@@ -174,8 +176,6 @@ export async function createExpertPrompt(
 <query_focus>${queryFocus}</query_focus>
 
 ${clientContext ? `<client_context>\n${clientContext}\n</client_context>\n` : ''}
-
-${knowledgeBase ? `<relevant_knowledge>\n${knowledgeBase}\n</relevant_knowledge>\n` : ''}
 
 ${
 	shouldGatherKnowledge
@@ -239,7 +239,7 @@ Please provide expertise about: ${userQuery}`;
  * @param clientDetails Client details object
  * @returns Formatted client context string
  */
-function formatClientContext(clientDetails: ClientDetails): string {
+export function formatClientContext(clientDetails: ClientDetails): string {
 	if (!clientDetails) {
 		return 'No specific client information available';
 	}

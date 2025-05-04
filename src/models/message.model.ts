@@ -1,5 +1,6 @@
 // models/message.model.ts
 import { Model, DataTypes, Sequelize } from 'sequelize';
+import { PropertyDetail } from '../services/property/types';
 
 // Message status enum - enhanced with additional gathering phases
 // Message status enum - enhanced with additional gathering phases
@@ -7,61 +8,90 @@ export enum MessageStatus {
 	CREATING = 'creating',
 	SENT = 'sent',
 	STREAMING = 'streaming',
-	THINKING = 'thinking',
-	THINKING_BLOCK_COMPLETE = 'thinking_block_complete',
-	THINKING_COMPLETE = 'thinking_complete',
-	GATHERING = 'gathering',
-	GATHERING_DEEP = 'gathering_deep',
-	SYNTHESIZING = 'synthesizing',
+	// Thinking statuses
+	THINKING = 'thinking', // General thinking state
+	THINKING_BLOCK_COMPLETE = 'thinking_block_complete', // Claude internal event
+	THINKING_COMPLETE = 'thinking_complete', // Thinking phase finished
+	// Gathering statuses
+	GATHERING = 'gathering', // General gathering (can be KG or HG)
+	GATHERING_DEEP = 'gathering_deep', // Deeper KG iteration
+	SYNTHESIZING = 'synthesizing', // KG Synthesis phase
+	// Tool statuses
 	TOOL_STARTING = 'tool_starting',
 	TOOL_RUNNING = 'tool_running',
 	TOOL_COMPLETE = 'tool_complete',
 	TOOL_ERROR = 'tool_error',
-	PROCESSING = 'processing',
-	FORMING = 'forming',
-	FINISHING = 'finishing',
-	ERROR = 'error',
-	DELETED = 'deleted',
-	  // Add the missing statuses used in assistantService.ts
-    RESPONDING = 'responding', // Used during response generation 
-    COMPLETED = 'completed',   // Used to mark message as fully completed
-	CANCELLED = 'cancelled',
-	IN_PROGRESS = "IN_PROGRESS",
+	// Response generation statuses
+	PROCESSING = 'processing', // General backend processing
+	FORMING = 'forming', // AI is formulating the response text
+	RESPONDING = 'responding', // Actively generating/streaming response
+	// Final states
+	FINISHING = 'finishing', // Post-response processing
+	COMPLETED = 'completed', // Final success state
+	ERROR = 'error', // General error state
+	CANCELLED = 'cancelled', // User or system cancelled
+	DELETED = 'deleted', // Soft delete maybe
+	// Legacy/Other
+	IN_PROGRESS = 'in_progress', // Generic progress, maybe replace with specific ones
 }
 
 // Message phases for clearer frontend representation
 export enum MessagePhase {
-	THINKING = 'thinking',
-	KNOWLEDGE = 'knowledge',
-	KNOWLEDGE_DEEP = 'knowledge_deep', // Added for deeper knowledge exploration
-	SYNTHESIZING = 'synthesizing',
-	RESPONSE = 'response',
-	COMPLETE = 'complete',
+	SETUP = 'setup', // Initial phase before processing
+	INTENT = 'intent', // Classifying intent
+	GATHERING = 'gathering', // Combined KG/HG phase
+	KNOWLEDGE = 'knowledge', // Specific KG sub-phase
+	KNOWLEDGE_DEEP = 'knowledge_deep',
+	HOME_GATHERING = 'home_gathering', // Specific HG sub-phase
+	SYNTHESIZING = 'synthesizing', // KG synthesis sub-phase
+	THINKING = 'thinking', // Response generation thinking sub-phase
+	RESPONSE = 'response', // Response generation action/text sub-phase
+	COMPLETE = 'complete', // Final state
+	ERROR = 'error', // Error state
 }
 
 // Message attachment interface
 // Message attachment interface
 export interface MessageAttachment {
 	id: string;
-	type: string;
+	type: string; // e.g., 'listing', 'file', 'link'
 	url?: string;
 	name?: string;
 	size?: number;
 	mimeType?: string;
 	metadata?: Record<string, any>;
+	// Claude specific additions if needed
+	content_type?: string;
+	source?: {
+		type: 'base64';
+		media_type: string;
+		data: string;
+	};
 	[key: string]: any; // Allow for additional properties
 }
 
 // Enhanced knowledge source interface
 export interface KnowledgeSource {
-	id: string;
-	type: string; // e.g., 'market_data', 'property_listing', 'document'
-	title: string;
-	content: string;
-	confidence: number;
-	timestamp: Date;
-	metadata?: Record<string, any>;
-	[key: string]: any; // Allow for additional properties
+	id: string; // Unique ID for the source piece
+	type: string; // e.g., 'document_chunk', 'web_result', 'tool_result_item'
+	title: string; // Title of the source document or page
+	content: string; // The actual text content used
+	confidence: number; // Confidence score (0-1) if available from RAG
+	timestamp: Date; // When the source was retrieved/processed
+	metadata?: {
+		toolCallId?: string; // ID of the tool call that generated this
+		source?: string; // Original source URI or identifier (e.g., file name, URL)
+		documentType?: string; // Category of document
+		originalScore?: number; // Raw score from retrieval
+		itemId?: string; // ID within a batch result
+		indexInBatch?: number;
+		extractionMethod?: string;
+		isError?: boolean;
+		contentType?: string; // 'json', 'text' etc. for generic tool results
+		topics?: string[]; // Extracted topics
+		[key: string]: any; // Allow other metadata
+	};
+	[key: string]: any; // Allow other properties
 }
 
 function getJsonGetter(field: string) {
@@ -112,20 +142,24 @@ export class Message extends Model {
 	public uiControls?: any;
 	public readonly createdAt!: Date;
 	public readonly updatedAt!: Date;
-  
+	public hasKnowledgeGathering?: boolean;
+	public knowledgeStartedAt?: Date;
+	public thinkingSignature?: string;
+	
+
 	// Fields for streaming
 	public streamSequence!: number;
 	public streamComplete!: boolean;
 	public processingComplete!: boolean;
 	public errorMessage?: string;
-  
+
 	// Knowledge gathering fields
 	public gatheredKnowledge?: string;
 	public knowledgeSources?: KnowledgeSource[];
 	public knowledgeToolResults?: any[];
 	public knowledgeProgress?: number;
 	public knowledgeSummary?: string;
-	
+
 	// Extended thinking fields
 	public hasThinking?: boolean;
 	public thinkingContent?: string;
@@ -137,6 +171,12 @@ export class Message extends Model {
 	public thinkingUpdatedAt?: Date;
 	public thinkingTokens?: number;
 	public toolCallPositions?: Map<string, number>;
+
+	// Home Gathering Fields (JSONB for arrays/objects)
+	public hasHomeGathering?: boolean; // Flag if HG was attempted
+	public homeStartedAt?: Date;
+	public homeDataResults?: PropertyDetail[]; // Array of properties found (JSONB)
+	public homeProgress?: number; // 0-100 progress (optional)
 
 	// Enhanced toJSON method to ensure proper serialization
 	toJSON(): any {
@@ -282,6 +322,10 @@ export function initMessageModel(sequelize: Sequelize): void {
 				type: DataTypes.INTEGER,
 				defaultValue: 0,
 			},
+			thinkingSignature: {
+				type: DataTypes.STRING,
+				allowNull: true,
+			},
 			thinkingStartedAt: {
 				type: DataTypes.DATE,
 				allowNull: true,
@@ -308,15 +352,26 @@ export function initMessageModel(sequelize: Sequelize): void {
 				type: DataTypes.INTEGER,
 				defaultValue: 0,
 			},
+
+			// --- Home Gathering ---
+			hasHomeGathering: { type: DataTypes.BOOLEAN, defaultValue: false },
+			homeStartedAt: { type: DataTypes.DATE, allowNull: true },
+			homeDataResults: {
+				type: DataTypes.JSONB,
+				defaultValue: [],
+				get: getJsonGetter('homeDataResults'),
+				set: getJsonSetter('homeDataResults'),
+			},
+			homeProgress: { type: DataTypes.INTEGER, defaultValue: 0 }, // Optional
 		},
 		{
 			sequelize,
 			tableName: 'messages',
 			indexes: [
-                { fields: ['chatId'] }, 
-                { fields: ['status'] },
-                { fields: ['phase'] } // Added index for phase queries
-            ],
+				{ fields: ['chatId'] },
+				{ fields: ['status'] },
+				{ fields: ['phase'] }, // Added index for phase queries
+			],
 		},
 	);
 }

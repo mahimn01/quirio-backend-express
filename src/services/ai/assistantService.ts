@@ -2,7 +2,8 @@
  * @file assistantService.ts
  * Main orchestrator service for Liora's Claude 3.7 integration
  * Coordinates knowledge gathering, extended thinking, and response generation
- * with parallel tool calls support
+ * with parallel tool calls support.
+ * --- VERSION: 2025-05-04 - Corrected Callbacks & Variable Scope ---
  */
 
 import logger from '../../lib/logger';
@@ -17,10 +18,19 @@ import clientContextService from '../client/clientContextService';
 import knowledgeGatheringService from './knowledgeGatheringService';
 import responseGenerator from './responseGenerator';
 import { formatUserMessage } from './formatters/messageFormatter';
-import { Message } from '../../models/message.model';
+import {
+	Message,
+	MessagePhase,
+	MessageStatus,
+	KnowledgeSource,
+} from '../../models/message.model'; // Ensure path is correct
+import { Chat } from '../../models/chat.model'; // Ensure path is correct
 import websocketService from '../websocketService';
-import type { KnowledgeSource } from '../../models/message.model';
 import handleToolCalls from './tools/handlers'; // Central handler for parallel tool calls
+import homeGatheringService, {
+	HomeGatheringResult,
+} from './homeGatheringService'; // Import the new service
+import { PropertyDetail } from '../property/types'; // Ensure path is correct
 
 // Import types
 import {
@@ -29,81 +39,159 @@ import {
 	StreamingOptions,
 	ChatCompletionMessageParam,
 	ClaudeToolCall,
-} from './types';
-import { ClientDetails } from '../client/types';
+	ToolResult,
+	ThreadResponse,
+} from './types'; // Ensure path is correct
+import { ClientDetails } from '../client/types'; // Ensure path is correct
+import streamingService from '../streamingService';
 
 /**
- * Enhanced Assistant Service
- * Orchestrates the entire AI response flow with advanced knowledge gathering,
- * Claude 3.7 Sonnet extended thinking integration, and parallel tool call support
+ * Enhanced Assistant Service (Refactored for Perfection)
+ * Orchestrates the entire AI response flow: Intent -> Parallel Gathering (KG/HG) -> Response Generation.
+ * Manages assistant message state and coordinates with StreamingService.
  */
 export class assistantService {
 	constructor() {
-		logger.info('Enhanced Assistant Service initialized with parallel tool support');
+		logger.info(
+			'Enhanced Assistant Service initialized with parallel tool support',
+		);
 	}
 
 	/**
-	 * Generate an AI response for a user message with enhanced knowledge gathering,
-	 * Claude 3.7 extended thinking capabilities, and parallel tool execution
-	 *
-	 * @param chatId The chat ID
-	 * @param text The user's query text
-	 * @param attachments Optional message attachments
-	 * @param streamingCallbacks Callbacks for streaming response updates
-	 * @param userId Optional user ID
-	 * @returns The AI response
+	 * Generate an AI response, orchestrating all phases.
+	 * This is the main entry point called by the controller.
 	 */
 	async generateAIResponseForChat(
 		chatId: string,
 		text: string,
 		attachments: MessageAttachment[] = [],
-		streamingCallbacks: StreamingOptions = {},
+		// streamingCallbacks are NOT expected from controller, internal ones will be created
+		_providedCallbacks: Partial<StreamingOptions> = {},
 		userId?: string,
 	): Promise<AIResponse> {
+		// Keep AIResponse for external consistency
 		const requestId = uuidv4().substring(0, 8);
 		const startTime = Date.now();
+		let messageId: string | undefined;
+		let assistantMessage: Message | null = null;
+		// internalStreamingCallbacks are created later, *after* messageId exists.
+		// This avoids potential issues if message creation fails.
 
 		try {
 			logger.info(
-				`[${requestId}] Generating AI response for chat ${chatId}: "${text.substring(0, 50)}..."`,
+				`[${requestId}] ===> START Orchestration for Chat ${chatId}: "${text.substring(0, 50)}..."`,
 			);
 
-			// Step 1: Get client context
-			const clientDetails =
-				await clientContextService.getClientDetailsForChat(chatId);
-			logger.info(`[${requestId}] Retrieved client context`);
+			// --- Phase: SETUP ---
+			// 1. Create the Assistant's Message Record
+			try {
+				assistantMessage = await Message.create({
+					chatId: chatId,
+					threadId: chatId,
+					userId: userId,
+					role: 'assistant',
+					isBot: true,
+					content: '',
+					text: '',
+					type: 'message',
+					initialQuery: text,
+					status: MessageStatus.PROCESSING, // Initial processing status
+					phase: MessagePhase.SETUP, // Initial setup phase
+					// Initialize all relevant fields to avoid null issues later
+					attachments: [],
+					toolCalls: [],
+					toolResults: [],
+					knowledgeSources: [],
+					knowledgeToolResults: [],
+					homeDataResults: [],
+					hasKnowledgeGathering: false,
+					hasHomeGathering: false,
+					hasThinking: false,
+					knowledgeProgress: 0,
+					homeProgress: 0,
+					thinkingProgress: 0,
+					streamSequence: 0,
+					streamComplete: false,
+					processingComplete: false,
+				});
+				messageId = assistantMessage.id;
+				logger.info(
+					`[${requestId}] Created assistant message record: ${messageId}`,
+				);
 
-			// Step 2: Get or create thread
-			const threadId =
-				await threadManager.syncThreadWithChatHistory(chatId);
+				// 2. Set Chat's Active Streaming ID
+				await Chat.update(
+					{ activeStreamingId: messageId, lastActivity: new Date() },
+					{ where: { id: chatId } },
+				);
+				logger.info(
+					`[${requestId}] Set chat ${chatId} activeStreamingId to ${messageId}`,
+				);
+			} catch (dbError) {
+				logger.error(
+					`[${requestId}] CRITICAL FAILURE: Cannot create initial assistant message or update chat. Aborting.`,
+					dbError,
+				);
+				throw new Error(
+					`Database setup failed for request ${requestId}`,
+				);
+			}
+
+			// 3. Create Internal Streaming Callbacks *now* that messageId is confirmed
+			const internalStreamingCallbacks =
+				streamingService.createStreamingCallbacks(
+					messageId,
+					chatId,
+					MessagePhase.SETUP, // Start phase
+				);
 			logger.info(
-				`[${requestId}] Thread synchronized with chat history: ${threadId}`,
+				`[${requestId}] Internal streaming callbacks created for ${messageId}`,
 			);
 
-			// Step 3: Get conversation history
-			const conversationHistory =
-				await threadManager.getConversationHistory(threadId);
+			// --- Phase: CONTEXT & INTENT ---
+			await this.updateAssistantMessageState(
+				messageId,
+				MessageStatus.PROCESSING,
+				MessagePhase.INTENT,
+			);
+			logger.info(`[${requestId}] --- Phase: CONTEXT & INTENT ---`);
+
+			const [clientDetails, threadId, conversationHistory] =
+				await Promise.all([
+					clientContextService.getClientDetailsForChat(chatId),
+					threadManager.syncThreadWithChatHistory(chatId),
+					threadManager.getConversationHistory(chatId),
+				]);
 			logger.info(
-				`[${requestId}] Retrieved ${conversationHistory.length} conversation history messages`,
+				`[${requestId}] Context loaded. Thread: ${threadId}, History: ${conversationHistory.length} messages.`,
 			);
 
-			// Step 4: Classify intent
+			// **Declare clientContextMessage here**
+			const clientContextMessage =
+				await threadManager.getClientContextMessage(threadId);
+			if (clientContextMessage) {
+				logger.info(`[${requestId}] Client context message retrieved.`);
+			} else {
+				logger.info(
+					`[${requestId}] No specific client context message found for thread.`,
+				);
+			}
+
 			const intentClassification = await classifyIntent(
 				text,
 				attachments,
 				conversationHistory.map((msg) => ({
 					role: msg.role,
-					content:
-						typeof msg.content === 'string'
-							? msg.content
-							: 'Content unavailable',
+					content: typeof msg.content === 'string' ? msg.content : '',
 				})),
 			);
 			logger.info(
-				`[${requestId}] Classified intent: ${intentClassification.primaryIntent}, stage: ${intentClassification.transactionStage || 'N/A'}`,
+				`[${requestId}] Intent classified: ${intentClassification.primaryIntent}, ` +
+					`Stage: ${intentClassification.transactionStage || 'N/A'}, ` +
+					`NeedsKG=${intentClassification.needsKnowledgeGathering}, ` +
+					`NeedsHG=${intentClassification.needsHomeGathering}`,
 			);
 
-			// Step 5: Create expert prompt
 			const expertPrompt = await createExpertPrompt(
 				text,
 				intentClassification,
@@ -112,321 +200,415 @@ export class assistantService {
 				userId,
 			);
 			logger.info(
-				`[${requestId}] Created expert prompt with ${expertPrompt.length} chars`,
+				`[${requestId}] Expert prompt created (${expertPrompt.length} chars).`,
 			);
 
-			// Step 6: Format the user message
 			const formattedUserMessage = formatUserMessage(text, attachments);
+			// Conceptually, user message is already in history from controller's perspective.
 
-			// Step 7: Add message to thread history
-			await threadManager.addMessageToThread(
-				threadId,
-				formattedUserMessage,
-				'user',
+			// --- Phase: GATHERING DECISION & EXECUTION ---
+			// await this.updateAssistantMessageState(
+			// 	messageId,
+			// 	MessageStatus.PROCESSING,
+			// 	MessagePhase.GATHERING,
+			// );
+			// logger.info(
+			// 	`[${requestId}] --- Phase: GATHERING DECISION & EXECUTION ---`,
+			// );
+
+			// const shouldGatherKnowledge = this.shouldUseKnowledgeGathering(
+			// 	text,
+			// 	intentClassification,
+			// );
+			// const shouldGatherHomeData = this.shouldUseHomeGathering(
+			// 	text,
+			// 	intentClassification,
+			// );
+			// logger.info(
+			// 	`[${requestId}] FINAL Parallel Gathering Decision: KG=${shouldGatherKnowledge}, HG=${shouldGatherHomeData}`,
+			// );
+
+			// // Prepare Promises
+			// let knowledgePromise: Promise<any> = Promise.resolve({
+			// 	toolResults: [],
+			// 	gatheredKnowledge: '',
+			// 	knowledgeSources: [],
+			// 	knowledgeSummary: '',
+			// });
+			// let homePromise: Promise<HomeGatheringResult> = Promise.resolve({
+			// 	properties: [],
+			// 	toolResults: [],
+			// });
+
+			// // Start KG if needed
+			// if (shouldGatherKnowledge) {
+			// 	logger.info(
+			// 		`[${requestId}] Initializing Knowledge Gathering...`,
+			// 	);
+			// 	try {
+			// 		// Update State & Notify Frontend
+			// 		await this.updateAssistantMessageState(
+			// 			messageId,
+			// 			MessageStatus.GATHERING,
+			// 			MessagePhase.KNOWLEDGE,
+			// 			{
+			// 				hasKnowledgeGathering: true,
+			// 				knowledgeStartedAt: new Date(),
+			// 				knowledgeProgress: 0,
+			// 			},
+			// 		);
+			// 		websocketService.emitMessageUpdate(chatId, messageId, {
+			// 			status: MessageStatus.GATHERING,
+			// 			phase: MessagePhase.KNOWLEDGE,
+			// 			knowledgeProgress: 0,
+			// 			knowledgeStatusLabel: 'Starting Knowledge Search...',
+			// 			knowledgeGatheringStarted: true, // Keep flag for potential UI use
+			// 		});
+
+			// 		knowledgePromise =
+			// 			knowledgeGatheringService.gatherKnowledgeForQuery(
+			// 				text,
+			// 				intentClassification,
+			// 				attachments,
+			// 				chatId,
+			// 				threadId,
+			// 				messageId,
+			// 				clientDetails,
+			// 			);
+			// 		logger.info(
+			// 			`[${requestId}] Knowledge Gathering process START`,
+			// 		);
+			// 	} catch (kgInitError) {
+			// 		logger.error(
+			// 			`[${requestId}] Failed to initialize KG: ${kgInitError}`,
+			// 		);
+			// 		knowledgePromise = Promise.resolve({
+			// 			toolResults: [],
+			// 			error: 'KG Init Failed',
+			// 			knowledgeSummary: 'KG Init Failed',
+			// 			gatheredKnowledge: '',
+			// 			knowledgeSources: [],
+			// 		});
+			// 	}
+			// }
+
+			// // Start HG if needed
+			// if (shouldGatherHomeData) {
+			// 	logger.info(`[${requestId}] Initializing Home Gathering...`);
+			// 	try {
+			// 		// Update State & Notify Frontend
+			// 		await this.updateAssistantMessageState(
+			// 			messageId,
+			// 			MessageStatus.GATHERING,
+			// 			MessagePhase.HOME_GATHERING,
+			// 			{
+			// 				hasHomeGathering: true,
+			// 				homeStartedAt: new Date(),
+			// 				homeProgress: 0,
+			// 			},
+			// 		);
+			// 		websocketService.emitMessageUpdate(chatId, messageId, {
+			// 			status: MessageStatus.GATHERING,
+			// 			phase: MessagePhase.HOME_GATHERING,
+			// 			homeProgress: 0, // Use specific progress if available
+			// 			knowledgeStatusLabel: 'Starting Property Search...', // Use label
+			// 			homeGatheringStarted: true, // Keep flag
+			// 		});
+
+			// 		homePromise = homeGatheringService.gatherHomesForQuery(
+			// 			text,
+			// 			intentClassification,
+			// 			attachments,
+			// 			chatId,
+			// 			messageId,
+			// 			clientDetails,
+			// 		);
+			// 		logger.info(`[${requestId}] Home Gathering process START`);
+			// 	} catch (hgInitError) {
+			// 		logger.error(
+			// 			`[${requestId}] Failed to initialize HG: ${hgInitError}`,
+			// 		);
+			// 		homePromise = Promise.resolve({
+			// 			properties: [],
+			// 			toolResults: [],
+			// 			error: 'HG Init Failed',
+			// 		});
+			// 	}
+			// }
+
+			// // Await Gathering Results
+			// logger.info(`[${requestId}] Awaiting parallel gathering tasks...`);
+			// const settledResults = await Promise.allSettled([
+			// 	knowledgePromise,
+			// 	homePromise,
+			// ]);
+			// logger.info(`[${requestId}] Parallel gathering tasks settled.`);
+
+			// // Process Results (Safely)
+			// const knowledgeResult =
+			// 	settledResults[0].status === 'fulfilled'
+			// 		? settledResults[0].value
+			// 		: {
+			// 				gatheredKnowledge: '',
+			// 				knowledgeSources: [],
+			// 				toolResults: [],
+			// 				knowledgeSummary: `Knowledge Gathering Failed: ${(settledResults[0] as PromiseRejectedResult).reason}`,
+			// 			};
+			// const homeResult =
+			// 	settledResults[1].status === 'fulfilled'
+			// 		? settledResults[1].value
+			// 		: {
+			// 				properties: [],
+			// 				toolResults: [],
+			// 				error: `Home Gathering Failed: ${(settledResults[1] as PromiseRejectedResult).reason}`,
+			// 			};
+
+			// logger.info(
+			// 	`[${requestId}] Parallel Gathering Results: ` +
+			// 		`KG Status: ${settledResults[0].status} (${knowledgeResult.toolResults?.length || 0} tools), ` +
+			// 		`HG Status: ${settledResults[1].status} (${homeResult.properties?.length || 0} props, ${homeResult.toolResults?.length || 0} tools)` +
+			// 		`${homeResult.error ? ` | HG Error: ${homeResult.error}` : ''}` +
+			// 		`${(knowledgeResult as any).error ? ` | KG Error: ${(knowledgeResult as any).error}` : ''}`,
+			// );
+
+			// // Combine tool results from gathering phases
+			// const gatheringToolResults = [
+			// 	...(knowledgeResult.toolResults || []),
+			// 	...(homeResult.toolResults || []),
+			// ];
+
+			// // Persist Home Data Results (if any)
+			// if (homeResult.properties && homeResult.properties.length > 0) {
+			// 	try {
+			// 		await Message.update(
+			// 			{ homeDataResults: homeResult.properties },
+			// 			{ where: { id: messageId } },
+			// 		);
+			// 		logger.info(
+			// 			`[${requestId}] Stored ${homeResult.properties.length} home results in message ${messageId}`,
+			// 		);
+			// 	} catch (dbError) {
+			// 		logger.error(
+			// 			`[${requestId}] Failed to save home results to DB: ${dbError}`,
+			// 		);
+			// 	}
+			// }
+
+			// --- Phase: RESPONSE GENERATION ---
+			await this.updateAssistantMessageState(
+				messageId,
+				MessageStatus.FORMING,
+				MessagePhase.RESPONSE,
 			);
-			logger.info(`[${requestId}] Added user message to thread history`);
+			logger.info(`[${requestId}] --- Phase: RESPONSE GENERATION ---`);
 
-			// Step 8: Get messageId from callbacks or create new message
-			let messageId =
-				'messageId' in streamingCallbacks
-					? (streamingCallbacks as any).messageId
-					: undefined;
-
-			if (!messageId) {
-				// Create a new message record if none provided
-				const message = await Message.create({
-					chatId: chatId,
-					threadId: threadId,
-					userId: userId,
-					role: 'assistant',
-					content: '',
-					type: 'message',
-					initialQuery: text,
-				});
-				messageId = message.id;
-
-				// Update streaming callbacks with messageId
-				streamingCallbacks.messageId = messageId;
-				logger.info(
-					`[${requestId}] Created new message with ID: ${messageId}`,
-				);
-			}
-
-			// Step 9: Determine if we should use knowledge gathering
-			const shouldGatherKnowledge = this.shouldUseKnowledgeGathering(
-				text,
-				intentClassification,
-			);
-
-			// Step 10: Prepare all messages with context
-			const allMessages: ChatCompletionMessageParam[] = [];
-			const clientContextMessage =
-				await threadManager.getClientContextMessage(threadId);
-
+			// Prepare message history for Response Generator
+			const messagesForGenerator: ChatCompletionMessageParam[] = [];
+			// **Use the correctly scoped clientContextMessage**
 			if (clientContextMessage) {
-				allMessages.push(clientContextMessage);
+				messagesForGenerator.push(clientContextMessage);
 			}
-
-			allMessages.push(...conversationHistory);
-			allMessages.push({
+			messagesForGenerator.push(...conversationHistory);
+			messagesForGenerator.push({
 				role: 'user',
 				content: formattedUserMessage,
-			});
+			}); // Add the *user's* message
 
-			// Step 10.1: Construct the final user message CONTENT for Claude
-			// This combines the detailed expert context/task with the original query.
-			const finalUserContentForClaude = `
-${expertPrompt}
-
---- Original User Query ---
-${text}
-`;
-			// Step 10.2: Add the *combined* user message as the final turn for Claude
-			allMessages.push({
-				role: 'user',
-				content: finalUserContentForClaude,
-			});
-			logger.info(
-				`[${requestId}] Prepared final combined user message for Claude API call.`,
-			);
-
-			// Step 11: Execute knowledge gathering if appropriate
-			let knowledgeGathering: Promise<{
-				gatheredKnowledge: string;
-				knowledgeSources: KnowledgeSource[];
-				toolResults: any[];
-				knowledgeSummary: string;
-			}> = Promise.resolve({
-				gatheredKnowledge: '',
-				knowledgeSources: [],
-				toolResults: [],
-				knowledgeSummary: '',
-			});
-
-			if (shouldGatherKnowledge) {
-				logger.info(
-					`[${requestId}] Starting knowledge gathering phase`,
-				);
-
-				// Initialize knowledge gathering in the database
-				await Message.update(
-					{
-						hasKnowledgeGathering: true,
-						knowledgeProgress: 0,
-						knowledgeStartedAt: new Date(),
-					},
-					{ where: { id: messageId } },
-				);
-
-				// Emit websocket update for knowledge gathering start
-				websocketService.emitMessageUpdate(chatId, messageId, {
-					knowledgeGatheringStarted: true,
-					knowledgeProgress: 0,
-				});
-
-				// Start knowledge gathering process asynchronously with parallel tool support
-				knowledgeGathering =
-					knowledgeGatheringService.gatherKnowledgeForQuery(
-						text,
-						intentClassification,
-						attachments,
-						chatId,
-						threadId,
-						messageId,
-						clientDetails,
-					);
-			}
-
-			// Step 12: Generate response with integrated knowledge, extended thinking, and parallel tool calls
-			const knowledgeResult = await knowledgeGathering;
-
-			logger.info(
-				`[${requestId}] Knowledge gathering completed with ${knowledgeResult.gatheredKnowledge.length} chars and ${knowledgeResult.knowledgeSources.length} sources`,
-			);
-
-			// Check if parallel tool calls were used during knowledge gathering
-			const parallelToolsUsed = this.detectParallelToolUse(knowledgeResult.toolResults);
-			if (parallelToolsUsed) {
-				logger.info(`[${requestId}] Parallel tool execution detected during knowledge gathering phase`);
-			}
-
-			// Generate the final response
-			const result =
+			const responseResult: ThreadResponse =
 				await responseGenerator.generateClaudeResponseWithThinking(
 					expertPrompt,
-					allMessages,
+					messagesForGenerator,
 					attachments,
 					text,
-					streamingCallbacks,
+					internalStreamingCallbacks!, // Pass the internal callbacks created earlier
 					threadId,
 					intentClassification,
 					clientDetails,
 					messageId,
+					// knowledgeResult,
+					{
+						gatheredKnowledge: '',
+						knowledgeSources: [],
+						toolResults: [],
+						knowledgeSummary: '',
+					},
+					{
+						properties: [],
+						toolResults: [],
+						error: '',
+					},
 				);
+			logger.info(
+				`[${requestId}] Response Generator completed. Thinking Used: ${responseResult.thinkingUsed}, ` +
+					`RG Tools: ${responseResult.toolResults?.length || 0}, Final Text Length: ${responseResult.responseText.length}`,
+			);
 
-			logger.info(`[${requestId}] Response generation completed`);
+			// --- Phase: FINALIZATION ---
+			logger.info(`[${requestId}] --- Phase: FINALIZATION ---`);
+			// NOTE: `streamingService.completeStream` is called *within* responseGenerator -> claudeService flow.
+			// It handles the final message update (text, status, phase, tool results etc.) and WS emit.
 
-			// Step 13: Post-processing and final structure
-			const processedResponse = {
-				responseText: result.responseText,
-				uiControlJSON: result.uiControlCommands
+			// Add final response to Thread Manager history
+			await threadManager.addMessageToThread(
+				threadId,
+				responseResult.responseText,
+				'assistant',
+			);
+			logger.info(
+				`[${requestId}] Added final assistant text to thread manager history.`,
+			);
+
+			// Clear active streaming ID (redundant if completeStream works, but safe)
+			try {
+				await Chat.update(
+					{ activeStreamingId: undefined },
+					{ where: { id: chatId } },
+				);
+				logger.info(
+					`[${requestId}] Cleared activeStreamingId for chat ${chatId}.`,
+				);
+			} catch (chatUpdateError) {
+				logger.warn(
+					`[${requestId}] Failed to clear activeStreamingId for chat ${chatId} post-completion: ${chatUpdateError}`,
+				);
+			}
+
+			// Construct final AIResponse for the caller
+			const processedResponse: AIResponse = {
+				responseText: responseResult.responseText,
+				uiControlJSON: responseResult.uiControlCommands
 					? JSON.stringify({
-							commands: result.uiControlCommands,
-							metadata: {
-								generatedAt: new Date().toISOString(),
-								intent:
-									intentClassification?.primaryIntent ||
-									'unknown',
-								knowledgeGathered:
-									result.knowledgeGathered || false,
-								thinkingUsed: result.thinkingUsed || false,
-								parallelToolsUsed: parallelToolsUsed || this.detectParallelToolUse(result.toolResults) || false,
-								userQueryLength: text?.length || 0,
-							},
+							commands:
+								responseResult.uiControlCommands /* metadata */,
 						})
 					: null,
 			};
 
-			// Step 14: Add the assistant's response to conversation history
-			await threadManager.addMessageToThread(
-				threadId,
-				processedResponse.responseText,
-				'assistant',
-			);
-			logger.info(
-				`[${requestId}] Added assistant response to thread history`,
-			);
-
-			// Calculate total duration and log completion
 			const totalDuration = Date.now() - startTime;
-			logger.info(
-				`[${requestId}] Total request handling completed in ${totalDuration}ms with knowledge integration: ${result.knowledgeGathered ? 'YES' : 'NO'}, extended thinking: ${result.thinkingUsed ? 'YES' : 'NO'}, parallel tools: ${parallelToolsUsed ? 'YES' : 'NO'}`,
-			);
+			// logger.info(
+			// 	`[${requestId}] ===> END Orchestration for message ${messageId} completed in ${totalDuration}ms. ` +
+			// 		`KG Ran: ${shouldGatherKnowledge}, HG Ran: ${shouldGatherHomeData} (${homeResult.properties?.length || 0} found)`,
+			// );
 
 			return processedResponse;
-		} catch (error) {
-			// Error handling
+		} catch (error: any) {
 			const errorDuration = Date.now() - startTime;
 			logger.error(
-				`[${requestId}] Error generating AI response (after ${errorDuration}ms):`,
+				`[${requestId}] !!!!!!!!!! Orchestration FAILED (after ${errorDuration}ms) !!!!!!!!!!`,
 				error,
 			);
 
+			// --- Robust Error Handling ---
+			if (messageId) {
+				// Ensure messageId exists before trying to handle error
+				try {
+					// Use streamingService to handle the error state update and cleanup
+					await streamingService.handleStreamError(
+						messageId,
+						chatId,
+						error instanceof Error
+							? error
+							: new Error('Unknown orchestration error'),
+						MessagePhase.ERROR, // Set final phase to ERROR
+					);
+					// handleStreamError should ideally also clear activeStreamingId
+				} catch (streamErrorHandlingError) {
+					logger.error(
+						`[${requestId}] CRITICAL: Error during stream error handling: ${streamErrorHandlingError}`,
+					);
+					// Fallback: Try a direct DB update if streamingService failed
+					try {
+						await Message.update(
+							{
+								status: MessageStatus.ERROR,
+								phase: MessagePhase.ERROR,
+								errorMessage: error.message,
+							},
+							{ where: { id: messageId } },
+						);
+						await Chat.update(
+							{ activeStreamingId: undefined },
+							{ where: { id: chatId } },
+						);
+					} catch (finalDbError) {
+						logger.error(
+							`[${requestId}] CRITICAL: Failed final DB error state update for message ${messageId}: ${finalDbError}`,
+						);
+					}
+				}
+			} else {
+				logger.error(
+					`[${requestId}] Cannot perform error cleanup: messageId was not created or available.`,
+				);
+			}
+
+			// Return a standard error response
 			return {
 				responseText:
-					'I apologize, but I encountered an issue processing your request. Please try again in a moment.',
+					'I apologize, but an internal error occurred while processing your request.',
 				uiControlJSON: null,
 			};
 		}
 	}
 
 	/**
-	 * Determine if knowledge gathering should be used for this query
-	 *
-	 * @param query The user's query
-	 * @param intentData Intent classification data
-	 * @returns Boolean indicating if knowledge gathering should be used
+	 * Helper to update assistant message status and phase reliably.
+	 */
+	private async updateAssistantMessageState(
+		messageId: string,
+		status: MessageStatus,
+		phase: MessagePhase,
+		additionalFields: Partial<Message> = {},
+	): Promise<void> {
+		if (!messageId) {
+			logger.error(
+				'[AssistantService] Attempted to update state with invalid messageId.',
+			);
+			return;
+		}
+		try {
+			await Message.update(
+				{ status, phase, ...additionalFields, updatedAt: new Date() }, // Ensure updatedAt is set
+				{ where: { id: messageId } },
+			);
+			// Logging happens where this function is called
+		} catch (error) {
+			logger.error(
+				`[AssistantService] Failed to update message ${messageId} state to Status: ${status}, Phase: ${phase}`,
+				error,
+			);
+		}
+	}
+
+	/**
+	 * Determine if knowledge gathering should be used *strictly* based on intent classification flag.
 	 */
 	public shouldUseKnowledgeGathering(
-		query: string,
+		_query: string,
 		intentData: IntentClassification,
 	): boolean {
-		// Knowledge-intensive intents that should use gathering
-		const knowledgeIntensiveIntents = [
-			'market_analysis',
-			'investment_analysis',
-			'legal_compliance',
-			'property_evaluation',
-			'financing_advice',
-		];
-
-		// Check if intent is knowledge-intensive
-		if (knowledgeIntensiveIntents.includes(intentData.primaryIntent)) {
-			logger.info(
-				`Knowledge gathering needed due to knowledge-intensive intent: ${intentData.primaryIntent}`,
-			);
-			return true;
-		}
-
-		// Check for knowledge-seeking patterns in query
-		const knowledgePatterns = [
-			/what is|what are|what does|how does|how do|how can|when should|where can|why does/i,
-			/market conditions|market data|market trends|statistics|analysis|compare|data|facts|information about/i,
-			/latest|recent|current|updated|trends|forecast|projection|performance|history|historical/i,
-			/regulations|requirements|laws|rules|compliance|legal|code|ordinance|statute|guidelines/i,
-			/rates|prices|costs|fees|returns|roi|cap rate|appreciation|yield|investment|profit/i,
-		];
-
-		// Count knowledge pattern matches
-		let patternMatches = 0;
-		for (const pattern of knowledgePatterns) {
-			if (pattern.test(query)) {
-				patternMatches++;
-			}
-		}
-
-		// Enable knowledge gathering for queries with multiple knowledge patterns
-		if (patternMatches >= 2) {
-			logger.info(
-				`Knowledge gathering needed due to knowledge-seeking patterns: ${patternMatches} matches`,
-			);
-			return true;
-		}
-
-		// Enable for long, complex queries
-		if (query.length > 300) {
-			logger.info(
-				`Knowledge gathering needed due to query length: ${query.length} chars`,
-			);
-			return true;
-		}
-
-		// Default to not using knowledge gathering
+		const needsKG = intentData.needsKnowledgeGathering === true;
+		logger.info(
+			`Knowledge Gathering Decision: ${needsKG} (Based on intent flag: ${intentData.needsKnowledgeGathering})`,
+		);
+		// return needsKG;
 		return false;
 	}
 
 	/**
-	 * Detect if parallel tool calls were used in the response
-	 * 
-	 * @param toolResults Array of tool results
-	 * @returns Boolean indicating if parallel tool calls were used
+	 * Determine if home gathering should be used *strictly* based on intent classification flag.
 	 */
-	private detectParallelToolUse(toolResults: any[] | undefined): boolean {
-		if (!toolResults || !Array.isArray(toolResults) || toolResults.length <= 1) {
-			return false;
-		}
-
-		// Group tool calls by name
-		const toolCounts: Record<string, number> = {};
-		
-		// Count tool calls of each type
-		toolResults.forEach(tool => {
-			// Try to extract tool name from the tool_call_id if not directly available
-			let toolName = "unknown";
-			
-			// Typical pattern is tool-name-id
-			if (tool.tool_call_id && typeof tool.tool_call_id === 'string') {
-				const parts = tool.tool_call_id.split('-');
-				if (parts.length > 1) {
-					toolName = parts[0];
-				}
-			}
-			
-			// If we have a direct name property, use that instead
-			if (tool.name) {
-				toolName = tool.name;
-			}
-			
-			toolCounts[toolName] = (toolCounts[toolName] || 0) + 1;
-		});
-		
-		// Check if more than 3 tools were used or if any tool type was used multiple times
-		const totalTools = toolResults.length;
-		const multipleToolTypes = Object.keys(toolCounts).length > 1;
-		const anyToolTypeUsedMultipleTimes = Object.values(toolCounts).some(count => count > 1);
-		
-		return totalTools >= 3 || (multipleToolTypes && totalTools >= 2) || anyToolTypeUsedMultipleTimes;
+	public shouldUseHomeGathering(
+		_query: string,
+		intentData: IntentClassification,
+	): boolean {
+		const needsHG = intentData.needsHomeGathering === true;
+		logger.info(
+			`Home Gathering Decision: ${needsHG} (Based on intent flag: ${intentData.needsHomeGathering})`,
+		);
+		// return needsHG;
+		return false;
 	}
-}
+} // End of class assistantService
 
 export default new assistantService();

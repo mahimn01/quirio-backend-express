@@ -6,11 +6,7 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import logger from '../../lib/logger';
-import {
-	ClaudeToolCall,
-	ClaudeResponse,
-	StreamingOptions,
-} from './types';
+import { ClaudeToolCall, ClaudeResponse, StreamingOptions } from './types';
 import { LIORA_SYSTEM_PROMPT } from './prompts/systemPrompt';
 import { Message as MessageModel } from '../../models/message.model';
 import { v4 as uuidv4 } from 'uuid';
@@ -46,6 +42,7 @@ export class ClaudeService {
 	private streamTimeout: number;
 	private contentBlocksMap = new Map<string, any>();
 	private toolCallsMap = new Map<string, any>(); // Map to track all tool calls in the current request
+    private latestThinkingSignature?: string;
 
 	// Pattern library for complex query detection to determine when to use extended thinking
 	private complexQueryPatterns = {
@@ -112,6 +109,10 @@ export class ClaudeService {
 			);
 		}
 	}
+
+	getLatestThinkingSignature(): string | undefined {
+        return this.latestThinkingSignature;
+    }
 
 	/**
 	 * Parse environment variable to integer with fallback
@@ -277,8 +278,8 @@ export class ClaudeService {
 		options: StreamingOptions = {},
 	): Promise<ClaudeResponse> {
 		const {
-			onStart = () => { },
-			onChunk = () => { },
+			onStart = () => {},
+			onChunk = () => {},
 			onContentBlock = (contentBlock: any) => {
 				// Track positions for tool use blocks
 				if (contentBlock.type === 'tool_use') {
@@ -289,7 +290,10 @@ export class ClaudeService {
 					};
 
 					// Keep track of tool calls and their positions
-					this.toolCallsMap.set(contentBlock.id, toolCallWithPosition);
+					this.toolCallsMap.set(
+						contentBlock.id,
+						toolCallWithPosition,
+					);
 
 					// Notify via callback
 					if (options.onContentBlock) {
@@ -314,13 +318,29 @@ export class ClaudeService {
 				}
 			},
 
-			onToolCallUpdate = () => { },
-			onToolCallComplete = () => { },
-			onComplete = () => { },
-			onError = () => { },
-			onThinkingProgress = () => { }, // Callback for thinking progress
-			onThinkingChunk = () => { }, // Callback for thinking content chunks
-			messageId = '',
+			onToolCallUpdate = () => {},
+			onToolCallComplete = () => {},
+			onComplete = () => {},
+			onError = () => {},
+			onThinkingProgress = () => {}, // Callback for thinking progress
+			onThinkingChunk = (chunk, fullThinking, signature) => {
+				logger.debug(`[${requestId}] Received thinking chunk${signature ? ' with signature' : ''}. Chunk length: ${chunk.length}`);
+				let thinkingContentBuffer = fullThinking; // Keep track of full thinking content
+			
+				// CRITICAL: Store the signature if provided
+				if (typeof signature === 'string' && signature.trim().length > 0) {
+					let thinkingSignatureBuffer = signature;
+					logger.debug(`[${requestId}] Updated thinkingSignatureBuffer with value: ${signature.substring(0, 20)}...`);
+				} else if (signature !== undefined) {
+					logger.warn(`[${requestId}] Received non-string signature: ${typeof signature}`);
+				}
+			
+				// Call original callback PASSING THE SIGNATURE
+				if (options.onThinkingChunk) {
+					options.onThinkingChunk(chunk, fullThinking, signature);
+				}
+			},
+						messageId = '',
 			enableExtendedThinking = false,
 			thinkingBudget: initialThinkingBudget = 16000,
 		} = options;
@@ -372,11 +392,16 @@ export class ClaudeService {
 		if (params.tools && params.tools.length > 0) {
 			// Check if the last message hints at a complex query needing multiple tools
 			const lastMessage = params.messages[params.messages.length - 1];
-			const lastMessageContent = typeof lastMessage?.content === 'string'
-				? lastMessage.content
-				: Array.isArray(lastMessage?.content)
-					? lastMessage.content.map((c: any) => typeof c === 'string' ? c : '').join(' ')
-					: '';
+			const lastMessageContent =
+				typeof lastMessage?.content === 'string'
+					? lastMessage.content
+					: Array.isArray(lastMessage?.content)
+						? lastMessage.content
+								.map((c: any) =>
+									typeof c === 'string' ? c : '',
+								)
+								.join(' ')
+						: '';
 
 			// Add parallel tool use instructions to system message if query is complex
 			if (this.isComplexQueryNeedingMultipleTools(lastMessageContent)) {
@@ -394,7 +419,9 @@ export class ClaudeService {
 
 				params.system = `${params.system}\n\n${parallelToolInstructions}`;
 
-				logger.info(`Added parallel tool use instructions to system message for request ${requestId}`);
+				logger.info(
+					`Added parallel tool use instructions to system message for request ${requestId}`,
+				);
 			}
 		}
 		// Setup extended thinking if enabled
@@ -584,32 +611,32 @@ export class ClaudeService {
 										id: event.content_block.id,
 										// Additional properties depend on block type
 										...(event.content_block.type ===
-											'tool_use'
+										'tool_use'
 											? {
-												name: event.content_block
-													.name,
-												input: {},
-												status: 'starting',
-											}
+													name: event.content_block
+														.name,
+													input: {},
+													status: 'starting',
+												}
 											: {}),
 										...(event.content_block.type ===
-											'thinking'
+										'thinking'
 											? {
-												thinking: '',
-												signature: '',
-											}
+													thinking: '',
+													signature: '',
+												}
 											: {}),
 										...(event.content_block.type ===
-											'redacted_thinking'
+										'redacted_thinking'
 											? {
-												redacted_thinking: '',
-												signature: '',
-											}
+													redacted_thinking: '',
+													signature: '',
+												}
 											: {}),
 										...(event.content_block.type === 'text'
 											? {
-												text: '',
-											}
+													text: '',
+												}
 											: {}),
 									},
 								);
@@ -618,18 +645,21 @@ export class ClaudeService {
 								onContentBlock({
 									...event.content_block,
 									index: event.index,
-								})
+								});
 
 								// For tool use blocks, add to the tool calls map for parallel tracking
 								if (event.content_block.type === 'tool_use') {
-									this.toolCallsMap.set(event.content_block.id, {
-										id: event.content_block.id,
-										name: event.content_block.name,
-										input: {},
-										status: 'starting',
-										type: 'tool_use',
-										startTime: Date.now(),
-									});
+									this.toolCallsMap.set(
+										event.content_block.id,
+										{
+											id: event.content_block.id,
+											name: event.content_block.name,
+											input: {},
+											status: 'starting',
+											type: 'tool_use',
+											startTime: Date.now(),
+										},
+									);
 
 									logger.info(
 										`Tool use block started: ${event.content_block.name} for request ${requestId}`,
@@ -643,8 +673,9 @@ export class ClaudeService {
 										type: 'tool_use',
 										status: 'starting',
 									});
-								}
-								else if (event.content_block.type === 'thinking') {
+								} else if (
+									event.content_block.type === 'thinking'
+								) {
 									logger.info(
 										`Thinking block started for request ${requestId}`,
 									);
@@ -678,9 +709,12 @@ export class ClaudeService {
 								break;
 
 							case 'content_block_delta':
-								const delta = event.delta as Record<string, any>;
+								const delta = event.delta as Record<
+									string,
+									any
+								>;
 								const blockId = event.content_block?.id; // Prefer ID if available
-								const blockIndex = event.index;         // Use index as fallback
+								const blockIndex = event.index; // Use index as fallback
 
 								// --- Text Delta Handling ---
 								if (delta.type === 'text_delta') {
@@ -688,26 +722,53 @@ export class ClaudeService {
 									if (textContent) {
 										// --- Update internal contentBlocksMap ---
 										let blockUpdated = false;
-										let targetBlockId: string | undefined = undefined;
+										let targetBlockId: string | undefined =
+											undefined;
 
 										// 1. Try finding block by ID
 										if (blockId) {
-											const block = this.contentBlocksMap.get(blockId);
-											if (block && block.type === 'text') {
-												block.text = (block.text || '') + textContent;
-												this.contentBlocksMap.set(blockId, block);
+											const block =
+												this.contentBlocksMap.get(
+													blockId,
+												);
+											if (
+												block &&
+												block.type === 'text'
+											) {
+												block.text =
+													(block.text || '') +
+													textContent;
+												this.contentBlocksMap.set(
+													blockId,
+													block,
+												);
 												blockUpdated = true;
 												targetBlockId = blockId;
 											}
 										}
 
 										// 2. Try finding block by Index if ID didn't work or wasn't present
-										if (!blockUpdated && blockIndex !== undefined) {
+										if (
+											!blockUpdated &&
+											blockIndex !== undefined
+										) {
 											// Iterate to find the block with the matching index and type
-											for (const [id, block] of this.contentBlocksMap.entries()) {
-												if (block.index === blockIndex && block.type === 'text') {
-													block.text = (block.text || '') + textContent;
-													this.contentBlocksMap.set(id, block);
+											for (const [
+												id,
+												block,
+											] of this.contentBlocksMap.entries()) {
+												if (
+													block.index ===
+														blockIndex &&
+													block.type === 'text'
+												) {
+													block.text =
+														(block.text || '') +
+														textContent;
+													this.contentBlocksMap.set(
+														id,
+														block,
+													);
 													blockUpdated = true;
 													targetBlockId = id;
 													break; // Found and updated
@@ -722,7 +783,10 @@ export class ClaudeService {
 											);
 										} else if (targetBlockId) {
 											// Log successful update for debugging
-											const currentLength = this.contentBlocksMap.get(targetBlockId)?.text?.length || 0;
+											const currentLength =
+												this.contentBlocksMap.get(
+													targetBlockId,
+												)?.text?.length || 0;
 											logger.debug(
 												`Updated text block ${targetBlockId} (Index: ${blockIndex ?? 'N/A'}) with ${textContent.length} chars, now at ${currentLength} total`,
 											);
@@ -733,11 +797,21 @@ export class ClaudeService {
 										// Find the most recently added text block to provide context for accumulation if needed,
 										// but the primary callback argument is the delta chunk itself.
 										let accumulatedTextContext = '';
-										const lastTextChunkBlock = targetBlockId ? this.contentBlocksMap.get(targetBlockId) : undefined;
-										if (lastTextChunkBlock?.type === 'text') {
-											accumulatedTextContext = lastTextChunkBlock.text;
+										const lastTextChunkBlock = targetBlockId
+											? this.contentBlocksMap.get(
+													targetBlockId,
+												)
+											: undefined;
+										if (
+											lastTextChunkBlock?.type === 'text'
+										) {
+											accumulatedTextContext =
+												lastTextChunkBlock.text;
 										}
-										onChunk(textContent, accumulatedTextContext); // Pass current chunk and the block's total text so far
+										onChunk(
+											textContent,
+											accumulatedTextContext,
+										); // Pass current chunk and the block's total text so far
 									}
 								}
 								// --- Thinking Delta Handling ---
@@ -746,15 +820,61 @@ export class ClaudeService {
 									const thinkingText = delta.thinking || '';
 									if (thinkingText) {
 										activeThinkingBlock += thinkingText;
-										totalThinkingChars += thinkingText.length;
+										totalThinkingChars +=
+											thinkingText.length;
 
-										logger.debug(`CLAUDE THINKING CHUNK: ${thinkingText}`);
-
-										// Call thinking chunk callback with new content
-										onThinkingChunk(
-											thinkingText,
-											activeThinkingBlock,
+										logger.debug(
+											`CLAUDE THINKING CHUNK: ${thinkingText}`,
 										);
+
+										// Retrieve the current signature stored for THIS block ID from the map
+										const blockData =
+											this.contentBlocksMap.get(blockId);
+										let currentBlockSignature:
+											| string
+											| undefined = blockData?.signature;
+
+										// Check if THIS delta ALSO contains a signature (might be initial or update)
+										if (delta.signature) {
+											logger.debug(
+												`Signature found *within* thinking_delta for ${blockId}: ${delta.signature}`,
+											);
+											// Update the block map immediately if the delta provides it
+											if (blockData) {
+												blockData.signature =
+													delta.signature;
+												this.contentBlocksMap.set(
+													blockId,
+													blockData,
+												);
+												currentBlockSignature =
+													delta.signature; // Use the latest one received
+											}
+										}
+
+										logger.debug(
+											`Calling onThinkingChunk for block ${blockId} with signature: ${currentBlockSignature}.`,
+										);
+
+										// Pass the signature currently known for this block
+										if (options.onThinkingChunk) {
+											options.onThinkingChunk(
+												thinkingText,
+												activeThinkingBlock, // Pass accumulated content for THIS block
+												currentBlockSignature, // Pass signature associated with the block
+											);
+										}
+
+										// Additionally, if we got a signature in this delta and onSignatureUpdate exists, call it directly
+										if (
+											delta.signature &&
+											options.onSignatureUpdate
+										) {
+											options.onSignatureUpdate(
+												blockId,
+												delta.signature,
+											);
+										}
 
 										// Update thinking progress (estimate progress based on thinking size)
 										const now = Date.now();
@@ -766,15 +886,20 @@ export class ClaudeService {
 											thinkingProgress = Math.min(
 												95,
 												5 +
-												Math.floor(
-													totalThinkingChars / 100,
-												),
+													Math.floor(
+														totalThinkingChars /
+															100,
+													),
 											);
 											this.updateThinkingStatus(
 												messageId,
 												'thinking_in_progress',
 												thinkingProgress,
-											).catch(err => logger.warn(`Failed background status update: ${err}`));
+											).catch((err) =>
+												logger.warn(
+													`Failed background status update: ${err}`,
+												),
+											);
 
 											onThinkingProgress({
 												progress: thinkingProgress,
@@ -786,46 +911,119 @@ export class ClaudeService {
 									}
 								}
 								// --- Signature Delta Handling ---
+								// In claudeService.ts, update the signature_delta handling
 								else if (delta.type === 'signature_delta') {
-									// Store signature for thinking blocks (needed for multi-turn conversations)
-									if (blockId) { // Ensure blockId exists
-										const block = this.contentBlocksMap.get(blockId);
-										if (block && (block.type === 'thinking' || block.type === 'redacted_thinking')) {
+									// This explicitly handles signatures arriving separately.
+									if (blockId) {
+										const block =
+											this.contentBlocksMap.get(blockId);
+										if (
+											block &&
+											(block.type === 'thinking' ||
+												block.type ===
+													'redacted_thinking')
+										) {
+											// IMPORTANT: Make sure to properly set (not append) the signature
+											// If the API expects a complete signature token, don't append partial ones
 											block.signature =
-												(block.signature || '') +
-												(delta.signature || '');
-											this.contentBlocksMap.set(blockId, block);
+												delta.signature || '';
+											this.contentBlocksMap.set(
+												blockId,
+												block,
+											);
 											logger.debug(
-												`Received signature delta for block ${blockId}`,
+												`Stored/Updated signature on block ${blockId} via signature_delta: ${block.signature}`,
+											);
+
+											// CRITICAL FIX: Check if the callback exists before calling it
+											if (options.onSignatureUpdate) {
+												options.onSignatureUpdate(
+													blockId,
+													block.signature,
+												);
+											} else {
+												// Alternative: Pass signature through thinking chunk callback as fallback
+												if (
+													options.onThinkingChunk &&
+													block.thinking
+												) {
+													// Re-send the full thinking content with the latest signature
+													options.onThinkingChunk(
+														'',
+														block.thinking,
+														block.signature,
+													);
+													logger.debug(
+														`No onSignatureUpdate callback available, used onThinkingChunk as fallback for signature`,
+													);
+												} else {
+													logger.warn(
+														`Unable to deliver signature update - no appropriate callbacks registered`,
+													);
+												}
+											}
+										} else {
+											logger.warn(
+												`Received signature_delta for non-thinking block or unknown blockId: ${blockId}`,
 											);
 										}
+									} else {
+										logger.warn(
+											'Received signature_delta without blockId.',
+										);
 									}
-								}
-								// --- Tool Input Delta Handling ---
+								} // --- Tool Input Delta Handling ---
 								else if (delta.type === 'input_json_delta') {
 									const inputChunk = delta.partial_json || '';
 									if (inputChunk) {
 										// --- Update internal contentBlocksMap ---
 										let blockUpdated = false;
-										let targetBlockId: string | undefined = undefined;
+										let targetBlockId: string | undefined =
+											undefined;
 
 										// 1. Try finding block by ID
 										if (blockId) {
-											const block = this.contentBlocksMap.get(blockId);
-											if (block && block.type === 'tool_use') {
-												block.partialInputString = (block.partialInputString || '') + inputChunk;
-												this.contentBlocksMap.set(blockId, block);
+											const block =
+												this.contentBlocksMap.get(
+													blockId,
+												);
+											if (
+												block &&
+												block.type === 'tool_use'
+											) {
+												block.partialInputString =
+													(block.partialInputString ||
+														'') + inputChunk;
+												this.contentBlocksMap.set(
+													blockId,
+													block,
+												);
 												blockUpdated = true;
 												targetBlockId = blockId;
 											}
 										}
 
 										// 2. Try finding block by Index if ID didn't work or wasn't present
-										if (!blockUpdated && blockIndex !== undefined) {
-											for (const [id, block] of this.contentBlocksMap.entries()) {
-												if (block.index === blockIndex && block.type === 'tool_use') {
-													block.partialInputString = (block.partialInputString || '') + inputChunk;
-													this.contentBlocksMap.set(id, block);
+										if (
+											!blockUpdated &&
+											blockIndex !== undefined
+										) {
+											for (const [
+												id,
+												block,
+											] of this.contentBlocksMap.entries()) {
+												if (
+													block.index ===
+														blockIndex &&
+													block.type === 'tool_use'
+												) {
+													block.partialInputString =
+														(block.partialInputString ||
+															'') + inputChunk;
+													this.contentBlocksMap.set(
+														id,
+														block,
+													);
 													blockUpdated = true;
 													targetBlockId = id;
 													break; // Found and updated
@@ -834,11 +1032,22 @@ export class ClaudeService {
 										}
 
 										// Matching update to the tool calls map
-										if (targetBlockId && this.toolCallsMap.has(targetBlockId)) {
-											const toolCall = this.toolCallsMap.get(targetBlockId);
-											toolCall.partialInputString = (toolCall.partialInputString || '') + inputChunk;
+										if (
+											targetBlockId &&
+											this.toolCallsMap.has(targetBlockId)
+										) {
+											const toolCall =
+												this.toolCallsMap.get(
+													targetBlockId,
+												);
+											toolCall.partialInputString =
+												(toolCall.partialInputString ||
+													'') + inputChunk;
 											toolCall.status = 'in_progress';
-											this.toolCallsMap.set(targetBlockId, toolCall);
+											this.toolCallsMap.set(
+												targetBlockId,
+												toolCall,
+											);
 										}
 
 										// 3. Log if block couldn't be reliably identified
@@ -847,23 +1056,38 @@ export class ClaudeService {
 												`Could not find target tool_use block for input delta. ID: ${blockId}, Index: ${blockIndex}. Input delta might be orphaned. Content: "${inputChunk.substring(0, 50)}..."`,
 											);
 										} else if (targetBlockId) {
-											logger.debug(`Updated tool_use block ${targetBlockId} with input chunk: ${inputChunk.length} chars`);
+											logger.debug(
+												`Updated tool_use block ${targetBlockId} with input chunk: ${inputChunk.length} chars`,
+											);
 										}
 
 										// --- Trigger onToolCallUpdate callback ---
 										// Find the block again to pass context if needed, but the primary argument is the chunk
-										const toolBlock = targetBlockId ? this.contentBlocksMap.get(targetBlockId) : undefined;
-										if (toolBlock && toolBlock.type === 'tool_use') {
-											const toolCallUpdate: ClaudeToolCall = {
-												id: toolBlock.id || String(toolBlock.index), // Provide ID
-												name: toolBlock.name || '', // Name should be known from content_block_start
-												input: {}, // Input is partial, pass chunk separately? Or let caller accumulate? Let's pass the chunk.
-												type: 'tool_use',
-												status: 'in_progress',
-												// Add partial input chunk for the callback consumer
-												partialInputChunk: inputChunk,
-												accumulatedInput: toolBlock.partialInputString || '',
-											};
+										const toolBlock = targetBlockId
+											? this.contentBlocksMap.get(
+													targetBlockId,
+												)
+											: undefined;
+										if (
+											toolBlock &&
+											toolBlock.type === 'tool_use'
+										) {
+											const toolCallUpdate: ClaudeToolCall =
+												{
+													id:
+														toolBlock.id ||
+														String(toolBlock.index), // Provide ID
+													name: toolBlock.name || '', // Name should be known from content_block_start
+													input: {}, // Input is partial, pass chunk separately? Or let caller accumulate? Let's pass the chunk.
+													type: 'tool_use',
+													status: 'in_progress',
+													// Add partial input chunk for the callback consumer
+													partialInputChunk:
+														inputChunk,
+													accumulatedInput:
+														toolBlock.partialInputString ||
+														'',
+												};
 											onToolCallUpdate(toolCallUpdate);
 										}
 									}
@@ -874,12 +1098,22 @@ export class ClaudeService {
 								// No changes needed here specifically for text delta, but ensure thinking block logic is correct
 								const stoppedBlockId = event.content_block?.id;
 								const stoppedBlockIndex = event.index;
-								const stoppedBlock = stoppedBlockId ? this.contentBlocksMap.get(stoppedBlockId) : undefined;
+								const stoppedBlock = stoppedBlockId
+									? this.contentBlocksMap.get(stoppedBlockId)
+									: undefined;
 
 								// Check if this is a thinking block that's completed
-								if (stoppedBlock && stoppedBlock.type === 'thinking' && messageId && enableExtendedThinking) {
-									if (activeThinkingBlock) { // Ensure we have active content for this block
-										thinkingContent.push(activeThinkingBlock);
+								if (
+									stoppedBlock &&
+									stoppedBlock.type === 'thinking' &&
+									messageId &&
+									enableExtendedThinking
+								) {
+									if (activeThinkingBlock) {
+										// Ensure we have active content for this block
+										thinkingContent.push(
+											activeThinkingBlock,
+										);
 										logger.debug(
 											`COMPLETE THINKING BLOCK:\n${activeThinkingBlock}\n${'='.repeat(80)}`,
 										);
@@ -899,7 +1133,8 @@ export class ClaudeService {
 											progress: thinkingProgress,
 											status: 'thinking_block_complete',
 											totalChars: totalThinkingChars,
-											completedBlocks: thinkingContent.length,
+											completedBlocks:
+												thinkingContent.length,
 										});
 
 										// Reset active thinking block for the next potential one
@@ -907,39 +1142,65 @@ export class ClaudeService {
 									}
 								}
 								// Check if this is a tool use block that's completed (final input parsing happens later in extractResponseContent)
-								else if (stoppedBlock && stoppedBlock.type === 'tool_use') {
-									logger.info(`Tool use block ${stoppedBlockId || stoppedBlockIndex} stopped.`);
+								else if (
+									stoppedBlock &&
+									stoppedBlock.type === 'tool_use'
+								) {
+									logger.info(
+										`Tool use block ${stoppedBlockId || stoppedBlockIndex} stopped.`,
+									);
 									// Mark status as potentially ready for execution?
 									stoppedBlock.status = 'input_complete'; // Custom status to indicate stream end
 									if (stoppedBlockId) {
-										this.contentBlocksMap.set(stoppedBlockId, stoppedBlock);
+										this.contentBlocksMap.set(
+											stoppedBlockId,
+											stoppedBlock,
+										);
 
 										// Update the tool calls map as well
-										if (this.toolCallsMap.has(stoppedBlockId)) {
-											const toolCall = this.toolCallsMap.get(stoppedBlockId);
+										if (
+											this.toolCallsMap.has(
+												stoppedBlockId,
+											)
+										) {
+											const toolCall =
+												this.toolCallsMap.get(
+													stoppedBlockId,
+												);
 											toolCall.status = 'input_complete';
 
 											// Try to parse the complete input if possible
 											if (toolCall.partialInputString) {
 												try {
-													toolCall.input = JSON.parse(toolCall.partialInputString);
-													logger.debug(`Successfully parsed complete input for tool ${toolCall.name}`);
+													toolCall.input = JSON.parse(
+														toolCall.partialInputString,
+													);
+													logger.debug(
+														`Successfully parsed complete input for tool ${toolCall.name}`,
+													);
 												} catch (error) {
-													logger.error(`Failed to parse input for tool ${toolCall.name}: ${error}`);
+													logger.error(
+														`Failed to parse input for tool ${toolCall.name}: ${error}`,
+													);
 													toolCall.input = {}; // Reset to empty if parse fails
 												}
 											}
 
-											this.toolCallsMap.set(stoppedBlockId, toolCall);
+											this.toolCallsMap.set(
+												stoppedBlockId,
+												toolCall,
+											);
 
 											// fire onToolCallComplete so StreamingService can record final tool call
-											const finalToolCall = this.toolCallsMap.get(stoppedBlockId)!;
+											const finalToolCall =
+												this.toolCallsMap.get(
+													stoppedBlockId,
+												)!;
 											onToolCallComplete(finalToolCall);
 										}
 									}
 								}
 								break; // End of content_block_stop case
-
 
 							case 'message_delta':
 								// Update usage stats
@@ -964,8 +1225,12 @@ export class ClaudeService {
 									// *** START OF FIX ***
 									// Check if there's pending content in the active block when the message stops
 									if (activeThinkingBlock) {
-										logger.debug(`Pushing final activeThinkingBlock content to thinkingContent array before saving.`);
-										thinkingContent.push(activeThinkingBlock);
+										logger.debug(
+											`Pushing final activeThinkingBlock content to thinkingContent array before saving.`,
+										);
+										thinkingContent.push(
+											activeThinkingBlock,
+										);
 										// Optionally clear it, though it's about to go out of scope anyway
 										// activeThinkingBlock = '';
 									}
@@ -999,14 +1264,19 @@ export class ClaudeService {
 										);
 									} else {
 										// Handle case where usage might be missing (less likely but good practice)
-										logger.warn(`[${requestId}] Output token usage missing in message_stop event.`);
-										await MessageModel.update( // Add await here
+										logger.warn(
+											`[${requestId}] Output token usage missing in message_stop event.`,
+										);
+										await MessageModel.update(
+											// Add await here
 											{
-												hasSafetyRedactions: hasSafetyRedactions,
+												hasSafetyRedactions:
+													hasSafetyRedactions,
 												thinkingCompletedAt: new Date(),
-												thinkingStatus: 'thinking_complete',
+												thinkingStatus:
+													'thinking_complete',
 											},
-											{ where: { id: messageId } }
+											{ where: { id: messageId } },
 										);
 									}
 
@@ -1043,7 +1313,9 @@ export class ClaudeService {
 
 					// Additional logging for parallel tool calls if any
 					if (this.toolCallsMap.size > 0) {
-						logger.info(`Generated ${this.toolCallsMap.size} parallel tool calls in this response`);
+						logger.info(
+							`Generated ${this.toolCallsMap.size} parallel tool calls in this response`,
+						);
 					}
 
 					// Call onComplete callback
@@ -1133,9 +1405,9 @@ export class ClaudeService {
 	 * This helps decide when to add parallel tool instructions to the system message
 	 */
 	/**
- * Determine if a query likely needs multiple tool calls
- * This helps decide when to add parallel tool instructions to the system message
- */
+	 * Determine if a query likely needs multiple tool calls
+	 * This helps decide when to add parallel tool instructions to the system message
+	 */
 	private isComplexQueryNeedingMultipleTools(query: string): boolean {
 		if (!query) return false;
 
@@ -1217,8 +1489,8 @@ export class ClaudeService {
 		);
 
 		// Track all text blocks for proper reconstruction
-		const textBlocks: { index: number, text: string, id: string }[] = [];
-		const toolBlocks: { index: number, tool: any, id: string }[] = [];
+		const textBlocks: { index: number; text: string; id: string }[] = [];
+		const toolBlocks: { index: number; tool: any; id: string }[] = [];
 
 		// First pass - separate text and tool blocks while preserving order
 		for (const [blockId, block] of sortedBlockEntries) {
@@ -1228,7 +1500,7 @@ export class ClaudeService {
 				textBlocks.push({
 					index: block.index || 0,
 					text: block.text || '',
-					id: blockId
+					id: blockId,
 				});
 			} else if (block.type === 'tool_use') {
 				let parsedInput = {};
@@ -1240,7 +1512,10 @@ export class ClaudeService {
 						logger.error(
 							`Failed to parse tool input for block ${blockId}. Error: ${error}`,
 						);
-						parsedInput = { _parsing_error: `Failed to parse input: ${error}`, _raw_input: block.partialInputString };
+						parsedInput = {
+							_parsing_error: `Failed to parse input: ${error}`,
+							_raw_input: block.partialInputString,
+						};
 					}
 				}
 
@@ -1253,13 +1528,15 @@ export class ClaudeService {
 						input: parsedInput,
 						status: block.status,
 					},
-					id: blockId
+					id: blockId,
 				});
 			}
 		}
 
 		// Second pass - reconstruction in order
-		const allBlocks = [...textBlocks, ...toolBlocks].sort((a, b) => a.index - b.index);
+		const allBlocks = [...textBlocks, ...toolBlocks].sort(
+			(a, b) => a.index - b.index,
+		);
 
 		for (const block of allBlocks) {
 			if ('text' in block) {
@@ -1309,11 +1586,13 @@ export class ClaudeService {
 	/**
 	 * Update thinking content in the database
 	 */
-	private async updateThinkingContent( // Ensure this function is async
+	private async updateThinkingContent(
+		// Ensure this function is async
 		messageId: string,
 		content: string,
 		progress: number,
-	): Promise<void> { // Add return type Promise<void>
+	): Promise<void> {
+		// Add return type Promise<void>
 		try {
 			logger.info(
 				`Saving ${content.length} chars of thinking content to message ${messageId}`,
@@ -1324,10 +1603,13 @@ export class ClaudeService {
 					`Thinking content preview: ${preview}${content.length > 100 ? '...' : ''}`,
 				);
 			} else {
-				logger.warn(`Attempting to save 0 chars of thinking content for message ${messageId}.`);
+				logger.warn(
+					`Attempting to save 0 chars of thinking content for message ${messageId}.`,
+				);
 			}
 
-			await MessageModel.update( // Ensure await is used
+			await MessageModel.update(
+				// Ensure await is used
 				{
 					thinkingContent: content,
 					thinkingProgress: progress,
@@ -1353,7 +1635,7 @@ export class ClaudeService {
 	/**
 	 * Extract tool calls from Claude response content
 	 * Enhanced to better handle multiple parallel tool calls
-	 * 
+	 *
 	 * @param content Response content array
 	 * @returns Array of tool calls
 	 */
@@ -1366,7 +1648,9 @@ export class ClaudeService {
 			// Extract tool calls using custom type guard
 			const toolCalls = content
 				.filter(
-					(block): block is ClaudeToolCall => // Use custom type guard
+					(
+						block,
+					): block is ClaudeToolCall => // Use custom type guard
 						block !== null &&
 						typeof block === 'object' &&
 						block.type === 'tool_use' &&
@@ -1383,15 +1667,22 @@ export class ClaudeService {
 
 			// Log details about parallel tool calls for analytics
 			if (toolCalls.length > 1) {
-				logger.info(`Extracted ${toolCalls.length} parallel tool calls from Claude response`);
+				logger.info(
+					`Extracted ${toolCalls.length} parallel tool calls from Claude response`,
+				);
 
 				// Group tools by type for better understanding of parallel call patterns
-				const toolsByName = toolCalls.reduce((acc, tool) => {
-					acc[tool.name] = (acc[tool.name] || 0) + 1;
-					return acc;
-				}, {} as Record<string, number>);
+				const toolsByName = toolCalls.reduce(
+					(acc, tool) => {
+						acc[tool.name] = (acc[tool.name] || 0) + 1;
+						return acc;
+					},
+					{} as Record<string, number>,
+				);
 
-				logger.debug(`Tool call distribution: ${JSON.stringify(toolsByName)}`);
+				logger.debug(
+					`Tool call distribution: ${JSON.stringify(toolsByName)}`,
+				);
 			}
 
 			return toolCalls;
@@ -1408,11 +1699,12 @@ export class ClaudeService {
 		if (!content || !Array.isArray(content) || content.length === 0) {
 			return '';
 		}
-
+	
 		try {
 			// Extract thinking blocks from the content
 			const thinkingContent: string[] = [];
-
+			let thinkingSignature: string | undefined;
+	
 			content.forEach((block) => {
 				if (
 					block !== null &&
@@ -1423,13 +1715,23 @@ export class ClaudeService {
 					typeof block.thinking === 'string'
 				) {
 					thinkingContent.push(block.thinking);
+					
+					// CRITICAL: Capture the signature from the thinking block
+					if ('signature' in block && typeof block.signature === 'string') {
+						thinkingSignature = block.signature;
+						logger.debug(`Extracted thinking signature: ${thinkingSignature.substring(0, 20)}...`);
+						
+						// Store the signature where it can be retrieved later
+						// This could be in a class property or in the message DB record
+						this.latestThinkingSignature = thinkingSignature;
+					}
 				}
 			});
-
+	
 			if (thinkingContent.length === 0) {
 				return '';
 			}
-
+	
 			// Join all thinking blocks
 			return thinkingContent.join('\n\n');
 		} catch (error) {
@@ -1437,7 +1739,7 @@ export class ClaudeService {
 			return '';
 		}
 	}
-
+	
 	/**
 	 * Extract text content from Claude response
 	 */
@@ -1465,7 +1767,6 @@ export class ClaudeService {
 
 			// Join the collected text parts
 			return textParts.join('\n');
-
 		} catch (error) {
 			logger.error('Error during text content extraction:', error);
 			return ''; // Return empty on error
@@ -1481,7 +1782,11 @@ export class ClaudeService {
 	 * @returns Processed text content.
 	 */
 	processCitationsInResponse(content: string): string {
-		if (!content || typeof content !== 'string' || !content.includes('<cite')) {
+		if (
+			!content ||
+			typeof content !== 'string' ||
+			!content.includes('<cite')
+		) {
 			return content;
 		}
 
@@ -1490,16 +1795,21 @@ export class ClaudeService {
 			// It captures:
 			// 1: The value of the index attribute (non-greedy)
 			// 2: The inner content between the tags (non-greedy)
-			const citationRegex = /<cite\s+index="([^"]*?)"\s*>(.*?)<\/antml:cite>/gs;
+			const citationRegex =
+				/<cite\s+index="([^"]*?)"\s*>(.*?)<\/antml:cite>/gs;
 
 			// Pattern to validate the index format (e.g., "1-10", "1-10:5", "1-10,12-20")
-			const validIndexPattern = /^\d+-\d+(?::\d+)?(?:,\s*\d+-\d+(?::\d+)?)*$/;
+			const validIndexPattern =
+				/^\d+-\d+(?::\d+)?(?:,\s*\d+-\d+(?::\d+)?)*$/;
 
 			const processedContent = content.replace(
 				citationRegex,
 				(match, indexValue, innerText) => {
 					// Validate the captured index attribute value
-					if (indexValue && validIndexPattern.test(indexValue.trim())) {
+					if (
+						indexValue &&
+						validIndexPattern.test(indexValue.trim())
+					) {
 						// Index looks valid, keep the original tag unchanged
 						// logger.debug(`Valid citation found: ${match}`);
 						return match;
@@ -1547,7 +1857,8 @@ export class ClaudeService {
 						tool?.function?.name && tool?.function?.parameters,
 				)
 				.map((tool) => {
-					const { name, description, parameters, examples } = tool.function;
+					const { name, description, parameters, examples } =
+						tool.function;
 					const schema = { ...parameters };
 					if (!schema.type) schema.type = 'object';
 
@@ -1557,18 +1868,33 @@ export class ClaudeService {
 					}
 
 					// Enhance property descriptions for required params
-					if (schema.properties && schema.required && Array.isArray(schema.required)) {
-						schema.required.forEach((requiredParam: string) => { // Added type :string
-							if (schema.properties[requiredParam] &&
-								typeof schema.properties[requiredParam].description === 'string') {
+					if (
+						schema.properties &&
+						schema.required &&
+						Array.isArray(schema.required)
+					) {
+						schema.required.forEach((requiredParam: string) => {
+							// Added type :string
+							if (
+								schema.properties[requiredParam] &&
+								typeof schema.properties[requiredParam]
+									.description === 'string'
+							) {
 								// Prefix description only if not already prefixed
-								if (!schema.properties[requiredParam].description.startsWith('REQUIRED:')) {
-									schema.properties[requiredParam].description =
+								if (
+									!schema.properties[
+										requiredParam
+									].description.startsWith('REQUIRED:')
+								) {
+									schema.properties[
+										requiredParam
+									].description =
 										`REQUIRED: ${schema.properties[requiredParam].description}`;
 								}
 							} else if (schema.properties[requiredParam]) {
 								// If description is missing, add a basic one noting requirement
-								schema.properties[requiredParam].description = `REQUIRED. (No description provided)`;
+								schema.properties[requiredParam].description =
+									`REQUIRED. (No description provided)`;
 							}
 						});
 					}
@@ -1583,21 +1909,34 @@ export class ClaudeService {
 					const toolDefinition: any = {
 						name,
 						// Use the enhanced description function
-						description: this.enhanceToolDescription(enhancedDescription, schema.required),
+						description: this.enhanceToolDescription(
+							enhancedDescription,
+							schema.required,
+						),
 						input_schema: schema,
 					};
 
 					// Add examples if available
-					if (examples && Array.isArray(examples) && examples.length > 0) {
+					if (
+						examples &&
+						Array.isArray(examples) &&
+						examples.length > 0
+					) {
 						// Ensure examples are correctly formatted for Claude (usually just the input part)
-						toolDefinition.examples = examples.map(ex => ({ input: ex.input || ex })); // Adjust if needed
+						toolDefinition.examples = examples.map((ex) => ({
+							input: ex.input || ex,
+						})); // Adjust if needed
 					}
 
-					logger.debug(`Converted tool ${name} to Claude format: ${JSON.stringify(toolDefinition.input_schema.required)}`);
+					logger.debug(
+						`Converted tool ${name} to Claude format: ${JSON.stringify(toolDefinition.input_schema.required)}`,
+					);
 					return toolDefinition;
 				});
 
-			logger.debug(`Converted ${claudeTools.length} tools to Claude format`);
+			logger.debug(
+				`Converted ${claudeTools.length} tools to Claude format`,
+			);
 			return claudeTools;
 		} catch (error) {
 			logger.error('Error converting tools to Claude format:', error);
@@ -1608,13 +1947,23 @@ export class ClaudeService {
 	/**
 	 * Enhance tool description to highlight required parameters
 	 */
-	private enhanceToolDescription(description: string, requiredParams?: string[]): string {
-		if (!requiredParams || !Array.isArray(requiredParams) || requiredParams.length === 0) {
+	private enhanceToolDescription(
+		description: string,
+		requiredParams?: string[],
+	): string {
+		if (
+			!requiredParams ||
+			!Array.isArray(requiredParams) ||
+			requiredParams.length === 0
+		) {
 			return description;
 		}
 		// Add required parameters to description for clarity only if not already present
 		const requiredListString = `Required parameters: [${requiredParams.join(', ')}]`;
-		if (!description.includes(requiredListString) && !description.includes('Required parameters:')) {
+		if (
+			!description.includes(requiredListString) &&
+			!description.includes('Required parameters:')
+		) {
 			return `${description} ${requiredListString}.`;
 		}
 		return description;
