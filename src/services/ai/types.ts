@@ -228,6 +228,8 @@ export interface ThreadResponse {
 	thinkingErrorCode?: string;
 	thinkingTokens?: number;
 	homesGathered?: boolean;
+	propertyResultsCount?: number;
+	webSearchResultsCount?: number;
 }
 
 // Message type with enhanced position tracking for tool calls

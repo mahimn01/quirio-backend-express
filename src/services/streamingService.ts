@@ -4,7 +4,12 @@
  * knowledge integration, and extended thinking capabilities
  */
 
-import { Message, MessageStatus, MessagePhase } from '../models/message.model';
+import {
+	Message,
+	MessageStatus,
+	MessagePhase,
+	WebSearchBatchResult,
+} from '../models/message.model';
 import { Chat } from '../models/chat.model';
 import logger from '../lib/logger';
 import websocketService from './websocketService';
@@ -20,6 +25,7 @@ import { claudeService } from './ai/claudeService';
 import handleToolCalls from './ai/tools/handlers'; // Using the central handler for parallel tool calls
 import knowledgeGatheringService from './ai/knowledgeGatheringService';
 import { EventEmitter } from 'events';
+import { PropertyDetail } from './property';
 
 /**
  * Interface for active streaming sessions
@@ -66,6 +72,10 @@ interface ActiveStream {
 	metadata: any;
 	// Add lastActionWasToolComplete
 	lastActionWasToolComplete?: boolean;
+
+	// Add structured data
+	homeDataResults: PropertyDetail[];
+	webSearchResults: WebSearchBatchResult[];
 }
 
 /**
@@ -222,6 +232,8 @@ class StreamingService extends EventEmitter {
 				metadata: {},
 				activeToolCalls: new Map(),
 				contentBlocks: new Map(),
+				homeDataResults: [],
+				webSearchResults: [],
 			};
 			this.activeStreams.set(messageId, stream);
 		} else {
@@ -1195,6 +1207,8 @@ class StreamingService extends EventEmitter {
 				iterationToolPositions: new Map(),
 				firstChunkReceived: false,
 				currentRequestId: '',
+				homeDataResults: [],
+				webSearchResults: [],
 				// Add metadata
 				metadata: {},
 			});
@@ -2015,6 +2029,8 @@ class StreamingService extends EventEmitter {
 					iterationToolPositions: new Map(),
 					firstChunkReceived: false, // Is this the first chunk for THIS stream object?
 					currentRequestId: requestId || '', // Store the initial request ID
+					homeDataResults: [],
+					webSearchResults: [],
 					// Add metadata
 					metadata: {},
 				};
@@ -2235,105 +2251,136 @@ class StreamingService extends EventEmitter {
 	 * Handle thinking content chunks from Claude's extended thinking
 	 */
 	handleThinkingChunk(
-        messageId: string,
-        chatId: string,
-        chunk: string, // The granular delta
-        fullThinking: string, // The accumulated content for this block
-        signature?: string,
-    ): void {
-        try {
-            let stream = this.activeStreams.get(messageId);
-            if (!stream) {
-                // Create a new stream if it doesn't exist (add necessary defaults)
-                logger.warn(`[STREAM] Creating new stream for thinking chunk for message ${messageId}`);
-                stream = {
-                    messageId,
-                    sequence: 0, text: '', toolCalls: [], toolCallPositions: [],
-                    status: MessageStatus.THINKING, // Assume thinking if we get a chunk
-                    phase: MessagePhase.THINKING, // Assume thinking phase
-                    lastDbUpdate: Date.now(), iterationHistory: [], currentIteration: 1,
-                    accumulatedText: '', iterationToolPositions: new Map(),
-                    firstChunkReceived: false, currentRequestId: '', metadata: {},
-                    thinkingContent: '', // Initialize thinkingContent
-                    activeToolCalls: new Map(), contentBlocks: new Map(), // Add missing fields if needed
-                };
-                this.activeStreams.set(messageId, stream);
-            }
+		messageId: string,
+		chatId: string,
+		chunk: string, // The granular delta
+		fullThinking: string, // The accumulated content for this block
+		signature?: string,
+	): void {
+		try {
+			let stream = this.activeStreams.get(messageId);
+			if (!stream) {
+				// Create a new stream if it doesn't exist (add necessary defaults)
+				logger.warn(
+					`[STREAM] Creating new stream for thinking chunk for message ${messageId}`,
+				);
+				stream = {
+					messageId,
+					sequence: 0,
+					text: '',
+					toolCalls: [],
+					toolCallPositions: [],
+					status: MessageStatus.THINKING, // Assume thinking if we get a chunk
+					phase: MessagePhase.THINKING, // Assume thinking phase
+					lastDbUpdate: Date.now(),
+					iterationHistory: [],
+					currentIteration: 1,
+					accumulatedText: '',
+					iterationToolPositions: new Map(),
+					firstChunkReceived: false,
+					currentRequestId: '',
+					metadata: {},
+					thinkingContent: '', // Initialize thinkingContent
+					activeToolCalls: new Map(),
+					contentBlocks: new Map(), // Add missing fields if needed
+					homeDataResults: [],
+					webSearchResults: [],
+				};
+				this.activeStreams.set(messageId, stream);
+			}
 
-            // 1. Update full thinking content and signature in stream cache (existing logic)
-            stream.thinkingContent = fullThinking;
-            if (signature) {
-                stream.thinkingSignature = signature;
-                // Update DB signature asynchronously (existing logic)
-                this.updateThinkingSignatureInDB(messageId, signature).catch(err =>
-                    logger.error(`[STREAM] Error updating thinking signature in DB: ${err}`)
-                );
-            }
-            this.activeStreams.set(messageId, stream);
-
+			// 1. Update full thinking content and signature in stream cache (existing logic)
+			stream.thinkingContent = fullThinking;
+			if (signature) {
+				stream.thinkingSignature = signature;
+				// Update DB signature asynchronously (existing logic)
+				this.updateThinkingSignatureInDB(messageId, signature).catch(
+					(err) =>
+						logger.error(
+							`[STREAM] Error updating thinking signature in DB: ${err}`,
+						),
+				);
+			}
+			this.activeStreams.set(messageId, stream);
 
 			//  Loging
 			if (chunk && chunk.length > 0) {
-                logger.info(`[STREAM DEBUG] Preparing to emit thinking chunk for ${messageId}. Size: ${chunk.length}, Seq: ${stream.sequence}`);
-                try {
-                    websocketService.emitThinkingTextChunk(
-                        chatId,
-                        messageId,
-                        chunk,
-                        stream.sequence // Pass sequence
-                    );
-                    logger.info(`[STREAM DEBUG] Successfully emitted thinking chunk for ${messageId}. Seq: ${stream.sequence}`);
-                    // Increment sequence *after* successful emit
-                    stream.sequence++;
-                    this.activeStreams.set(messageId, stream); // Save updated sequence
-                } catch (emitError) {
-                     logger.error(`[STREAM DEBUG] Failed to emit thinking chunk for ${messageId}:`, emitError);
-                }
-            } else {
-                 logger.debug(`[STREAM DEBUG] Skipping empty thinking chunk emit for ${messageId}.`);
-            }
+				logger.info(
+					`[STREAM DEBUG] Preparing to emit thinking chunk for ${messageId}. Size: ${chunk.length}, Seq: ${stream.sequence}`,
+				);
+				try {
+					websocketService.emitThinkingTextChunk(
+						chatId,
+						messageId,
+						chunk,
+						stream.sequence, // Pass sequence
+					);
+					logger.info(
+						`[STREAM DEBUG] Successfully emitted thinking chunk for ${messageId}. Seq: ${stream.sequence}`,
+					);
+					// Increment sequence *after* successful emit
+					stream.sequence++;
+					this.activeStreams.set(messageId, stream); // Save updated sequence
+				} catch (emitError) {
+					logger.error(
+						`[STREAM DEBUG] Failed to emit thinking chunk for ${messageId}:`,
+						emitError,
+					);
+				}
+			} else {
+				logger.debug(
+					`[STREAM DEBUG] Skipping empty thinking chunk emit for ${messageId}.`,
+				);
+			}
 
+			// 2. *** NEW: Emit the granular chunk for real-time display ***
+			if (chunk && chunk.length > 0) {
+				// Use a dedicated event for displayable thinking text chunks
+				websocketService.emitThinkingTextChunk(
+					chatId,
+					messageId,
+					chunk,
+					stream.sequence, // Pass sequence for potential ordering/debugging
+				);
+				// Increment sequence after emitting chunk associated with it
+				stream.sequence++;
+				this.activeStreams.set(messageId, stream); // Save updated sequence
+			}
 
-            // 2. *** NEW: Emit the granular chunk for real-time display ***
-            if (chunk && chunk.length > 0) {
-                // Use a dedicated event for displayable thinking text chunks
-                websocketService.emitThinkingTextChunk(
-                    chatId,
-                    messageId,
-                    chunk,
-                    stream.sequence // Pass sequence for potential ordering/debugging
-                );
-                 // Increment sequence after emitting chunk associated with it
-                 stream.sequence++;
-                 this.activeStreams.set(messageId, stream); // Save updated sequence
-            }
+			// 3. Optionally update DB with fullThinking periodically (if needed, maybe less frequently)
+			const now = Date.now();
+			if (now - (stream.lastDbUpdate || 0) > 2000) {
+				// e.g., update DB every 2 seconds
+				this.updateThinkingContentInDB(messageId, fullThinking).catch(
+					(err) =>
+						logger.error(
+							`[STREAM] Background thinking content DB update failed: ${err}`,
+						),
+				);
+				stream.lastDbUpdate = now;
+				this.activeStreams.set(messageId, stream); // Save updated lastDbUpdate
+			}
+		} catch (error) {
+			logger.error(`[STREAM] Error handling thinking chunk: ${error}`);
+		}
+	}
 
-            // 3. Optionally update DB with fullThinking periodically (if needed, maybe less frequently)
-            const now = Date.now();
-            if (now - (stream.lastDbUpdate || 0) > 2000) { // e.g., update DB every 2 seconds
-                this.updateThinkingContentInDB(messageId, fullThinking)
-                    .catch(err => logger.error(`[STREAM] Background thinking content DB update failed: ${err}`));
-                stream.lastDbUpdate = now;
-                this.activeStreams.set(messageId, stream); // Save updated lastDbUpdate
-            }
-
-        } catch (error) {
-            logger.error(`[STREAM] Error handling thinking chunk: ${error}`);
-        }
-    }
-
-	private async updateThinkingContentInDB(messageId: string, content: string): Promise<void> {
+	private async updateThinkingContentInDB(
+		messageId: string,
+		content: string,
+	): Promise<void> {
 		try {
 			await Message.update(
 				{ thinkingContent: content },
-				{ where: { id: messageId } }
+				{ where: { id: messageId } },
 			);
-		} catch(dbError) {
-			logger.error(`[STREAM] Failed to update thinking content in DB for ${messageId}: ${dbError}`);
+		} catch (dbError) {
+			logger.error(
+				`[STREAM] Failed to update thinking content in DB for ${messageId}: ${dbError}`,
+			);
 		}
 	}
-	
-	
+
 	handleSignatureUpdate(
 		messageId: string,
 		blockId: string,
@@ -2505,6 +2552,9 @@ class StreamingService extends EventEmitter {
 		gatheredKnowledge?: string,
 		knowledgeSummary?: string,
 		preserveStream: boolean = false, // Controlled by responseGeneratorService
+		// *** ADD New Parameters for structured data ***
+		finalProperties: PropertyDetail[] = [],
+		finalWebSearches: WebSearchBatchResult[] = [],
 	): Promise<void> {
 		logger.info(
 			`[STREAM] completeStream called for message ${messageId}. preserveStream: ${preserveStream}`,
@@ -2658,7 +2708,25 @@ class StreamingService extends EventEmitter {
 					thinkingStatus:
 						stream?.thinkingStatus || 'thinking_complete',
 					thinkingProgress: stream?.thinkingProgress || 100,
-					// thinkingCompletedAt: stream?.thinkingCompletedAt || new Date(),
+					// Correctly use thinkingCompletedAt from stream if exists, otherwise set if content exists
+					thinkingCompletedAt: stream?.thinkingCompletedAt
+						? new Date(stream.thinkingCompletedAt)
+						: stream?.thinkingContent
+							? new Date()
+							: null,
+
+					// *** CORRECTED KEYS FOR STRUCTURED DATA SAVING ***
+					homeDataResults:
+						finalProperties.length > 0
+							? finalProperties
+							: stream?.homeDataResults || [], // Use MODEL field name
+					webSearchResults:
+						finalWebSearches.length > 0
+							? finalWebSearches
+							: stream?.webSearchResults !== undefined
+								? stream.webSearchResults
+								: null, // Use MODEL field name
+
 					// Add final metadata
 					metadata: {
 						...(stream?.metadata || {}),
@@ -2699,6 +2767,13 @@ class StreamingService extends EventEmitter {
 				throw dbError; // Rethrow to be handled by outer catch
 			}
 
+			// LOG ENTIRE MESSAGE OBJECT AFTER UPDATE {Debugging Only}
+			// const updatedMessage = await Message.findByPk(messageId);
+			// logger.info(
+			// 	`[STREAM] Final message object for ${messageId}:`,
+			// 	updatedMessage,
+			// );
+
 			// --- Cleanup and Final Emit ---
 			if (!preserveStream) {
 				logger.info(
@@ -2720,7 +2795,14 @@ class StreamingService extends EventEmitter {
 					totalIterations: finalIterationCount,
 					thinkingComplete:
 						(stream?.thinkingContent?.length || 0) > 0,
-					// ... other relevant final fields
+					homeDataResults:
+						finalProperties.length > 0
+							? finalProperties
+							: undefined,
+					webSearchResults:
+						finalWebSearches.length > 0
+							? finalWebSearches
+							: undefined,
 				});
 
 				// Emit overall processing complete event
@@ -2745,6 +2827,8 @@ class StreamingService extends EventEmitter {
 					toolResults: toolResults,
 					toolCalls: finalToolCalls,
 					toolCallPositions: finalToolPositions,
+					homeDataResults: finalProperties, // Send current data if needed
+					webSearchResults: finalWebSearches,
 					complete: false, // Not fully complete yet
 					currentIteration: finalIterationCount,
 					// ... other relevant fields
@@ -2840,19 +2924,24 @@ class StreamingService extends EventEmitter {
 		await this._handleStreamError(messageId, chatId, error, phase);
 	}
 
-	private async updateThinkingSignatureInDB(messageId: string, signature: string): Promise<void> {
+	private async updateThinkingSignatureInDB(
+		messageId: string,
+		signature: string,
+	): Promise<void> {
 		try {
 			await Message.update(
 				{ thinkingSignature: signature },
-				{ where: { id: messageId } }
+				{ where: { id: messageId } },
 			);
-			logger.debug(`[STREAM] Saved thinking signature to DB for message ${messageId}`);
+			logger.debug(
+				`[STREAM] Saved thinking signature to DB for message ${messageId}`,
+			);
 		} catch (error) {
-			logger.error(`[STREAM] Error saving thinking signature to DB: ${error}`);
+			logger.error(
+				`[STREAM] Error saving thinking signature to DB: ${error}`,
+			);
 		}
 	}
-	
-	
 
 	/**
 	 * Private helper to update message content

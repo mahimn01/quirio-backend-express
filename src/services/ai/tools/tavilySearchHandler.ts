@@ -22,6 +22,25 @@ import {
 	TavilyExtractResponse,
 } from '../../../types/tavilyTypes';
 import config from '../../../config';
+import {
+	WebSearchBatchResult,
+	WebSearchResultItem,
+} from '../../../models/message.model'; // Import the interface
+
+// Define the structured return type
+interface TavilyHandlerResult {
+	tool_call_id: string; // Required by the central handler
+	output: string; // Stringified JSON for Claude
+	structuredData?:
+		| {
+				type: 'webSearch';
+				data: WebSearchBatchResult; // Use the defined interface from message.model
+		  }
+		| {
+				type: 'webExtract'; // Or a different type for extraction if needed
+				data: any; // Define a specific type for extraction results if possible
+		  };
+}
 
 // Constants
 const TAVILY_API_BASE_URL = 'https://api.tavily.com';
@@ -217,119 +236,122 @@ async function performTavilySearch(
  * @returns Promise resolving to extracted information
  */
 async function performTavilyExtraction(
-    query: string,
-    extractProperties: Record<string, { description: string }>,
-    options: Omit<TavilyExtractParams, 'query' | 'extract_properties'> = {},
+	query: string,
+	extractProperties: Record<string, { description: string }>,
+	options: Omit<TavilyExtractParams, 'query' | 'extract_properties'> = {},
 ): Promise<TavilyExtractResponse> {
-    const requestId = uuidv4().substring(0, 8);
-    logger.info(
-        `[TAVILY HANDLER:${requestId}] Starting extraction with query: "${query.substring(0, 50)}${query.length > 50 ? '...' : ''}"`,
-    );
+	const requestId = uuidv4().substring(0, 8);
+	logger.info(
+		`[TAVILY HANDLER:${requestId}] Starting extraction with query: "${query.substring(0, 50)}${query.length > 50 ? '...' : ''}"`,
+	);
 
-    if (!TAVILY_API_KEY) {
-        throw new Error(
-            'Tavily API key is not configured. Please set the TAVILY_API_KEY environment variable.',
-        );
-    }
+	if (!TAVILY_API_KEY) {
+		throw new Error(
+			'Tavily API key is not configured. Please set the TAVILY_API_KEY environment variable.',
+		);
+	}
 
-    // Validate the extraction properties
-    if (!validateExtractProperties(extractProperties)) {
-        throw new Error(
-            'Invalid extraction properties format. Each property must have a description.',
-        );
-    }
+	// Validate the extraction properties
+	if (!validateExtractProperties(extractProperties)) {
+		throw new Error(
+			'Invalid extraction properties format. Each property must have a description.',
+		);
+	}
 
-    // Clean and validate the query
-    const sanitizedQuery = sanitizeInput(query);
-    if (!sanitizedQuery || sanitizedQuery.trim().length < 2) {
-        throw new Error(
-            'Extraction query is too short or contains only invalid characters',
-        );
-    }
+	// Clean and validate the query
+	const sanitizedQuery = sanitizeInput(query);
+	if (!sanitizedQuery || sanitizedQuery.trim().length < 2) {
+		throw new Error(
+			'Extraction query is too short or contains only invalid characters',
+		);
+	}
 
-    // STEP 1: First perform a regular search to get relevant URLs
-    try {
-        // Perform a search first to get URLs
-        const searchResult = await performTavilySearch(query, {
-            search_depth: options.search_depth || 'advanced',
-            max_results: 10, // Get enough URLs for extraction
-            include_domains: options.include_domains || [],
-            exclude_domains: options.exclude_domains || [],
-        });
+	// STEP 1: First perform a regular search to get relevant URLs
+	try {
+		// Perform a search first to get URLs
+		const searchResult = await performTavilySearch(query, {
+			search_depth: options.search_depth || 'advanced',
+			max_results: 10, // Get enough URLs for extraction
+			include_domains: options.include_domains || [],
+			exclude_domains: options.exclude_domains || [],
+		});
 
-        // Get URLs from search results
-        const urls = searchResult.results?.map(result => result.url) || [];
-        
-        if (urls.length === 0) {
-            throw new Error('No search results found to perform extraction.');
-        }
+		// Get URLs from search results
+		const urls = searchResult.results?.map((result) => result.url) || [];
 
-        // STEP 2: Now perform the extraction with the URLs
-        // Prepare extraction parameters
-        const extractParams = {
-            query: sanitizedQuery,
-            urls: urls, // Add the required urls parameter
-            extract_properties: extractProperties,
-        };
+		if (urls.length === 0) {
+			throw new Error('No search results found to perform extraction.');
+		}
 
-        // Execute extraction with retry logic
-        let attempts = 0;
-        let lastError: Error | null = null;
+		// STEP 2: Now perform the extraction with the URLs
+		// Prepare extraction parameters
+		const extractParams = {
+			query: sanitizedQuery,
+			urls: urls, // Add the required urls parameter
+			extract_properties: extractProperties,
+		};
 
-        while (attempts <= MAX_RETRIES) {
-            try {
-                const response = await rateLimit_2(
-                    () => {
-                        return tavilyAxios.post<TavilyExtractResponse>(
-                            TAVILY_EXTRACT_ENDPOINT,
-                            extractParams,
-                        );
-                    },
-                    'tavily_extract',
-                    5,
-                ); // More restrictive limit for extractions
+		// Execute extraction with retry logic
+		let attempts = 0;
+		let lastError: Error | null = null;
 
-                const extractionResults = response.data;
-                const propertyCount = Object.keys(
-                    extractionResults.results || {},
-                ).length;
+		while (attempts <= MAX_RETRIES) {
+			try {
+				const response = await rateLimit_2(
+					() => {
+						return tavilyAxios.post<TavilyExtractResponse>(
+							TAVILY_EXTRACT_ENDPOINT,
+							extractParams,
+						);
+					},
+					'tavily_extract',
+					5,
+				); // More restrictive limit for extractions
 
-                logger.info(
-                    `[TAVILY HANDLER:${requestId}] Extraction completed successfully. Retrieved ${propertyCount} properties.`,
-                );
+				const extractionResults = response.data;
+				const propertyCount = Object.keys(
+					extractionResults.results || {},
+				).length;
 
-                return extractionResults;
-            } catch (error: any) {
-                attempts++;
-                lastError = error;
+				logger.info(
+					`[TAVILY HANDLER:${requestId}] Extraction completed successfully. Retrieved ${propertyCount} properties.`,
+				);
 
-                // Check if we should retry
-                const status = error.response?.status;
-                const isRetryable =
-                    status === 429 || status === 503 || status >= 500;
+				return extractionResults;
+			} catch (error: any) {
+				attempts++;
+				lastError = error;
 
-                if (attempts <= MAX_RETRIES && isRetryable) {
-                    const delay = RETRY_DELAY_MS * attempts;
-                    logger.warn(
-                        `[TAVILY HANDLER:${requestId}] Extraction attempt ${attempts} failed. Retrying in ${delay}ms...`,
-                    );
-                    await new Promise((resolve) => setTimeout(resolve, delay));
-                } else {
-                    logger.error(
-                        `[TAVILY HANDLER:${requestId}] Extraction failed after ${attempts} attempts.`,
-                        error,
-                    );
-                    throw error;
-                }
-            }
-        }
+				// Check if we should retry
+				const status = error.response?.status;
+				const isRetryable =
+					status === 429 || status === 503 || status >= 500;
 
-        // This should not be reached because the last error would be thrown in the loop
-        throw lastError || new Error('Maximum retry attempts reached');
-    } catch (error) {
-        logger.error(`[TAVILY HANDLER:${requestId}] Extraction process failed:`, error);
-        throw error;
-    }
+				if (attempts <= MAX_RETRIES && isRetryable) {
+					const delay = RETRY_DELAY_MS * attempts;
+					logger.warn(
+						`[TAVILY HANDLER:${requestId}] Extraction attempt ${attempts} failed. Retrying in ${delay}ms...`,
+					);
+					await new Promise((resolve) => setTimeout(resolve, delay));
+				} else {
+					logger.error(
+						`[TAVILY HANDLER:${requestId}] Extraction failed after ${attempts} attempts.`,
+						error,
+					);
+					throw error;
+				}
+			}
+		}
+
+		// This should not be reached because the last error would be thrown in the loop
+		throw lastError || new Error('Maximum retry attempts reached');
+	} catch (error) {
+		logger.error(
+			`[TAVILY HANDLER:${requestId}] Extraction process failed:`,
+			error,
+		);
+		throw error;
+	}
 }
 /**
  * Main handler function for Tavily tool calls.
@@ -344,159 +366,182 @@ async function performTavilyExtraction(
 async function handleTavilySearchToolCall(
 	toolCallId: string,
 	input: any,
-	attachments: any[] = [],
-	text: string = '',
-): Promise<string> {
+	attachments: any[] = [], // Keep signature, even if unused
+	text: string = '', // Keep signature, even if unused
+): Promise<TavilyHandlerResult> {
 	const handlerId = `TAVILY-${toolCallId.substring(0, 6)}`;
 	logger.info(
 		`[TAVILY HANDLER:${handlerId}] Processing tool call with input: ${JSON.stringify(input)}`,
 	);
 
 	try {
-		// Extract required parameters
 		const {
 			query,
 			search_type = 'search',
-			search_depth,
-			max_results,
-			include_domains,
-			exclude_domains,
-			include_answer,
-			include_raw_content,
 			extract_properties,
-		} = input;
+			...options
+		} = input; // Capture remaining options
 
-		// Validate query presence
+		// --- Query Validation ---
 		if (!query || typeof query !== 'string') {
-			return JSON.stringify({
+			const errorPayload = {
 				success: false,
 				error_type: 'VALIDATION_ERROR',
 				error: 'Missing or invalid search query',
 				error_details:
 					'The "query" parameter must be a non-empty string.',
-			});
+			};
+			return {
+				tool_call_id: toolCallId,
+				output: JSON.stringify(errorPayload),
+			};
 		}
 
-		let result: any;
+		let resultPayload: any;
+		let structuredPayload:
+			| TavilyHandlerResult['structuredData']
+			| undefined = undefined;
+		let success = false;
 
-		// Dispatch to appropriate handler based on search_type
-		if (search_type === 'extract') {
-			// Validate extract_properties presence for extraction
+		// --- Dispatch based on search_type ---
+		if (search_type === 'extract' || search_type === 'structured_extract') {
 			if (!extract_properties || typeof extract_properties !== 'object') {
-				return JSON.stringify({
+				const errorPayload = {
 					success: false,
 					error_type: 'VALIDATION_ERROR',
 					error: 'Missing or invalid extract_properties',
 					error_details:
-						'When search_type is "extract", the "extract_properties" parameter must be provided as an object.',
-				});
+						'When search_type is "extract" or "structured_extract", the "extract_properties" parameter must be provided as an object.',
+				};
+				return {
+					tool_call_id: toolCallId,
+					output: JSON.stringify(errorPayload),
+				};
 			}
-
 			try {
-				// Perform extraction
-				const extractionResult = await performTavilyExtraction(
-					query,
-					extract_properties,
-					{ search_depth, include_domains, exclude_domains },
-				);
+				const extractionResultData =
+					search_type === 'extract'
+						? await performTavilyExtraction(
+								query,
+								extract_properties,
+								options,
+							)
+						: await performTavilyStructuredExtraction(
+								query,
+								extract_properties,
+								options,
+							); // Assuming this needs the full input
 
-				// Format successful extraction result
-				result = {
+				const extractedData =
+					extractionResultData.results ||
+					extractionResultData.structured_extract ||
+					{};
+				const sources =
+					extractionResultData.results?.map((item: any) => ({
+						title: item.title,
+						url: item.url,
+					})) ||
+					extractionResultData.source_urls?.map((url: string) => ({
+						url: url,
+						title: url.split('/').pop() || url,
+					})) ||
+					[];
+
+				resultPayload = {
 					success: true,
-					search_id: extractionResult.search_id,
-					extracted_data: extractionResult.results || {},
 					query: query,
-					search_type: 'extract',
+					search_type: search_type,
+					extracted_data: extractedData,
+					sources: sources,
+					search_id: extractionResultData.search_id,
 					timestamp: new Date().toISOString(),
 				};
-
-				if (
-					extractionResult.source_urls &&
-					extractionResult.source_urls.length > 0
-				) {
-					result.sources = extractionResult.source_urls.map(
-						(url) => ({
-							url,
-							title: url.split('/').pop() || url, // Simple title extraction
-						}),
-					);
-				}
+				// Create structured payload for extraction if desired
+				structuredPayload = { type: 'webExtract', data: extractedData }; // Example
+				success = true;
 			} catch (error: any) {
-				throw error; // Propagate to outer catch block
-			}
-		} else if (search_type === 'structured_extract') {
-			// Validate extract_properties presence for structured extraction
-			if (!extract_properties || typeof extract_properties !== 'object') {
-				return JSON.stringify({
-					success: false,
-					error_type: 'VALIDATION_ERROR',
-					error: 'Missing or invalid extract_properties',
-					error_details:
-						'When search_type is "structured_extract", the "extract_properties" parameter must be provided as an object.',
-				});
-			}
-
-			// Use the dedicated structured extraction handler
-			return await handleTavilyStructuredExtraction({
-				query,
-				extract_properties,
-				search_depth,
-				include_domains,
-				exclude_domains,
-			});
+				throw error;
+			} // Let outer catch handle formatting
 		} else {
-			// Perform regular search
+			// Default to 'search'
 			try {
-				const searchResult = await performTavilySearch(query, {
-					search_depth,
-					max_results,
-					include_domains,
-					exclude_domains,
-					include_answer,
-					include_raw_content,
-				});
+				const searchResult = await performTavilySearch(query, options);
 
-				// Format successful search result
-				result = {
+				const searchResultItems: WebSearchResultItem[] =
+					searchResult.results?.map((item) => ({
+						title: item.title,
+						url: item.url,
+						content: item.content,
+						score: item.score,
+						...(item.raw_content && {
+							raw_content: item.raw_content,
+						}),
+					})) || [];
+
+				resultPayload = {
 					success: true,
-					search_id: searchResult.search_id,
 					query: query,
 					search_type: 'search',
-					results:
-						searchResult.results?.map((item) => ({
-							title: item.title,
-							url: item.url,
-							content: item.content,
-							score: item.score,
-							...(item.raw_content && {
-								raw_content: item.raw_content,
-							}),
-						})) || [],
+					...(searchResult.answer && {
+						ai_answer: searchResult.answer,
+					}),
+					results: searchResultItems,
+					search_id: searchResult.search_id,
 					timestamp: new Date().toISOString(),
 				};
 
-				if (searchResult.answer) {
-					result.ai_answer = searchResult.answer;
-				}
+				// *** Create structured data for web search ***
+				structuredPayload = {
+					type: 'webSearch',
+					data: {
+						queryUsed: query,
+						...(searchResult.answer && {
+							answer: searchResult.answer,
+						}),
+						results: searchResultItems,
+						search_id: searchResult.search_id,
+						timestamp: resultPayload.timestamp,
+					},
+				};
+				success = true;
 			} catch (error: any) {
-				throw error; // Propagate to outer catch block
-			}
+				throw error;
+			} // Let outer catch handle formatting
 		}
 
-		logger.info(
-			`[TAVILY HANDLER:${handlerId}] Successfully processed ${search_type} request`,
-		);
-		return JSON.stringify(result);
+		// This section should ideally only be reached if success is true
+		if (success) {
+			logger.info(
+				`[TAVILY HANDLER:${handlerId}] Successfully processed ${search_type} request`,
+			);
+			return {
+				tool_call_id: toolCallId,
+				output: JSON.stringify(resultPayload),
+				structuredData: structuredPayload,
+			};
+		} else {
+			// Fallback if logic somehow bypasses throw on error
+			logger.warn(
+				`[TAVILY HANDLER:${handlerId}] Reached end without definitive success.`,
+			);
+			const errorPayload = {
+				success: false,
+				error_type: 'UNKNOWN_HANDLER_STATE',
+				error: 'Processing completed without known success or error.',
+			};
+			return {
+				tool_call_id: toolCallId,
+				output: JSON.stringify(errorPayload),
+			};
+		}
 	} catch (error: any) {
-		// Standard error handling for all errors
 		logger.error(`[TAVILY HANDLER:${handlerId}] Error:`, error);
-
-		// Determine error type and format appropriately
+		// Standard error formatting
 		let errorType = 'GENERAL_ERROR';
 		let errorMessage =
 			'An error occurred while processing the Tavily search.';
 		let errorDetails = error.message || 'Unknown error';
-
+		// ... (determine errorType based on error.response?.status etc.) ...
 		if (error.response?.status === 401 || error.response?.status === 403) {
 			errorType = 'AUTHENTICATION_ERROR';
 			errorMessage = 'Failed to authenticate with Tavily API.';
@@ -511,14 +556,23 @@ async function handleTavilySearchToolCall(
 		} else if (error.message.includes('Network Error')) {
 			errorType = 'NETWORK_ERROR';
 			errorMessage = 'Network error while connecting to Tavily API.';
+		} else {
+			errorType = 'GENERAL_ERROR';
+			errorMessage =
+				'An error occurred while processing the Tavily search.';
+			errorDetails = error.message || 'Unknown error';
 		}
-
-		return JSON.stringify({
+		const errorPayload = {
 			success: false,
 			error_type: errorType,
 			error: errorMessage,
 			error_details: errorDetails,
-		});
+		};
+		return {
+			tool_call_id: toolCallId,
+			output: JSON.stringify(errorPayload),
+			// No structuredData on error
+		};
 	}
 }
 

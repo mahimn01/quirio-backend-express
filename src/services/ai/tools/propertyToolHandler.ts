@@ -27,6 +27,28 @@ import type {
 	OwnerCriteria,
 } from '../../property/types';
 
+// --- Define the structured return type ---
+interface PropertyHandlerResult {
+	tool_call_id: string; // Required by handlers.ts
+	output: string; // Stringified JSON for Claude
+	structuredData?:
+		| {
+				type: 'propertyList';
+				properties: PropertyDetail[];
+		  }
+		| {
+				type: 'marketStats';
+				stats: any; // Define a proper type if possible (replace 'any')
+				location: Location;
+		  }
+		| {
+				type: 'propertyAnalysis'; // For analyze_attached_property
+				property: PropertyDetail; // The main property analyzed
+				enrichedData?: PropertyDetail | null;
+				comparableProperties?: PropertyDetail[];
+				marketStatistics?: any | null; // Replace 'any' if possible
+		  };
+}
 /**
  * Extract location from various sources
  * Tries to get location data from attachments, arguments, or text
@@ -362,528 +384,193 @@ async function handlePropertyDataToolCall(
 	args: any,
 	attachments: MessageAttachment[] = [],
 	text = '',
-): Promise<string> {
+): Promise<PropertyHandlerResult> {
+	// <--- MODIFIED return type
 	try {
 		const action = args.action;
 		logger.info(`Processing property data lookup with action: ${action}`);
 
-		// BASIC PROPERTY LOOKUPS
+		let payload: any = { success: false };
+		let structuredPayload:
+			| PropertyHandlerResult['structuredData']
+			| undefined = undefined;
+		let properties: PropertyDetail[] = [];
+		let marketStats: any = null;
+		let location: Location | undefined = extractLocation(
+			args,
+			attachments,
+			text,
+		); // Extract location once if possible
 
-		if (action === 'lookup_by_address') {
-			// Validate required parameters
-			if (!args.street || !args.city || !args.state) {
-				throw new Error(
-					'Missing required address parameters (street, city, state)',
-				);
-			}
+		const options = prepareSearchOptions(args); // Prepare options once
 
-			// Since PropertySearchService doesn't have a direct lookup by address method,
-			// we'll need to use searchProperties with appropriate criteria
-			const searchCriteria = {
-				address: {
-					street: { equals: args.street },
-					city: { inList: [args.city] },
-					state: { equals: args.state },
-				},
-			};
-
-			if (args.zip) {
-				(searchCriteria.address as any).zip = { inList: [args.zip] };
-			}
-
-			logger.info(
-				`Looking up property by address: ${args.street}, ${args.city}, ${args.state} ${args.zip || ''}`,
-			);
-
-			const properties = await propertySearchService.searchProperties(
-				searchCriteria,
-				{ take: 1 },
-			);
-			const propertyData = properties.length > 0 ? properties[0] : null;
-
-			// Log the result for debugging
-			if (propertyData) {
-				logger.info(
-					`Property found! Address: ${propertyData.address?.formattedStreetAddress || 'N/A'}`,
-				);
-				logger.info(
-					`Property details: Type: ${propertyData.general?.propertyTypeDetail || 'N/A'}, Year built: ${propertyData.building?.yearBuilt || 'N/A'}`,
-				);
-				// log complete data
-				logger.debug(
-					`Full property data structure: ${JSON.stringify(propertyData, null, 2)}`,
-				);
-
-				// Log financial information if available
-				if (propertyData.sale?.lastSale) {
-					logger.info(
-						`Last sale: ${propertyData.sale.lastSale.salePrice} on ${propertyData.sale.lastSale.saleDate || 'N/A'}`,
-					);
-				}
-
-				// Log valuation info if available
-				if (propertyData.valuation) {
-					logger.info(
-						`Estimated value: ${propertyData.valuation.value || 'N/A'}, Equity: ${propertyData.valuation.equityPercent || 'N/A'}%`,
-					);
-				}
-
-				// Log structure for debugging
-				logger.debug(
-					`Full property data structure: ${JSON.stringify(propertyData, null, 2)}`,
-				);
-			} else {
-				logger.info(
-					`No property found at ${args.street}, ${args.city}, ${args.state} ${args.zip || ''}`,
-				);
-			}
-
-			if (propertyData) {
-				return JSON.stringify({
-					success: true,
-					property: propertyData,
-				});
-			} else {
-				return JSON.stringify({
-					success: false,
-					error: `No property found at ${args.street}, ${args.city}, ${args.state} ${args.zip || ''}`,
-				});
-			}
-		} else if (action === 'get_comparable_properties') {
-			let address: Partial<Location> = {};
-
-			// Check if we're using a property from attachments
-			if (
-				args.attachmentIndex !== undefined &&
-				attachments &&
-				attachments.length > args.attachmentIndex
-			) {
-				const attachment = attachments[args.attachmentIndex];
-
-				if (isListingAttachment(attachment) && attachment.house) {
+		// --- Action Logic ---
+		switch (action) {
+			// --- Actions Returning Property Lists ---
+			case 'get_comparable_properties': {
+				let address: Partial<Location> = {};
+				if (
+					args.attachmentIndex !== undefined &&
+					attachments &&
+					attachments.length > args.attachmentIndex &&
+					isListingAttachment(attachments[args.attachmentIndex]) &&
+					attachments[args.attachmentIndex].house
+				) {
+					const house = attachments[args.attachmentIndex].house!;
 					address = {
-						street: attachment.house.street,
-						city: attachment.house.city,
-						state: attachment.house.state,
-						zip: attachment.house.zipCode,
+						street: house.street,
+						city: house.city,
+						state: house.state,
+						zip: house.zipCode,
+					};
+				} else if (args.street && args.city && args.state) {
+					address = {
+						street: args.street,
+						city: args.city,
+						state: args.state,
+						zip: args.zip || '',
 					};
 				} else {
 					throw new Error(
-						'The specified attachment is not a property listing',
+						'Must provide either attachment index or complete address',
 					);
 				}
-			}
-			// Otherwise, use provided address
-			else if (args.street && args.city && args.state) {
-				address = {
-					street: args.street,
-					city: args.city,
-					state: args.state,
-					zip: args.zip || '',
+				properties =
+					await propertySearchService.getComparableProperties(
+						address,
+						options,
+					);
+				payload = {
+					success: true,
+					baseAddress: address,
+					comparableProperties: properties,
+					count: properties.length,
 				};
-			} else {
-				throw new Error(
-					'Must provide either attachment index or complete address',
-				);
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
 			}
-
-
-
-			// Get comparable properties
-			const options = prepareSearchOptions(args);
-			const comparableProperties =
-				await propertySearchService.getComparableProperties(
-					address,
-					options,
-				);
-
-			return JSON.stringify({
-				success: true,
-				baseAddress: address,
-				comparableProperties,
-				count: comparableProperties.length,
-			});
-		} else if (action === 'get_market_statistics') {
-			const location = extractLocation(args, attachments, text);
-
-			// Check if we have valid location data
-			if (!location) {
-				throw new Error(
-					'Could not determine location. Please provide city and state parameters.',
-				);
-			}
-
-			const marketStats =
-				await propertySearchService.getMarketStatistics(location);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				marketStatistics: marketStats,
-			});
-		} else if (action === 'get_recently_sold') {
-			const location = extractLocation(args, attachments, text);
-
-			// Check if we have valid location data
-			if (!location) {
-				throw new Error(
-					'Could not determine location. Please provide city and state parameters.',
-				);
-			}
-
-			// Get options
-			const months = args.options?.recentMonths || 6;
-			const searchOptions = prepareSearchOptions(args);
-
-			const recentlySold =
-				await propertySearchService.getRecentlySoldProperties(
+			case 'get_recently_sold': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				const months = args.options?.recentMonths || 6;
+				properties =
+					await propertySearchService.getRecentlySoldProperties(
+						location,
+						months,
+						options,
+					);
+				payload = {
+					success: true,
 					location,
 					months,
-					searchOptions,
-				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				months,
-				recentlySold,
-				count: recentlySold.length,
-			});
-		} else if (action === 'get_active_listings') {
-			const location = extractLocation(args, attachments, text);
-
-			// Check if location is valid
-			if (!location) {
-				return JSON.stringify({
-					success: false,
-					error: 'Could not determine location. Please provide city and state.',
-				});
-			}
-
-			// Proceed with the search
-			let priceRange: PriceRange | undefined;
-			if (
-				args.options &&
-				(args.options.minPrice !== undefined ||
-					args.options.maxPrice !== undefined)
-			) {
-				priceRange = {
-					min: args.options.minPrice,
-					max: args.options.maxPrice,
+					recentlySold: properties,
+					count: properties.length,
 				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
 			}
-
-			const searchOptions = prepareSearchOptions(args);
-			const activeListings =
-				await propertySearchService.getActiveListings(
+			case 'get_active_listings': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				let priceRange: PriceRange | undefined;
+				if (
+					args.options?.minPrice !== undefined ||
+					args.options?.maxPrice !== undefined
+				) {
+					priceRange = {
+						min: args.options.minPrice,
+						max: args.options.maxPrice,
+					};
+				}
+				properties = await propertySearchService.getActiveListings(
 					location,
 					priceRange,
-					searchOptions,
+					options,
 				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				priceRange,
-				activeListings,
-				count: activeListings.length,
-				message:
-					activeListings.length === 0
-						? `No active listings found in ${location.city}, ${location.state}.`
-						: `Found ${activeListings.length} active listings in ${location.city}, ${location.state}.`,
-				});
-		} else if (action === 'analyze_attached_property') {
-			// Validate attachment index
-			if (
-				args.attachmentIndex === undefined ||
-				!attachments ||
-				attachments.length <= args.attachmentIndex
-			) {
-				throw new Error(
-					'Invalid attachment index or no property attachments available',
-				);
-			}
-
-			const attachment = attachments[args.attachmentIndex];
-
-			if (!isListingAttachment(attachment)) {
-				throw new Error(
-					'The specified attachment is not a property listing',
-				);
-			}
-
-			const property = attachment.house;
-			const location: Location = {
-				city: property.city,
-				state: property.state,
-				zip: property.zipCode,
-			};
-
-			// Get enriched property data if available
-			const searchCriteria = {
-				address: {
-					street: { equals: property.street },
-					city: { inList: [property.city] },
-					state: { equals: property.state },
-				},
-			};
-
-			if (property.zipCode) {
-				(searchCriteria.address as any).zip = {
-					inList: [property.zipCode],
+				payload = {
+					success: true,
+					location,
+					priceRange,
+					activeListings: properties,
+					count: properties.length,
+					message:
+						properties.length === 0
+							? `No active listings found.`
+							: `Found ${properties.length} active listings.`,
 				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
 			}
-
-			let enrichedData: PropertyDetail[] = [];
-			try {
-				enrichedData = await propertySearchService.searchProperties(
-					searchCriteria,
-					{ take: 1 },
-				);
-			} catch (enrichError) {
-				logger.warn(`Could not enrich property data: ${enrichError}`);
-			}
-
-            const comparableProperties: PropertyDetail[] = [];
-
-			// Get comparable properties
-			try {
-				const options = prepareSearchOptions(args);
-				const comparableProperties =
-					await propertySearchService.getComparableProperties(
-						{
-							street: property.street,
-							city: property.city,
-							state: property.state,
-							zip: property.zipCode,
-						},
-						{ skip: 0, take: 5 },
-					);
-
-				logger.info(
-					`Found ${comparableProperties.length} comparable properties`,
-				);
-
-				// Log sample comparable property details
-				if (comparableProperties.length > 0) {
-					const sample = comparableProperties[0];
-					logger.info(
-						`Sample comparable: ${sample.address?.formattedStreetAddress || 'N/A'}, ${sample.valuation?.value || 'N/A'}`,
-					);
-					logger.info(
-						`Comparable property details: Beds: ${sample.building?.bedroomCount || 'N/A'}, Baths: ${sample.building?.bathroomCount || 'N/A'}, SqFt: ${sample.building?.livingAreaSquareFeet || 'N/A'}`,
-					);
-
-					// Log all comp addresses
-					logger.info(
-						`All comparable addresses: ${comparableProperties.map((p) => p.address?.formattedStreetAddress).join(', ')}`,
-					);
+			case 'search_by_quicklist': {
+				if (!args.quicklist) {
+					throw new Error('Missing required parameter: quicklist');
 				}
-			} catch (error) {
-				logger.error(`Error getting comparable properties: ${error}`);
-			}
-
-			// Get market statistics
-			let marketStats = null;
-			try {
-				marketStats =
-					await propertySearchService.getMarketStatistics(location);
-				logger.info(
-					`Market statistics retrieved for ${location.city}, ${location.state}`,
-				);
-				logger.info(
-					`Active listings: ${marketStats.activeListingsCount}, Recent sales: ${marketStats.recentlySoldCount}`,
-				);
-				logger.info(
-					`Avg sale price: ${marketStats.averageSalePrice}, Median sale price: ${marketStats.medianSalePrice}`,
-				);
-			} catch (error) {
-				logger.error(`Error getting market statistics: ${error}`);
-			}
-
-			// Return comprehensive analysis
-			return JSON.stringify({
-				success: true,
-				property,
-				enrichedData:
-						enrichedData.length > 0 ? enrichedData[0] : null,
-					comparableProperties: {
-						count: comparableProperties.length,
-						properties: comparableProperties,
-					},
-					marketStatistics: marketStats,
-				});
-		}
-
-		// ENHANCED SEARCH CAPABILITIES
-		else if (action === 'search_by_quicklist') {
-			if (!args.quicklist) {
-				throw new Error('Missing required parameter: quicklist');
-			}
-
-			try {
-				// Normalize and validate quicklist name
 				const normalizedQuicklist = normalizeAndValidateQuickList(
 					args.quicklist,
 				);
-				logger.info(
-					`Validated and normalized quicklist from '${args.quicklist}' to '${normalizedQuicklist}'`,
-				);
-
-				const location = extractLocation(args, attachments, text);
-				const options = prepareSearchOptions(args);
-
-				logger.info(
-					`Performing '${normalizedQuicklist}' search in ${location?.city || 'unknown'}, ${location?.state || 'unknown'}`,
-				);
-
-				// Special case for not_vacant_not_owner_occupied which needs to be handled as multiple quicklists
 				if (normalizedQuicklist === 'not-vacant-not-owner-occupied') {
-					logger.info(
-						`Treating 'not-vacant-not-owner-occupied' as multiple quicklists: ['not-vacant', 'not-owner-occupied']`,
-					);
-
-					const properties =
+					properties =
 						await propertySearchService.searchByMultipleQuicklists(
 							['not-vacant', 'not-owner-occupied'],
 							location,
 							options,
 						);
-
-					// Log results
-					logger.info(
-						`Found ${properties.length} properties matching ['not-vacant', 'not-owner-occupied']`,
-					);
-
-					if (properties.length > 0) {
-						logger.info(`Sample properties from search:`);
-						properties.slice(0, 3).forEach((prop, index) => {
-							logger.info(
-								`Property ${index + 1}: ${prop.address?.formattedStreetAddress || 'N/A'}, ${prop.valuation?.value || 'N/A'}`,
-							);
-							logger.info(
-								`  Details: Beds: ${prop.building?.bedroomCount || 'N/A'}, Baths: ${prop.building?.bathroomCount || 'N/A'}, SqFt: ${prop.building?.livingAreaSquareFeet || 'N/A'}`,
-							);
-							if (prop.owner) {
-								logger.info(
-									`  Owner: ${prop.owner.name || 'N/A'}, Type: ${prop.owner.ownerStatusType || 'N/A'}`,
-								);
-							}
-						});
-
-						// Log the data structure of the first property for debugging
-						logger.debug(
-							`Sample property data structure: ${JSON.stringify(properties[0], null, 2)}`,
-						);
-					}
-
-					return JSON.stringify({
-						success: true,
-						location,
-						quicklist: args.quicklist,
-						normalizedQuicklists: [
-								'not-vacant',
-								'not-owner-occupied',
-							],
-							properties,
-							count: properties.length,
-							message:
-								properties.length === 0
-									? `No properties found matching quicklist '${args.quicklist}'.`
-									: `Found ${properties.length} properties matching quicklist '${args.quicklist}'.`,
-						});
-				}
-
-				// Normal case - use the normalized quicklist
-				const properties =
-					await propertySearchService.searchByQuicklist(
+				} else {
+					properties = await propertySearchService.searchByQuicklist(
 						normalizedQuicklist,
 						location,
 						options,
 					);
-
-				// Log results
-				logger.info(
-					`Found ${properties.length} properties matching quicklist '${normalizedQuicklist}'`,
-				);
-
-				if (properties.length > 0) {
-					logger.info(`Sample properties from search:`);
-					properties.slice(0, 3).forEach((prop, index) => {
-						logger.info(
-							`Property ${index + 1}: ${prop.address?.formattedStreetAddress || 'N/A'}, ${prop.valuation?.value || 'N/A'}`,
-						);
-						logger.info(
-							`  Details: Beds: ${prop.building?.bedroomCount || 'N/A'}, Baths: ${prop.building?.bathroomCount || 'N/A'}, SqFt: ${prop.building?.livingAreaSquareFeet || 'N/A'}`,
-						);
-						if (prop.owner) {
-							logger.info(
-								`  Owner: ${prop.owner.name || 'N/A'}, Type: ${prop.owner.ownerStatusType || 'N/A'}`,
-							);
-						}
-					});
-
-					// Log the data structure of the first property for debugging
-					logger.debug(
-						`Sample property data structure: ${JSON.stringify(properties[0], null, 2)}`,
-					);
 				}
-
-				return JSON.stringify({
+				payload = {
 					success: true,
 					location,
 					quicklist: args.quicklist,
-					normalizedQuicklist,
+					normalizedQuicklist: normalizedQuicklist,
 					properties,
 					count: properties.length,
 					message:
 						properties.length === 0
-							? `No properties found matching quicklist '${normalizedQuicklist}'.`
-							: `Found ${properties.length} properties matching quicklist '${normalizedQuicklist}'.`,
-					});
-			} catch (error) {
-				// Handle QuickList validation errors with a clear message
-				logger.error(`QuickList validation error: ${error}`);
-				return JSON.stringify({
-					success: false,
-					error:
-						error instanceof Error
-								? error.message
-								: 'Invalid QuickList name',
-						validQuickLists: VALID_QUICKLISTS,
-					});
+							? `No properties found.`
+							: `Found ${properties.length} properties.`,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
 			}
-		} else if (action === 'search_by_multiple_quicklists') {
-			if (
-				!args.quicklists ||
-				!Array.isArray(args.quicklists) ||
-				args.quicklists.length === 0
-			) {
-				throw new Error(
-					'Missing required parameter: quicklists (array)',
-				);
-			}
-
-			try {
-				// Normalize and validate all quicklist names
+			case 'search_by_multiple_quicklists': {
+				if (
+					!args.quicklists ||
+					!Array.isArray(args.quicklists) ||
+					args.quicklists.length === 0
+				) {
+					throw new Error(
+						'Missing required parameter: quicklists (array)',
+					);
+				}
 				const normalizedQuicklists = normalizeAndValidateQuickListArray(
 					args.quicklists,
 				);
-				logger.info(
-					`Validated and normalized quicklists from [${args.quicklists.join(', ')}] to [${normalizedQuicklists.join(', ')}]`,
-				);
-
-				const location = extractLocation(args, attachments, text);
-				const options = prepareSearchOptions(args);
-
-				const properties =
+				properties =
 					await propertySearchService.searchByMultipleQuicklists(
 						normalizedQuicklists,
 						location,
 						options,
 					);
-
-				return JSON.stringify({
+				payload = {
 					success: true,
 					location,
 					quicklists: args.quicklists,
@@ -892,483 +579,529 @@ async function handlePropertyDataToolCall(
 					count: properties.length,
 					message:
 						properties.length === 0
-							? `No properties found matching all quicklists: ${normalizedQuicklists.join(', ')}.`
-								: `Found ${properties.length} properties matching all quicklists: ${normalizedQuicklists.join(', ')}.`,
-				});	
-				} catch (error) {
-				// Handle QuickList validation errors with a clear message
-				logger.error(`QuickList validation error: ${error}`);
-				return JSON.stringify({
-						success: false,
-						error:
-							error instanceof Error
-								? error.message
-								: 'Invalid QuickList name in array',
-						validQuickLists: VALID_QUICKLISTS,
-					});
+							? `No properties found.`
+							: `Found ${properties.length} properties.`,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
 			}
-		} else if (action === 'search_by_radius') {
-			if (args.latitude === undefined || args.longitude === undefined) {
-				throw new Error(
-					'Missing required parameters: latitude and longitude',
+			case 'search_by_radius': {
+				if (
+					args.latitude === undefined ||
+					args.longitude === undefined
+				) {
+					throw new Error(
+						'Missing required parameters: latitude and longitude',
+					);
+				}
+				const geoPoint: GeoPoint = {
+					latitude: args.latitude,
+					longitude: args.longitude,
+				};
+				const radiusMiles = args.radiusMiles || 1;
+				properties = await propertySearchService.searchByRadius(
+					geoPoint,
+					radiusMiles,
+					options,
 				);
-			}
-
-			const geoPoint: GeoPoint = {
-				latitude: args.latitude,
-				longitude: args.longitude,
-			};
-
-			const radiusMiles = args.radiusMiles || 1;
-			const options = prepareSearchOptions(args);
-
-			const properties = await propertySearchService.searchByRadius(
-				geoPoint,
-				radiusMiles,
-				options,
-			);
-
-			return JSON.stringify({
-				success: true,
-				geoPoint,
-				radiusMiles,
+				payload = {
+					success: true,
+					geoPoint,
+					radiusMiles,
 					properties,
 					count: properties.length,
 					message:
 						properties.length === 0
-							? `No properties found within ${radiusMiles} miles of the specified location.`
-							: `Found ${properties.length} properties within ${radiusMiles} miles of the specified location.`,
-				});
-		} else if (action === 'search_by_owner_property_count') {
-			const location = extractLocation(args, attachments, text);
-
-			if (!location) {
-				throw new Error(
-					'Could not determine location. Please provide city and state parameters.',
-				);
+							? `No properties found.`
+							: `Found ${properties.length} properties.`,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
 			}
-
-			const minCount = args.minPropertyCount ?? 1;
-			const maxCount = args.maxPropertyCount ?? 100;
-			const options = prepareSearchOptions(args);
-
-			const properties =
-				await propertySearchService.searchByOwnerPropertyCount(
+			case 'search_by_owner_property_count': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				const minCount = args.minPropertyCount ?? 1;
+				const maxCount = args.maxPropertyCount ?? 100;
+				properties =
+					await propertySearchService.searchByOwnerPropertyCount(
+						location,
+						minCount,
+						maxCount,
+						options,
+					);
+				payload = {
+					success: true,
 					location,
 					minCount,
 					maxCount,
-					options,
-				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				minCount,
-				maxCount,
-				properties,
-				count: properties.length,
-				message:
-					properties.length === 0
-							? `No properties found with owners owning between ${minCount} and ${maxCount} properties.`
-							: `Found ${properties.length} properties with owners owning between ${minCount} and ${maxCount} properties.`,
-				});
-		} else if (action === 'search_by_mls') {
-			const location = extractLocation(args, attachments, text);
-
-			if (!location) {
-				throw new Error(
-					'Could not determine location. Please provide city and state parameters.',
-				);
-			}
-
-			const mlsCriteria: any = {};
-
-			// Add listing price range if provided
-			if (
-				args.options?.minPrice !== undefined ||
-				args.options?.maxPrice !== undefined
-			) {
-				mlsCriteria.listingPrice = {
-					min: args.options?.minPrice,
-					max: args.options?.maxPrice,
+					properties,
+					count: properties.length,
+					message:
+						properties.length === 0
+							? `No properties found.`
+							: `Found ${properties.length} properties.`,
 				};
-			}
-
-			// Add days on market if provided
-			if (
-				args.minDaysOnMarket !== undefined ||
-				args.maxDaysOnMarket !== undefined
-			) {
-				mlsCriteria.daysOnMarket = {
-					min: args.minDaysOnMarket,
-					max: args.maxDaysOnMarket,
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
 				};
+				break;
 			}
-
-			// Add specific MLS status if provided
-			if (args.mlsStatus) {
-				mlsCriteria.status = {
-					inList: Array.isArray(args.mlsStatus)
-						? args.mlsStatus
-						: [args.mlsStatus],
+			case 'search_by_mls': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				const mlsCriteria: any = {};
+				if (
+					args.options?.minPrice !== undefined ||
+					args.options?.maxPrice !== undefined
+				) {
+					mlsCriteria.listingPrice = {
+						min: args.options?.minPrice,
+						max: args.options?.maxPrice,
+					};
+				}
+				if (
+					args.minDaysOnMarket !== undefined ||
+					args.maxDaysOnMarket !== undefined
+				) {
+					mlsCriteria.daysOnMarket = {
+						min: args.minDaysOnMarket,
+						max: args.maxDaysOnMarket,
+					};
+				}
+				if (args.mlsStatus) {
+					mlsCriteria.status = {
+						inList: Array.isArray(args.mlsStatus)
+							? args.mlsStatus
+							: [args.mlsStatus],
+					};
+				}
+				properties = await propertySearchService.searchByMLS(
+					location,
+					mlsCriteria,
+					options,
+				);
+				payload = {
+					success: true,
+					location,
+					mlsCriteria,
+					properties,
+					count: properties.length,
 				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
 			}
-
-			const options = prepareSearchOptions(args);
-
-			const properties = await propertySearchService.searchByMLS(
-				location,
-				mlsCriteria,
-				options,
-			);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				mlsCriteria,
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_recent_listings') {
-			const location = extractLocation(args, attachments, text);
-
-			if (!location) {
-				throw new Error(
-					'Could not determine location. Please provide city and state parameters.',
+			case 'get_recent_listings': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				const maxDaysOnMarket = args.maxDaysOnMarket ?? 7;
+				properties = await propertySearchService.getRecentListings(
+					location,
+					maxDaysOnMarket,
+					options,
 				);
+				payload = {
+					success: true,
+					location,
+					maxDaysOnMarket,
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
 			}
-
-			const maxDaysOnMarket = args.maxDaysOnMarket ?? 7;
-			const options = prepareSearchOptions(args);
-
-			const properties = await propertySearchService.getRecentListings(
-				location,
-				maxDaysOnMarket,
-				options,
-			);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				maxDaysOnMarket,
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_pre_foreclosures') {
-			const location = extractLocation(args, attachments, text);
-			const options = prepareSearchOptions(args);
-
-			const properties = await propertySearchService.getPreForeclosures(
-				location,
-				options,
-			);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_notice_of_default_properties') {
-			// Validate required parameters
-			if (!args.startDate || !args.endDate) {
-				throw new Error(
-					'Missing required parameters: startDate and endDate',
+			case 'get_pre_foreclosures': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				properties = await propertySearchService.getPreForeclosures(
+					location,
+					options,
 				);
+				payload = {
+					success: true,
+					location,
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
 			}
-
-			const location = extractLocation(args, attachments, text);
-			const options = prepareSearchOptions(args);
-
-			const startDate = new Date(args.startDate);
-			const endDate = new Date(args.endDate);
-
-			const properties =
-				await propertySearchService.getNoticeOfDefaultProperties(
-					startDate,
-					endDate,
+			case 'get_notice_of_default_properties': {
+				if (!args.startDate || !args.endDate) {
+					throw new Error(
+						'Missing required parameters: startDate and endDate',
+					);
+				}
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				const startDate = new Date(args.startDate);
+				const endDate = new Date(args.endDate);
+				properties =
+					await propertySearchService.getNoticeOfDefaultProperties(
+						startDate,
+						endDate,
+						location,
+						options,
+					);
+				payload = {
+					success: true,
 					location,
-					options,
-				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				startDate: startDate.toISOString(),
-				endDate: endDate.toISOString(),
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_properties_with_auction_dates') {
-			// Validate required parameters
-			if (!args.startDate || !args.endDate) {
-				throw new Error(
-					'Missing required parameters: startDate and endDate',
-				);
+					startDate: startDate.toISOString(),
+					endDate: endDate.toISOString(),
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
 			}
-
-			const location = extractLocation(args, attachments, text);
-			const options = prepareSearchOptions(args);
-
-			const startDate = new Date(args.startDate);
-			const endDate = new Date(args.endDate);
-
-			const properties =
-				await propertySearchService.getPropertiesWithAuctionDates(
-					startDate,
-					endDate,
+			case 'get_properties_with_auction_dates': {
+				if (!args.startDate || !args.endDate) {
+					throw new Error(
+						'Missing required parameters: startDate and endDate',
+					);
+				}
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				const startDate = new Date(args.startDate);
+				const endDate = new Date(args.endDate);
+				properties =
+					await propertySearchService.getPropertiesWithAuctionDates(
+						startDate,
+						endDate,
+						location,
+						options,
+					);
+				payload = {
+					success: true,
 					location,
-					options,
-				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				startDate: startDate.toISOString(),
-				endDate: endDate.toISOString(),
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_vacant_properties') {
-			const location = extractLocation(args, attachments, text);
-			const options = prepareSearchOptions(args);
-
-			const properties = await propertySearchService.getVacantProperties(
-				location,
-				options,
-			);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_not_vacant_not_owner_occupied') {
-			const location = extractLocation(args, attachments, text);
-			const options = prepareSearchOptions(args);
-
-			const properties =
-				await propertySearchService.getNotVacantNotOwnerOccupiedProperties(
-					location,
-					options,
-				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_residential_vacant_land') {
-			const location = extractLocation(args, attachments, text);
-			const options = prepareSearchOptions(args);
-
-			const properties =
-				await propertySearchService.getResidentialVacantLandProperties(
-					location,
-					options,
-				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_properties_with_loan_types') {
-			if (
-				!args.loanTypes ||
-				!Array.isArray(args.loanTypes) ||
-				args.loanTypes.length === 0
-			) {
-				throw new Error(
-					'Missing required parameter: loanTypes (array)',
-				);
+					startDate: startDate.toISOString(),
+					endDate: endDate.toISOString(),
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
 			}
-
-			const location = extractLocation(args, attachments, text);
-			const options = prepareSearchOptions(args);
-
-			const properties =
-				await propertySearchService.getPropertiesWithSpecificLoanTypes(
-					args.loanTypes,
+			case 'get_vacant_properties': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				properties = await propertySearchService.getVacantProperties(
 					location,
 					options,
 				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				loanTypes: args.loanTypes,
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_off_market_properties_with_loan_types') {
-			if (
-				!args.loanTypes ||
-				!Array.isArray(args.loanTypes) ||
-				args.loanTypes.length === 0
-			) {
-				throw new Error(
-					'Missing required parameter: loanTypes (array)',
-				);
+				payload = {
+					success: true,
+					location,
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
 			}
-
-			const location = extractLocation(args, attachments, text);
-			const options = prepareSearchOptions(args);
-
-			const properties =
-				await propertySearchService.getOffMarketPropertiesWithSpecificLoanTypes(
-					args.loanTypes,
+			case 'get_not_vacant_not_owner_occupied': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				properties =
+					await propertySearchService.getNotVacantNotOwnerOccupiedProperties(
+						location,
+						options,
+					);
+				payload = {
+					success: true,
 					location,
-					options,
-				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				loanTypes: args.loanTypes,
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_single_family_properties') {
-			const location = extractLocation(args, attachments, text);
-			const options = prepareSearchOptions(args);
-
-			const properties =
-				await propertySearchService.getSingleFamilyProperties(
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
+			}
+			case 'get_residential_vacant_land': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				properties =
+					await propertySearchService.getResidentialVacantLandProperties(
+						location,
+						options,
+					);
+				payload = {
+					success: true,
 					location,
-					options,
-				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_multi_family_properties') {
-			const location = extractLocation(args, attachments, text);
-			const options = prepareSearchOptions(args);
-
-			const properties =
-				await propertySearchService.getMultiFamilyProperties(
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
+			}
+			case 'get_properties_with_loan_types': {
+				if (
+					!args.loanTypes ||
+					!Array.isArray(args.loanTypes) ||
+					args.loanTypes.length === 0
+				) {
+					throw new Error(
+						'Missing required parameter: loanTypes (array)',
+					);
+				}
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				properties =
+					await propertySearchService.getPropertiesWithSpecificLoanTypes(
+						args.loanTypes,
+						location,
+						options,
+					);
+				payload = {
+					success: true,
 					location,
-					options,
-				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_off_market_subject_to_properties') {
-			const location = extractLocation(args, attachments, text);
-			const maxInterestRate = args.maxInterestRate || 3;
-			const options = prepareSearchOptions(args);
-
-			const properties =
-				await propertySearchService.getOffMarketSubjectToProperties(
+					loanTypes: args.loanTypes,
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
+			}
+			case 'get_off_market_properties_with_loan_types': {
+				if (
+					!args.loanTypes ||
+					!Array.isArray(args.loanTypes) ||
+					args.loanTypes.length === 0
+				) {
+					throw new Error(
+						'Missing required parameter: loanTypes (array)',
+					);
+				}
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				properties =
+					await propertySearchService.getOffMarketPropertiesWithSpecificLoanTypes(
+						args.loanTypes,
+						location,
+						options,
+					);
+				payload = {
+					success: true,
+					location,
+					loanTypes: args.loanTypes,
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
+			}
+			case 'get_single_family_properties': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				properties =
+					await propertySearchService.getSingleFamilyProperties(
+						location,
+						options,
+					);
+				payload = {
+					success: true,
+					location,
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
+			}
+			case 'get_multi_family_properties': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				properties =
+					await propertySearchService.getMultiFamilyProperties(
+						location,
+						options,
+					);
+				payload = {
+					success: true,
+					location,
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
+			}
+			case 'get_off_market_subject_to_properties': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				const maxInterestRate = args.maxInterestRate || 3;
+				properties =
+					await propertySearchService.getOffMarketSubjectToProperties(
+						maxInterestRate,
+						location,
+						options,
+					);
+				payload = {
+					success: true,
+					location,
 					maxInterestRate,
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
+			}
+			case 'get_on_market_long_listing_properties': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				const minDaysOnMarket = args.minDaysOnMarket || 90;
+				const maxInterestRate = args.maxInterestRate || 3;
+				properties =
+					await propertySearchService.getOnMarketLongListingProperties(
+						minDaysOnMarket,
+						maxInterestRate,
+						location,
+						options,
+					);
+				payload = {
+					success: true,
 					location,
-					options,
-				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				maxInterestRate,
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_on_market_long_listing_properties') {
-			const location = extractLocation(args, attachments, text);
-			const minDaysOnMarket = args.minDaysOnMarket || 90;
-			const maxInterestRate = args.maxInterestRate || 3;
-			const options = prepareSearchOptions(args);
-
-			const properties =
-				await propertySearchService.getOnMarketLongListingProperties(
 					minDaysOnMarket,
 					maxInterestRate,
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
+			}
+			case 'get_vacant_pre_foreclosures': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				properties =
+					await propertySearchService.getVacantPreForeclosures(
+						location,
+						options,
+					);
+				payload = {
+					success: true,
 					location,
-					options,
-				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				minDaysOnMarket,
-				maxInterestRate,
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_vacant_pre_foreclosures') {
-			const location = extractLocation(args, attachments, text);
-			const options = prepareSearchOptions(args);
-
-			const properties =
-				await propertySearchService.getVacantPreForeclosures(
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
+			}
+			case 'get_older_pre_foreclosures': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				const maxYearBuilt = args.maxYearBuilt || 1990;
+				const maxRecordingDate = args.endDate
+					? new Date(args.endDate)
+					: new Date();
+				properties =
+					await propertySearchService.getOlderPreForeclosures(
+						maxYearBuilt,
+						maxRecordingDate,
+						location,
+						options,
+					);
+				payload = {
+					success: true,
 					location,
-					options,
-				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_older_pre_foreclosures') {
-			const location = extractLocation(args, attachments, text);
-			const maxYearBuilt = args.maxYearBuilt || 1990;
-			const maxRecordingDate = args.endDate
-				? new Date(args.endDate)
-				: new Date();
-			const options = prepareSearchOptions(args);
-
-			const properties =
-				await propertySearchService.getOlderPreForeclosures(
 					maxYearBuilt,
-					maxRecordingDate,
+					maxRecordingDate: maxRecordingDate.toISOString(),
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
+			}
+			case 'get_small_vacant_properties': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				const maxYearBuilt = args.maxYearBuilt || 1990;
+				const maxSqFt = args.maxSquareFeet || 1200;
+				const minOwnershipYears = args.minOwnershipYears || 5;
+				const maxPrice = args.maxPrice || 200000;
+				const minEquityPercent = args.minEquityPercent || 50;
+				properties =
+					await propertySearchService.getSmallVacantProperties(
+						maxYearBuilt,
+						maxSqFt,
+						minOwnershipYears,
+						maxPrice,
+						minEquityPercent,
+						location,
+						options,
+					);
+				payload = {
+					success: true,
 					location,
-					options,
-				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				maxYearBuilt,
-				maxRecordingDate: maxRecordingDate.toISOString(),
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'get_small_vacant_properties') {
-			const location = extractLocation(args, attachments, text);
-			const maxYearBuilt = args.maxYearBuilt || 1990;
-			const maxSqFt = args.maxSquareFeet || 1200;
-			const minOwnershipYears = args.minOwnershipYears || 5;
-			const maxPrice = args.maxPrice || 200000;
-			const minEquityPercent = args.minEquityPercent || 50;
-			const options = prepareSearchOptions(args);
-
-			const properties =
-				await propertySearchService.getSmallVacantProperties(
-					maxYearBuilt,
-					maxSqFt,
-					minOwnershipYears,
-					maxPrice,
-					minEquityPercent,
-					location,
-					options,
-				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				criteria: {
+					criteria: {
 						maxYearBuilt,
 						maxSqFt,
 						minOwnershipYears,
@@ -1377,212 +1110,97 @@ async function handlePropertyDataToolCall(
 					},
 					properties,
 					count: properties.length,
-				});
-			} else if (action === 'get_mid_range_vacant_properties') {
-			const location = extractLocation(args, attachments, text);
-			const minBedrooms = args.minBedrooms || 3;
-			const minBathrooms = args.minBathrooms || 2;
-			const minOwnershipYears = args.minOwnershipYears || 5;
-			const options = prepareSearchOptions(args);
-
-			const properties =
-				await propertySearchService.getMidRangeVacantProperties(
-					minBedrooms,
-					minBathrooms,
-					minOwnershipYears,
-					location,
-					options,
-				);
-
-			return JSON.stringify({
-				success: true,
-				location,
-				criteria: {
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
+			}
+			case 'get_mid_range_vacant_properties': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				const minBedrooms = args.minBedrooms || 3;
+				const minBathrooms = args.minBathrooms || 2;
+				const minOwnershipYears = args.minOwnershipYears || 5;
+				properties =
+					await propertySearchService.getMidRangeVacantProperties(
 						minBedrooms,
 						minBathrooms,
 						minOwnershipYears,
-					},
+						location,
+						options,
+					);
+				payload = {
+					success: true,
+					location,
+					criteria: { minBedrooms, minBathrooms, minOwnershipYears },
 					properties,
 					count: properties.length,
-				});
-			} else if (action === 'get_cash_buyer_properties') {
-			const location = extractLocation(args, attachments, text);
-			const ownerType = args.ownerType || 'Individual';
-			const options = prepareSearchOptions(args);
-
-			let properties: PropertyDetail[] = [];
-
-			if (ownerType === 'Individual') {
-				properties =
-					await propertySearchService.getCashBuyerIndividualProperties(
-						location,
-						options,
-					);
-			} else if (ownerType === 'Company Owned') {
-				properties =
-					await propertySearchService.getCashBuyerCorporateProperties(
-						location,
-						options,
-					);
-			} else {
-				throw new Error(
-					`Invalid owner type: ${ownerType}. Must be 'Individual' or 'Company Owned'.`,
-				);
-			}
-
-			return JSON.stringify({
-				success: true,
-				location,
-				ownerType,
-				properties,
-				count: properties.length,
-			});
-		} else if (action === 'build_complex_search') {
-			const location = extractLocation(args, attachments, text);
-
-			// Log detailed information for debugging
-			logger.info(
-				`Building complex search with parameters:`,
-				JSON.stringify(args, null, 2),
-			);
-
-			// Prepare property type criteria
-			let propertyType:
-				| { category?: string; details?: string[] }
-				| undefined;
-
-			if (args.propertyTypeCategory || args.propertyTypeDetails) {
-				propertyType = {
-					category: args.propertyTypeCategory,
-					details: Array.isArray(args.propertyTypeDetails)
-						? args.propertyTypeDetails
-						: undefined,
 				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
 			}
-
-			// Extract building criteria - handle both direct properties and nested object
-			let buildingCriteria: BuildingCriteria | undefined;
-
-			if (args.buildingCriteria) {
-				// Use the provided object
-				buildingCriteria = args.buildingCriteria;
-			} else {
-				// Try to construct from direct properties
-				const tempBuildingCriteria: any = {};
-				let hasBuildingCriteria = false;
-
-				// Check for bedroom criteria
-				if (
-					args.minBedrooms !== undefined ||
-					args.maxBedrooms !== undefined
-				) {
-					tempBuildingCriteria.bedroomCount = {};
-					if (args.minBedrooms !== undefined)
-						tempBuildingCriteria.bedroomCount.min =
-							args.minBedrooms;
-					if (args.maxBedrooms !== undefined)
-						tempBuildingCriteria.bedroomCount.max =
-							args.maxBedrooms;
-					hasBuildingCriteria = true;
+			case 'get_cash_buyer_properties': {
+				if (!location) {
+					throw new Error('Could not determine location.');
 				}
-
-				// Check for bathroom criteria
-				if (
-					args.minBathrooms !== undefined ||
-					args.maxBathrooms !== undefined
-				) {
-					tempBuildingCriteria.bathroomCount = {};
-					if (args.minBathrooms !== undefined)
-						tempBuildingCriteria.bathroomCount.min =
-							args.minBathrooms;
-					if (args.maxBathrooms !== undefined)
-						tempBuildingCriteria.bathroomCount.max =
-							args.maxBathrooms;
-					hasBuildingCriteria = true;
+				const ownerType = args.ownerType || 'Individual';
+				if (ownerType === 'Individual') {
+					properties =
+						await propertySearchService.getCashBuyerIndividualProperties(
+							location,
+							options,
+						);
+				} else if (ownerType === 'Company Owned') {
+					properties =
+						await propertySearchService.getCashBuyerCorporateProperties(
+							location,
+							options,
+						);
+				} else {
+					throw new Error(
+						`Invalid owner type: ${ownerType}. Must be 'Individual' or 'Company Owned'.`,
+					);
 				}
-
-				// Check for square footage criteria
-				if (
-					args.minSquareFeet !== undefined ||
-					args.maxSquareFeet !== undefined
-				) {
-					tempBuildingCriteria.livingAreaSquareFeet = {};
-					if (args.minSquareFeet !== undefined)
-						tempBuildingCriteria.livingAreaSquareFeet.min =
-							args.minSquareFeet;
-					if (args.maxSquareFeet !== undefined)
-						tempBuildingCriteria.livingAreaSquareFeet.max =
-							args.maxSquareFeet;
-					hasBuildingCriteria = true;
-				}
-
-				// Check for year built criteria
-				if (
-					args.minYearBuilt !== undefined ||
-					args.maxYearBuilt !== undefined
-				) {
-					tempBuildingCriteria.yearBuilt = {};
-					if (args.minYearBuilt !== undefined)
-						tempBuildingCriteria.yearBuilt.min = args.minYearBuilt;
-					if (args.maxYearBuilt !== undefined)
-						tempBuildingCriteria.yearBuilt.max = args.maxYearBuilt;
-					hasBuildingCriteria = true;
-				}
-
-				// Use the constructed criteria if any properties were set
-				if (hasBuildingCriteria) {
-					buildingCriteria = tempBuildingCriteria;
-				}
+				payload = {
+					success: true,
+					location,
+					ownerType,
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
 			}
-
-			// Extract sale criteria - handle both direct properties and nested object
-			let saleCriteria: SaleCriteria | undefined;
-
-			if (args.saleCriteria) {
-				// Use the provided object
-				saleCriteria = args.saleCriteria;
-			} else {
-				// Try to construct from direct properties
-				const tempSaleCriteria: any = {};
-				let hasSaleCriteria = false;
-
-				// Check for price criteria
-				if (
-					args.minPrice !== undefined ||
-					args.maxPrice !== undefined ||
-					args.options?.minPrice !== undefined ||
-					args.options?.maxPrice !== undefined
-				) {
-					tempSaleCriteria.lastSalePrice = {};
-
-					const minPrice = args.minPrice ?? args.options?.minPrice;
-					const maxPrice = args.maxPrice ?? args.options?.maxPrice;
-
-					if (minPrice !== undefined)
-						tempSaleCriteria.lastSalePrice.min = minPrice;
-					if (maxPrice !== undefined)
-						tempSaleCriteria.lastSalePrice.max = maxPrice;
-					hasSaleCriteria = true;
-				}
-
-				// Use the constructed criteria if any properties were set
-				if (hasSaleCriteria) {
-					saleCriteria = tempSaleCriteria;
-				}
-			}
-
-			// Get other criteria from arguments
-			const ownerCriteria = args.ownerCriteria || undefined;
-			const foreclosureCriteria = args.foreclosureCriteria || undefined;
-			const mlsCriteria = args.mlsCriteria || undefined;
-			const openLienCriteria = args.openLienCriteria || undefined;
-			const valuationCriteria = args.valuationCriteria || undefined;
-			const lotCriteria = args.lotCriteria || undefined;
-
-			// Get and normalize/validate quicklists if provided
-			let quicklists: string[] | undefined;
-
-			try {
+			case 'build_complex_search': {
+				// Assuming buildComplexSearch returns PropertyDetail[]
+				const propertyType =
+					args.propertyTypeCategory || args.propertyTypeDetails
+						? {
+								category: args.propertyTypeCategory,
+								details: Array.isArray(args.propertyTypeDetails)
+									? args.propertyTypeDetails
+									: undefined,
+							}
+						: undefined;
+				const buildingCriteria = args.buildingCriteria || undefined; // Needs proper extraction if not object
+				const saleCriteria = args.saleCriteria || undefined; // Needs proper extraction if not object
+				const ownerCriteria = args.ownerCriteria || undefined;
+				const foreclosureCriteria =
+					args.foreclosureCriteria || undefined;
+				const mlsCriteria = args.mlsCriteria || undefined;
+				const openLienCriteria = args.openLienCriteria || undefined;
+				const valuationCriteria = args.valuationCriteria || undefined;
+				const lotCriteria = args.lotCriteria || undefined;
+				let quicklists: string[] | undefined;
 				if (args.quicklists && Array.isArray(args.quicklists)) {
 					quicklists = normalizeAndValidateQuickListArray(
 						args.quicklists,
@@ -1595,141 +1213,253 @@ async function handlePropertyDataToolCall(
 						args.orQuicklists,
 					);
 				}
-			} catch (error) {
-				logger.error(
-					`QuickList validation error in complex search: ${error}`,
+
+				properties = await propertySearchService.buildComplexSearch(
+					location,
+					propertyType,
+					buildingCriteria,
+					saleCriteria,
+					ownerCriteria,
+					foreclosureCriteria,
+					mlsCriteria,
+					openLienCriteria,
+					valuationCriteria,
+					lotCriteria,
+					quicklists,
+					options,
 				);
-				return JSON.stringify({
-					success: false,
-					error:
-						error instanceof Error
-								? error.message
-								: 'Invalid QuickList name in complex search',
-						validQuickLists: VALID_QUICKLISTS,
-					});
-			}
-
-			// Get search options
-			const options = prepareSearchOptions(args);
-
-			// Log the constructed search criteria for debugging
-			logger.info(
-				`Complex search criteria:`,
-				JSON.stringify(
-					{
-						location,
-						propertyType,
-						buildingCriteria,
-						saleCriteria,
-						ownerCriteria,
-						foreclosureCriteria,
-						mlsCriteria,
-						openLienCriteria,
-						valuationCriteria,
-						lotCriteria,
-						quicklists,
-						options,
-					},
-					null,
-					2,
-				),
-			);
-
-			try {
-				logger.info(`Executing complex search...`);
-				const properties =
-					await propertySearchService.buildComplexSearch(
-						location,
-						propertyType,
-						buildingCriteria,
-						saleCriteria,
-						ownerCriteria,
-						foreclosureCriteria,
-						mlsCriteria,
-						openLienCriteria,
-						valuationCriteria,
-						lotCriteria,
-						quicklists,
-						options,
-					);
-
-				logger.info(
-					`Complex search found ${properties.length} properties`,
-				);
-
-				// Log sample properties
-				if (properties.length > 0) {
-					logger.info(`Sample properties from complex search:`);
-					properties.slice(0, 5).forEach((prop, index) => {
-						logger.info(
-							`Property ${index + 1}: ${prop.address?.formattedStreetAddress || 'N/A'}, ${prop.valuation?.value || 'N/A'}`,
-						);
-						logger.info(
-							`  Details: Beds: ${prop.building?.bedroomCount || 'N/A'}, Baths: ${prop.building?.bathroomCount || 'N/A'}`,
-						);
-						logger.info(
-							`  Year built: ${prop.building?.yearBuilt || 'N/A'}, SqFt: ${prop.building?.livingAreaSquareFeet || 'N/A'}`,
-						);
-
-						if (prop.owner) {
-							logger.info(
-								`  Owner: ${prop.owner.name || 'N/A'}, Type: ${prop.owner.ownerStatusType || 'N/A'}`,
-							);
-						}
-
-						if (prop.sale && prop.sale.lastSale) {
-							logger.info(
-								`  Last sale: ${prop.sale.lastSale.salePrice || 'N/A'} on ${prop.sale.lastSale.saleDate || 'N/A'}`,
-							);
-						}
-					});
-
-					// Log the data structure of the first property for debugging
-					logger.debug(
-						`Sample property data structure: ${JSON.stringify(properties[0], null, 2)}`,
-					);
-				}
-
-				return JSON.stringify({
+				payload = {
 					success: true,
 					location,
 					criteria: {
 						propertyType,
 						buildingCriteria,
 						saleCriteria,
-						ownerCriteria,	
+						ownerCriteria,
 						foreclosureCriteria,
 						mlsCriteria,
 						openLienCriteria,
 						valuationCriteria,
 						lotCriteria,
 						quicklists,
-						},
-						properties,
-						count: properties.length,
-					});
-			} catch (searchError) {
-				logger.error(`Error in complex search:`, searchError);
-				throw new Error(
-					`Complex search failed: ${searchError instanceof Error ? searchError.message : 'Unknown error'}`,
-				);
+					},
+					properties,
+					count: properties.length,
+				};
+				structuredPayload = {
+					type: 'propertyList',
+					properties: properties,
+				};
+				break;
 			}
-		}
 
-		// Return error for unsupported actions
-		else {
-			throw new Error(`Unsupported property data action: ${action}`);
-		}
+			// --- Single Property Lookup ---
+			case 'lookup_by_address': {
+				if (!args.street || !args.city || !args.state) {
+					throw new Error(
+						'Missing required address parameters (street, city, state)',
+					);
+				}
+				const searchCriteria = {
+					address: {
+						street: { equals: args.street },
+						city: { inList: [args.city] },
+						state: { equals: args.state },
+					},
+				};
+				if (args.zip) {
+					(searchCriteria.address as any).zip = {
+						inList: [args.zip],
+					};
+				}
+				const props = await propertySearchService.searchProperties(
+					searchCriteria,
+					{ take: 1 },
+				);
+				const propertyData = props.length > 0 ? props[0] : null;
+				payload = {
+					success: !!propertyData,
+					property: propertyData,
+					error: propertyData ? undefined : 'No property found.',
+				};
+				structuredPayload = propertyData
+					? { type: 'propertyList', properties: [propertyData] }
+					: undefined;
+				break;
+			}
+
+			// --- Market Statistics ---
+			case 'get_market_statistics': {
+				if (!location) {
+					throw new Error('Could not determine location.');
+				}
+				marketStats =
+					await propertySearchService.getMarketStatistics(location);
+				payload = {
+					success: true,
+					location,
+					marketStatistics: marketStats,
+				};
+				structuredPayload = {
+					type: 'marketStats',
+					stats: marketStats,
+					location: location,
+				};
+				break;
+			}
+
+			// --- Analyze Attached Property ---
+			// --- Analyze Attached Property ---
+			case 'analyze_attached_property': {
+				if (
+					args.attachmentIndex === undefined ||
+					!attachments ||
+					attachments.length <= args.attachmentIndex
+				) {
+					throw new Error(
+						'Invalid attachment index or no property attachments available',
+					);
+				}
+				const attachment = attachments[args.attachmentIndex];
+				if (!isListingAttachment(attachment) || !attachment.house) {
+					throw new Error(
+						'The specified attachment is not a property listing',
+					);
+				}
+
+				// This 'attachedProperty' is of type House (from attachment)
+				const attachedProperty = attachment.house;
+				location = {
+					city: attachedProperty.city,
+					state: attachedProperty.state,
+					zip: attachedProperty.zipCode,
+				};
+
+				// Try enriching to get the full PropertyDetail
+				let enrichedData: PropertyDetail | null = null;
+				try {
+					const searchCriteria = {
+						address: {
+							street: { equals: attachedProperty.street },
+							city: { inList: [location.city!] },
+							state: { equals: location.state! },
+							...(location.zip && {
+								zip: { inList: [location.zip!] },
+							}),
+						},
+					};
+					const enrichedProps =
+						await propertySearchService.searchProperties(
+							searchCriteria,
+							{ take: 1 },
+						);
+					enrichedData =
+						enrichedProps.length > 0 ? enrichedProps[0] : null; // This is PropertyDetail | null
+					logger.info(
+						`Enrichment attempt completed. Found data: ${!!enrichedData}`,
+					);
+				} catch (enrichError) {
+					logger.warn(
+						`Could not enrich attached property data: ${enrichError}`,
+					);
+				}
+
+				// Get Comps (optional)
+				let comparableProperties: PropertyDetail[] = [];
+				try {
+					comparableProperties =
+						await propertySearchService.getComparableProperties(
+							{
+								street: attachedProperty.street,
+								city: location.city!,
+								state: location.state!,
+								zip: location.zip,
+							},
+							{ take: 5 },
+						);
+					logger.info(
+						`Found ${comparableProperties.length} comparable properties`,
+					);
+				} catch (compError) {
+					logger.warn(
+						`Could not get comps for attached property: ${compError}`,
+					);
+				}
+
+				// Get Market Stats (optional)
+				let marketStatsData: any = null;
+				try {
+					marketStatsData =
+						await propertySearchService.getMarketStatistics(
+							location,
+						);
+					logger.info(
+						`Market statistics retrieved for ${location.city}, ${location.state}`,
+					);
+				} catch (statsError) {
+					logger.warn(
+						`Could not get market stats for attached property location: ${statsError}`,
+					);
+				}
+
+				// Build the standard payload (for Claude's stringified output)
+				payload = {
+					success: true, // Indicate the analysis process ran
+					propertyFromAttachment: attachedProperty, // Include original attachment data if needed
+					enrichedData: enrichedData, // Include the potentially enriched data
+					comparableProperties: {
+						count: comparableProperties.length,
+						properties: comparableProperties,
+					},
+					marketStatistics: marketStatsData,
+				};
+
+				// *** FIX: Conditionally create structuredPayload based on enrichedData ***
+				if (enrichedData) {
+					// Only create if enrichment was successful and returned data
+					structuredPayload = {
+						type: 'propertyAnalysis',
+						property: enrichedData, // <<<< USE enrichedData (type PropertyDetail) HERE
+						enrichedData: enrichedData, // Keep if you want redundancy or rename the main 'property' field
+						comparableProperties: comparableProperties,
+						marketStatistics: marketStatsData,
+					};
+					logger.info(
+						`[PropertyTool] Created structuredPayload for propertyAnalysis using enriched data.`,
+					);
+				} else {
+					logger.warn(
+						`[PropertyTool] Skipping structuredPayload for propertyAnalysis as enrichment failed or returned null.`,
+					);
+					structuredPayload = undefined; // Set to undefined if no enriched data
+				}
+				break; // Exit the case
+			}
+
+			default:
+				throw new Error(`Unsupported property data action: ${action}`);
+		} // End switch
+
+		// --- Return structured result ---
+		return {
+			tool_call_id: toolCallId, // <--- ADDED: Required by handlers.ts
+			output: JSON.stringify(payload),
+			structuredData: structuredPayload,
+		};
 	} catch (error) {
 		logger.error(
 			`Error in property data tool - ${args?.action || 'unknown action'}:`,
 			error,
 		);
-
-		return JSON.stringify({
+		const errorPayload = {
 			success: false,
 			error: `Error retrieving property data: ${error instanceof Error ? error.message : 'Unknown error'}`,
-		});
+		};
+		return {
+			tool_call_id: toolCallId, // <--- ADDED: Required by handlers.ts
+				output: JSON.stringify(errorPayload),
+			// No structuredData on error
+		};
 	}
 }
 

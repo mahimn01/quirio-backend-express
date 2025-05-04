@@ -21,6 +21,8 @@ import { IntentClassification } from './intentClassificationService';
 import websocketService from '../websocketService';
 import streamingService from '../streamingService';
 import handleToolCalls from './tools/handlers'; // Central handler for parallel tool calls
+import { WebSearchBatchResult } from '../../models/message.model'; // Import the specific type
+
 
 // Import types
 import {
@@ -33,7 +35,7 @@ import {
 	ThinkingProgress,
 	ToolResult,
 } from './types';
-import { PropertyDetail } from '../property/types';
+import { Location, PropertyDetail } from '../property/types';
 
 // Define interfaces for the input results locally if not imported
 interface KnowledgeResult {
@@ -47,6 +49,14 @@ interface HomeResult {
 	toolResults: ToolResult[]; // Results from the HG phase
 	error?: string;
 }
+
+interface StructuredResults {
+    properties?: PropertyDetail[];
+    webSearches?: WebSearchBatchResult[];
+    marketStats?: { location: Location; stats: any }[]; // Add if marketStats structure is defined and returned
+    // Add other structured types as needed
+}
+
 
 /**
  * Enhanced response generation with extended thinking, knowledge integration, and parallel tool calls
@@ -256,6 +266,11 @@ export class responseGeneratorService {
 			let lastResponseText = ''; // Stores the text from the latest iteration
 			const allToolResults: ToolResult[] = [];
 			let finalUiControlCommands: any[] | null = null;
+
+			let aggregatedProperties: PropertyDetail[] = [];
+            let aggregatedWebSearches: WebSearchBatchResult[] = [];
+            // Add others if needed
+
 
 			while (
 				shouldContinueToolChain &&
@@ -475,7 +490,7 @@ export class responseGeneratorService {
 					}
 
 					// Execute tools using the central handler
-					const { toolResults, uiControlCommands } =
+					const { toolResults, uiControlCommands, structuredResults } =
 						await handleToolCalls(
 							currentIterationToolCalls,
 							attachments, // Pass necessary context
@@ -487,6 +502,19 @@ export class responseGeneratorService {
 					allToolResults.push(...toolResults);
 					if (uiControlCommands?.length)
 						finalUiControlCommands = uiControlCommands;
+
+					if (structuredResults) { // Check if structuredResults object exists
+                        if (structuredResults.properties && Array.isArray(structuredResults.properties)) {
+                            aggregatedProperties.push(...structuredResults.properties);
+                            logger.debug(`[${requestId}] Aggregated ${structuredResults.properties.length} properties.`);
+                        }
+                        if (structuredResults.webSearches && Array.isArray(structuredResults.webSearches)) {
+                            aggregatedWebSearches.push(...structuredResults.webSearches);
+                            logger.debug(`[${requestId}] Aggregated ${structuredResults.webSearches.length} web search results.`);
+                        }
+                        // Add aggregation for other types (e.g., marketStats) if needed
+                        // if (structuredResults.marketStats && Array.isArray(structuredResults.marketStats)) { ... }
+                    }
 
 					// --- Prepare messages for the *next* iteration ---
 
@@ -661,6 +689,18 @@ export class responseGeneratorService {
 				);
 			}
 
+			// LOG AGGREGATED PROPERTIES AND SEARCHES
+			logger.info(
+				`[${requestId}] Aggregated properties: ${JSON.stringify(
+					aggregatedProperties,
+				)}`,
+			);
+			logger.info(
+				`[${requestId}] Aggregated web searches: ${JSON.stringify(
+					aggregatedWebSearches,
+				)}`,
+			);
+
 			// **CRITICAL**: Call completeStream ONCE, AFTER the loop is finished.
 			// This ensures the stream state (accumulated text, final tool calls etc.) is finalized correctly.
 			if (messageId) {
@@ -676,6 +716,9 @@ export class responseGeneratorService {
 					gatheredKnowledge,
 					undefined, // knowledgeSummary (can be generated in completeStream if needed)
 					false, // IMPORTANT: Set preserveStream to false to allow cleanup now
+					// *** Pass aggregated structured data ***
+					aggregatedProperties,
+					aggregatedWebSearches
 				);
 			} else {
 				// Handle case where no messageId was provided (e.g., direct API call without DB persistence)
@@ -703,6 +746,10 @@ export class responseGeneratorService {
 				// Ensure all expected fields for ThreadResponse are present
 				knowledgeToolResults:
 					knowledgeResult?.knowledgeSources?.length || 0, // Example field
+				// Add counts for clarity if needed by caller
+				propertyResultsCount: aggregatedProperties.length,
+				webSearchResultsCount: aggregatedWebSearches.length,
+					
 			};
 		} catch (error) {
 			logger.error(

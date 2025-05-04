@@ -13,13 +13,32 @@ import handlePropertyDataToolCall from './propertyToolHandler';
 import handleDocumentToolCall from './documentToolHandler';
 import handleUIControlToolCall from './uiControlToolHandler';
 import handleClientInfoToolCall from './clientToolHandler';
-import { handleBatchRetrieveRealEstateKnowledgeTool, handleRetrieveRealEstateKnowledgeTool } from '../rag/ragToolDefinition'; // Adjust path
+import {
+	handleBatchRetrieveRealEstateKnowledgeTool,
+	handleRetrieveRealEstateKnowledgeTool,
+} from '../rag/ragToolDefinition'; // Adjust path
 
 // Import Types and Definitions
-import { ClaudeToolCall, StreamingOptions, MessageAttachment, ToolResult } from '../types'; // Adjust path
-import { PROPERTY_DATA_TOOL, CLIENT_INFO_TOOL, DOCUMENT_TOOL, UI_CONTROL_TOOL, TAVILY_SEARCH_TOOL } from './definitions'; // Adjust path
-import { retrieveRealEstateKnowledgeTool, batchRetrieveRealEstateKnowledgeTool } from '../rag/ragToolDefinition'; // Adjust path
+import {
+	ClaudeToolCall,
+	StreamingOptions,
+	MessageAttachment,
+	ToolResult,
+} from '../types'; // Adjust path
+import {
+	PROPERTY_DATA_TOOL,
+	CLIENT_INFO_TOOL,
+	DOCUMENT_TOOL,
+	UI_CONTROL_TOOL,
+	TAVILY_SEARCH_TOOL,
+} from './definitions'; // Adjust path
+import {
+	retrieveRealEstateKnowledgeTool,
+	batchRetrieveRealEstateKnowledgeTool,
+} from '../rag/ragToolDefinition'; // Adjust path
 import handleTavilySearchToolCall from './tavilySearchHandler';
+import { Location, PropertyDetail } from '../../property';
+import { WebSearchBatchResult } from '../../../models/message.model';
 
 // --- Type Definitions ---
 
@@ -30,10 +49,41 @@ const toolDefinitionsMap: Record<string, any> = {
 	[DOCUMENT_TOOL.function.name]: DOCUMENT_TOOL,
 	[UI_CONTROL_TOOL.function.name]: UI_CONTROL_TOOL,
 	[TAVILY_SEARCH_TOOL.function.name]: TAVILY_SEARCH_TOOL,
-	[retrieveRealEstateKnowledgeTool.function.name]: retrieveRealEstateKnowledgeTool,
-    [batchRetrieveRealEstateKnowledgeTool.function.name]: batchRetrieveRealEstateKnowledgeTool,
-    // Add other tools here if needed
+	[retrieveRealEstateKnowledgeTool.function.name]:
+		retrieveRealEstateKnowledgeTool,
+	[batchRetrieveRealEstateKnowledgeTool.function.name]:
+		batchRetrieveRealEstateKnowledgeTool,
+	// Add other tools here if needed
 };
+
+// *** NEW: Define shape for structured results passed upwards ***
+interface StructuredResults {
+	properties?: PropertyDetail[];
+	webSearches?: WebSearchBatchResult[];
+	marketStats?: { location: Location; stats: any }[];
+	// Add other structured types here if needed in the future
+}
+
+// *** MODIFIED: Extended result type used internally by this handler ***
+interface ExtendedToolResult extends ToolResult {
+	ui_controls?: any[] | null;
+	structuredData?: {
+		// Make optional
+		type:
+			| 'propertyList'
+			| 'marketStats'
+			| 'propertyAnalysis'
+			| 'webSearch'
+			| 'webExtract'
+			| string; // Known types + string fallback
+		// Include potential data fields from specific handlers
+		properties?: PropertyDetail[];
+		stats?: any;
+		location?: Location;
+		property?: PropertyDetail; // from propertyAnalysis
+		data?: any; // Generic holder, e.g., for webExtract or future types
+	} | null; // Allow null or undefined explicitly
+}
 
 // Extended result type used internally to carry UI controls
 interface ExtendedToolResult extends ToolResult {
@@ -57,7 +107,9 @@ function createValidationErrorOutput(
 	const errorDetails: string[] = [];
 
 	if (missingParams.length > 0) {
-		errorDetails.push(`Missing required parameters: [${missingParams.join(', ')}].`);
+		errorDetails.push(
+			`Missing required parameters: [${missingParams.join(', ')}].`,
+		);
 	}
 	Object.entries(invalidParams).forEach(([param, issue]) => {
 		errorDetails.push(`Invalid parameter '${param}': ${issue}.`);
@@ -75,10 +127,10 @@ function createValidationErrorOutput(
 		provided_input: toolCall.input || {},
 	};
 
-    // Add usage examples if available
+	// Add usage examples if available
 	if (toolDefinition?.examples) {
 		errorPayload.correct_usage_examples = toolDefinition.examples.map(
-			(ex: any) => ex.input || ex
+			(ex: any) => ex.input || ex,
 		);
 	}
 
@@ -89,41 +141,49 @@ function createValidationErrorOutput(
  * Generates a structured JSON string error message for tool execution failures.
  */
 function createExecutionErrorOutput(
-    toolCall: ClaudeToolCall,
-    executionError: Error | any,
+	toolCall: ClaudeToolCall,
+	executionError: Error | any,
 ): string {
-    const errorMessage = executionError instanceof Error ? executionError.message : String(executionError);
-    logger.error(`[TOOL HANDLER EXECUTION ERROR] Tool: ${toolCall.name}, ID: ${toolCall.id}, Error: ${errorMessage}`, executionError);
+	const errorMessage =
+		executionError instanceof Error
+			? executionError.message
+			: String(executionError);
+	logger.error(
+		`[TOOL HANDLER EXECUTION ERROR] Tool: ${toolCall.name}, ID: ${toolCall.id}, Error: ${errorMessage}`,
+		executionError,
+	);
 
-    return JSON.stringify({
-        success: false, // Explicitly indicate failure
-        error_type: 'EXECUTION_ERROR', // Categorize the error
-        error: `An error occurred while executing tool '${toolCall.name}'.`,
-        error_details: errorMessage,
-        tool_name: toolCall.name,
-        provided_input: toolCall.input || {},
-    });
+	return JSON.stringify({
+		success: false, // Explicitly indicate failure
+		error_type: 'EXECUTION_ERROR', // Categorize the error
+		error: `An error occurred while executing tool '${toolCall.name}'.`,
+		error_details: errorMessage,
+		tool_name: toolCall.name,
+		provided_input: toolCall.input || {},
+	});
 }
 
 /**
  * Generates a structured JSON string error message for unexpected promise rejections.
  */
 function createRejectionErrorOutput(
-    toolCall: ClaudeToolCall | undefined, // Tool call might be undefined if mapping fails
-    index: number,
-    reason: any,
+	toolCall: ClaudeToolCall | undefined, // Tool call might be undefined if mapping fails
+	index: number,
+	reason: any,
 ): string {
-     logger.error(`[TOOL HANDLER UNEXPECTED REJECTION] Tool: ${toolCall?.name || 'Unknown'}, ID: ${toolCall?.id || `index-${index}`}, Reason:`, reason);
+	logger.error(
+		`[TOOL HANDLER UNEXPECTED REJECTION] Tool: ${toolCall?.name || 'Unknown'}, ID: ${toolCall?.id || `index-${index}`}, Reason:`,
+		reason,
+	);
 
-    return JSON.stringify({
-        success: false,
-        error_type: 'INTERNAL_ERROR',
-        error: 'Tool execution failed unexpectedly due to an internal system error.',
-        error_details: reason?.message || 'Unknown rejection reason',
-        tool_name: toolCall?.name || 'unknown',
-    });
+	return JSON.stringify({
+		success: false,
+		error_type: 'INTERNAL_ERROR',
+		error: 'Tool execution failed unexpectedly due to an internal system error.',
+		error_details: reason?.message || 'Unknown rejection reason',
+		tool_name: toolCall?.name || 'unknown',
+	});
 }
-
 
 /**
  * Processes tool calls from Claude, validates them, executes valid calls in parallel,
@@ -142,220 +202,458 @@ async function handleToolCalls(
 	text: string,
 	streamingCallbacks: StreamingOptions = {},
 	userId?: string,
-): Promise<{ toolResults: ToolResult[]; uiControlCommands: any[] | null }> {
+): Promise<{
+	toolResults: ToolResult[];
+	uiControlCommands: any[] | null;
+	structuredResults: StructuredResults; // <-- ADDED STRUCTURED RESULTS
+}> {
 	const mainRequestId = uuidv4().substring(0, 8); // ID for this specific handleToolCalls invocation
-	logger.info(`[TOOL HANDLER:${mainRequestId}] Starting processing for ${toolCalls?.length || 0} incoming tool calls.`);
+	logger.info(
+		`[TOOL HANDLER:${mainRequestId}] Starting processing for ${toolCalls?.length || 0} incoming tool calls.`,
+	);
 
 	if (!toolCalls || toolCalls.length === 0) {
-		logger.info(`[TOOL HANDLER:${mainRequestId}] No tool calls received. Returning empty results.`);
-		return { toolResults: [], uiControlCommands: null };
+		logger.info(
+			`[TOOL HANDLER:${mainRequestId}] No tool calls received. Returning empty results.`,
+		);
+		return {
+			toolResults: [],
+			uiControlCommands: null,
+			structuredResults: {},
+		}; // Return empty structured results
 	}
 
 	// 1. Deduplicate tool calls by ID to avoid redundant execution
 	const uniqueToolCalls: ClaudeToolCall[] = [];
 	const processedToolIds = new Set<string>();
 	for (const toolCall of toolCalls) {
-        // Basic check for validity of the tool call structure itself
-        if (!toolCall || !toolCall.id || !toolCall.name) {
-            logger.warn(`[TOOL HANDLER:${mainRequestId}] Received invalid tool call structure, skipping: ${JSON.stringify(toolCall)}`);
-            continue;
-        }
+		// Basic check for validity of the tool call structure itself
+		if (!toolCall || !toolCall.id || !toolCall.name) {
+			logger.warn(
+				`[TOOL HANDLER:${mainRequestId}] Received invalid tool call structure, skipping: ${JSON.stringify(toolCall)}`,
+			);
+			continue;
+		}
 		if (!processedToolIds.has(toolCall.id)) {
 			uniqueToolCalls.push(toolCall);
 			processedToolIds.add(toolCall.id);
 		} else {
-			logger.warn(`[TOOL HANDLER:${mainRequestId}] Skipping duplicate tool call ID: ${toolCall.id}`);
+			logger.warn(
+				`[TOOL HANDLER:${mainRequestId}] Skipping duplicate tool call ID: ${toolCall.id}`,
+			);
 		}
 	}
 
 	if (uniqueToolCalls.length === 0) {
-         logger.info(`[TOOL HANDLER:${mainRequestId}] No valid, unique tool calls found after deduplication. Returning empty results.`);
-         return { toolResults: [], uiControlCommands: null };
-     }
+		logger.info(
+			`[TOOL HANDLER:${mainRequestId}] No valid, unique tool calls found after deduplication. Returning empty results.`,
+		);
+		return {
+			toolResults: [],
+			uiControlCommands: null,
+			structuredResults: {},
+		}; // Return empty structured results
+	}
 
-	logger.info(`[TOOL HANDLER:${mainRequestId}] Processing ${uniqueToolCalls.length} unique tool calls in parallel.`);
+	logger.info(
+		`[TOOL HANDLER:${mainRequestId}] Processing ${uniqueToolCalls.length} unique tool calls in parallel.`,
+	);
 
 	// 2. Map unique tool calls to execution promises
 	const toolPromises = uniqueToolCalls.map(
 		async (toolCall): Promise<ExtendedToolResult> => {
 			const toolStartTime = Date.now();
 			const toolRequestId = `${mainRequestId}-${toolCall.id.substring(0, 6)}`; // Unique ID for this specific tool execution
-			logger.info(`[TOOL HANDLER:${toolRequestId}] Preparing: ${toolCall.name}`);
+			logger.info(
+				`[TOOL HANDLER:${toolRequestId}] Preparing: ${toolCall.name}`,
+			);
 			const input = toolCall.input || {};
 
 			// --- 2a. Pre-Execution Validation ---
 			const toolDefinition = toolDefinitionsMap[toolCall.name]?.function;
-            if (!toolDefinition) {
-                 logger.error(`[TOOL HANDLER:${toolRequestId}] Validation failed: Tool definition not found for '${toolCall.name}'.`);
-                 const toolNotFoundErrorOutput = JSON.stringify({
-                    success: false, error_type: 'VALIDATION_ERROR', error: `Tool '${toolCall.name}' is not defined or recognized.`,
-                 });
-                 return { tool_call_id: toolCall.id, output: toolNotFoundErrorOutput, ui_controls: null };
-            }
+			if (!toolDefinition) {
+				logger.error(
+					`[TOOL HANDLER:${toolRequestId}] Validation failed: Tool definition not found for '${toolCall.name}'.`,
+				);
+				const toolNotFoundErrorOutput = JSON.stringify({ success: false, error_type: 'VALIDATION_ERROR', error: `Tool '${toolCall.name}' is not defined.` });
+                return { tool_call_id: toolCall.id, output: toolNotFoundErrorOutput }; // Return error structure
+
+			}
 
 			const requiredParams = toolDefinition.parameters?.required || [];
 			const missingParams: string[] = [];
 			const invalidParams: Record<string, string> = {};
 
 			requiredParams.forEach((param: string) => {
-				if (!(param in input) || input[param] === null || input[param] === undefined || (typeof input[param] === 'string' && input[param].trim() === '')) {
+				if (
+					!(param in input) ||
+					input[param] === null ||
+					input[param] === undefined ||
+					(typeof input[param] === 'string' &&
+						input[param].trim() === '')
+				) {
 					missingParams.push(param);
 				}
-                // Add specific type validations if necessary
-                else if (param === 'commands' && toolCall.name === 'generate_ui_controls' && !Array.isArray(input[param])) {
-                    invalidParams[param] = `Expected an array, but received ${typeof input[param]}`;
-                }
-                else if (toolCall.name === 'retrieve_real_estate_knowledge' && param === 'query' && typeof input[param] !== 'string') {
-                    invalidParams[param] = `Expected a string, but received ${typeof input[param]}`;
-                }
+				// Add specific type validations if necessary
+				else if (
+					param === 'commands' &&
+					toolCall.name === 'generate_ui_controls' &&
+					!Array.isArray(input[param])
+				) {
+					invalidParams[param] =
+						`Expected an array, but received ${typeof input[param]}`;
+				} else if (
+					toolCall.name === 'retrieve_real_estate_knowledge' &&
+					param === 'query' &&
+					typeof input[param] !== 'string'
+				) {
+					invalidParams[param] =
+						`Expected a string, but received ${typeof input[param]}`;
+				}
 			});
 
-			if (missingParams.length > 0 || Object.keys(invalidParams).length > 0) {
-				const validationErrorOutput = createValidationErrorOutput(toolCall, missingParams, invalidParams);
-				logger.warn(`[TOOL HANDLER:${toolRequestId}] Validation failed: ${validationErrorOutput}`);
-				streamingCallbacks.onToolCallComplete?.({ ...toolCall, output: validationErrorOutput, status: 'error' });
-				return { tool_call_id: toolCall.id, output: validationErrorOutput, ui_controls: null };
+			if (
+				missingParams.length > 0 ||
+				Object.keys(invalidParams).length > 0
+			) {
+				const validationErrorOutput = createValidationErrorOutput(
+					toolCall,
+					missingParams,
+					invalidParams,
+				);
+				logger.warn(
+					`[TOOL HANDLER:${toolRequestId}] Validation failed: ${validationErrorOutput}`,
+				);
+				streamingCallbacks.onToolCallComplete?.({
+					...toolCall,
+					output: validationErrorOutput,
+					status: 'error',
+				});
+				return {
+					tool_call_id: toolCall.id,
+					output: validationErrorOutput,
+					ui_controls: null,
+				};
 			}
 
 			// --- 2b. Execution ---
 			logger.info(`[TOOL HANDLER:${toolRequestId}] Validation passed. Executing: ${toolCall.name}`);
-			streamingCallbacks.onToolCall?.(toolCall); // Notify start
+			streamingCallbacks.onToolCall?.(toolCall);
 
 			try {
-				let handlerOutputString: string;
-				let uiCommands: any[] | null = null;
+				let handlerResult: ExtendedToolResult = { tool_call_id: toolCall.id, output: '' }; // Initialize
 
-				// Route to specific handler - Ensure handlers return stringified JSON payload
+
 				switch (toolCall.name) {
 					case PROPERTY_DATA_TOOL.function.name:
-						handlerOutputString = await handlePropertyDataToolCall(toolCall.id, input, attachments, text);
+						handlerResult = await handlePropertyDataToolCall(
+							toolCall.id,
+							input,
+							attachments,
+							text,
+						);
 						break;
 					case DOCUMENT_TOOL.function.name:
-                        // Assuming it returns stringified JSON
-						handlerOutputString = await handleDocumentToolCall(toolCall.id, input);
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: await handleDocumentToolCall(
+								toolCall.id,
+								input,
+							),
+						};
 						break;
 					case UI_CONTROL_TOOL.function.name: {
-						const uiResult = await handleUIControlToolCall(toolCall.id, input, attachments, text);
-						handlerOutputString = JSON.stringify(uiResult.response); // Stringify the success/error part
-						uiCommands = uiResult.commands; // Keep commands separate
+						const uiResult = await handleUIControlToolCall(
+							toolCall.id,
+							input,
+							attachments,
+							text,
+						);
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: JSON.stringify(uiResult.response),
+							ui_controls: uiResult.commands,
+						};
 						break;
-                    }
+					}
 					case CLIENT_INFO_TOOL.function.name: {
-                         // Assuming it returns { output: string }
-						const clientResult = await handleClientInfoToolCall(toolCall.id, input, attachments, text);
-						handlerOutputString = clientResult.output;
+						const clientResult = await handleClientInfoToolCall(
+							toolCall.id,
+							input,
+							attachments,
+							text,
+						);
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: clientResult.output,
+						};
 						break;
-                    }
+					}
 					case TAVILY_SEARCH_TOOL.function.name: {
-                        // Call the Tavily search handler - returns stringified JSON
-                        handlerOutputString = await handleTavilySearchToolCall(toolCall.id, input, attachments, text);
-                        break;
-                    }
+						handlerResult = await handleTavilySearchToolCall(
+							toolCall.id,
+							input,
+							attachments,
+							text,
+						);
+						break;
+					}
 					case retrieveRealEstateKnowledgeTool.function.name:
-						handlerOutputString = await handleRetrieveRealEstateKnowledgeTool(input, userId);
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: await handleRetrieveRealEstateKnowledgeTool(
+								input,
+								userId,
+							),
+						};
 						break;
 					case batchRetrieveRealEstateKnowledgeTool.function.name:
-						handlerOutputString = await handleBatchRetrieveRealEstateKnowledgeTool(input, userId);
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: await handleBatchRetrieveRealEstateKnowledgeTool(
+								input,
+								userId,
+							),
+						};
 						break;
 					default:
-						// This case should theoretically not be reached due to earlier definition check
-						throw new Error(`Handler not implemented for tool: ${toolCall.name}`);
+						throw new Error(
+							`Handler not implemented for tool: ${toolCall.name}`,
+						);
 				}
 
-                // Defensive check: Ensure handler returned a string
-                if (typeof handlerOutputString !== 'string') {
-                    logger.error(`[TOOL HANDLER:${toolRequestId}] CRITICAL: Handler for ${toolCall.name} returned non-string type: ${typeof handlerOutputString}. Attempting to stringify.`);
-                    handlerOutputString = JSON.stringify({ success: false, error: 'Internal handler error: Invalid output type.', output_type: typeof handlerOutputString });
-                }
+				// Ensure output is stringified if handler didn't do it (defensive)
+				if (typeof handlerResult.output !== 'string') {
+					logger.warn(
+						`[TOOL HANDLER:${toolRequestId}] Handler for ${toolCall.name} returned non-string output. Stringifying.`,
+					);
+					handlerResult.output = JSON.stringify(handlerResult.output);
+				}
 
 				const duration = Date.now() - toolStartTime;
-				logger.info(`[TOOL HANDLER:${toolRequestId}] Execution Success (${duration}ms): ${toolCall.name}`);
-				streamingCallbacks.onToolCallComplete?.({ ...toolCall, output: handlerOutputString, status: 'complete' });
+				logger.info(
+					`[TOOL HANDLER:${toolRequestId}] Execution Success (${duration}ms): ${toolCall.name}`,
+				);
+				streamingCallbacks.onToolCallComplete?.({
+					...toolCall,
+					output: handlerResult.output,
+					status: 'complete',
+				});
 
-				return { tool_call_id: toolCall.id, output: handlerOutputString, ui_controls: uiCommands };
-
-			} catch (error: any) { // Catch errors DURING execution
+				return handlerResult; // Return the full result including potential structuredData/ui_controls
+			} catch (error: any) {
 				const duration = Date.now() - toolStartTime;
-                const executionErrorOutput = createExecutionErrorOutput(toolCall, error);
-				logger.error(`[TOOL HANDLER:${toolRequestId}] Execution Failed (${duration}ms): ${toolCall.name}. Error: ${error.message}`);
-				streamingCallbacks.onToolCallComplete?.({ ...toolCall, output: executionErrorOutput, status: 'error' });
-				return { tool_call_id: toolCall.id, output: executionErrorOutput, ui_controls: null };
+				const executionErrorOutput = createExecutionErrorOutput(
+					toolCall,
+					error,
+				);
+				logger.error(
+					`[TOOL HANDLER:${toolRequestId}] Execution Failed (${duration}ms): ${toolCall.name}. Error: ${error.message}`,
+				);
+				streamingCallbacks.onToolCallComplete?.({
+					...toolCall,
+					output: executionErrorOutput,
+					status: 'error',
+				});
+				return {
+					tool_call_id: toolCall.id,
+					output: executionErrorOutput,
+				}; // Return error structure
 			}
 		},
 	);
 
-	// 3. Await all promises concurrently
+	// 3. Await all promises
 	const results = await Promise.allSettled(toolPromises);
 
-	// 4. Process settled results
-	const processedResults: ExtendedToolResult[] = results.map((result, index) => {
-		const correspondingCall = uniqueToolCalls[index]; // Get call associated with this result
+	// 4. Process settled results and AGGREGATE structured data & UI commands
+	const processedResults: ToolResult[] = []; // Standard results for return
+	// *** NEW: Initialize aggregation object ***
+	const aggregatedStructuredResults: StructuredResults = {
+		properties: [],
+		webSearches: [],
+		marketStats: [],
+	};
+	let finalUiCommands: any[] | null = null;
+
+	results.forEach((result, index) => {
+		const correspondingCall = uniqueToolCalls[index];
+		let toolResultOutput: string; // Stringified output
+		let uiControlsFromResult: any[] | null = null;
+		let structuredDataFromResult:
+			| ExtendedToolResult['structuredData']
+			| undefined
+			| null = null;
+
 		if (result.status === 'fulfilled') {
-            // Ensure output is definitely a string (should be, but belt-and-suspenders)
-            if (typeof result.value.output !== 'string') {
-                 logger.warn(`[TOOL HANDLER:${mainRequestId}] Post-settled: Output for tool ${result.value.tool_call_id} was not string. Stringifying.`);
-                 result.value.output = JSON.stringify(result.value.output);
-            }
-			return result.value; // Contains validation error, execution error, or success string
+			// Result is of type ExtendedToolResult
+			toolResultOutput = result.value.output; // Already stringified JSON
+			uiControlsFromResult = result.value.ui_controls || null;
+			structuredDataFromResult = result.value.structuredData; // Extract structured data
 		} else {
-			// Handle unexpected promise rejections (errors in the async map function itself)
-            const rejectionErrorOutput = createRejectionErrorOutput(correspondingCall, index, result.reason);
-			return {
-                tool_call_id: correspondingCall?.id || `unknown-rejection-${index}`, // Use ID if available
-                output: rejectionErrorOutput,
-                ui_controls: null,
-            };
+			// Handle rejection
+			toolResultOutput = createRejectionErrorOutput(
+				correspondingCall,
+				index,
+				result.reason,
+			);
+		}
+
+		// Add standard result
+		processedResults.push({
+			tool_call_id: correspondingCall?.id || `unknown-${index}`,
+			output: toolResultOutput,
+		});
+
+		// Aggregate UI Controls
+		if (uiControlsFromResult) {
+			finalUiCommands = [
+				...(finalUiCommands || []),
+				...uiControlsFromResult,
+			];
+		}
+
+		// *** Aggregate Structured Data ***
+		if (structuredDataFromResult) {
+			try {
+				// Add try-catch for robustness during aggregation
+				switch (structuredDataFromResult.type) {
+					case 'propertyList':
+						if (
+							Array.isArray(structuredDataFromResult.properties)
+						) {
+							aggregatedStructuredResults.properties = [
+								...(aggregatedStructuredResults.properties ||
+									[]),
+								...structuredDataFromResult.properties,
+							];
+							logger.debug(
+								`[TOOL HANDLER:${mainRequestId}] Aggregated ${structuredDataFromResult.properties.length} properties.`,
+							);
+						}
+						break;
+					case 'propertyAnalysis':
+						if (structuredDataFromResult.property) {
+							// Store the main analyzed property (or potentially comps/enriched too if needed)
+							aggregatedStructuredResults.properties = [
+								...(aggregatedStructuredResults.properties ||
+									[]),
+								structuredDataFromResult.property, // Add the primary property
+							];
+							logger.debug(
+								`[TOOL HANDLER:${mainRequestId}] Aggregated analyzed property.`,
+							);
+						}
+						// Optionally aggregate comps/marketStats if needed elsewhere
+						// if (Array.isArray(structuredDataFromResult.comparableProperties)) { ... }
+						// if (structuredDataFromResult.marketStatistics) { ... }
+						break;
+					case 'webSearch':
+						if (structuredDataFromResult.data) {
+							aggregatedStructuredResults.webSearches = [
+								...(aggregatedStructuredResults.webSearches ||
+									[]),
+								structuredDataFromResult.data, // Assuming data is WebSearchBatchResult
+							];
+							logger.debug(
+								`[TOOL HANDLER:${mainRequestId}] Aggregated web search result.`,
+							);
+						}
+						break;
+					case 'marketStats':
+						if (
+							structuredDataFromResult.stats &&
+							structuredDataFromResult.location
+						) {
+							aggregatedStructuredResults.marketStats = [
+								...(aggregatedStructuredResults.marketStats ||
+									[]),
+								{
+									location: structuredDataFromResult.location,
+									stats: structuredDataFromResult.stats,
+								},
+							];
+							logger.debug(
+								`[TOOL HANDLER:${mainRequestId}] Aggregated market stats.`,
+							);
+						}
+						break;
+					case 'webExtract': // Example if you add structured extract data
+						if (structuredDataFromResult.data) {
+							// Decide how/where to store extracted data, maybe a new field?
+							// For now, log it
+							logger.debug(
+								`[TOOL HANDLER:${mainRequestId}] Received structured extract data: ${JSON.stringify(structuredDataFromResult.data).substring(0, 100)}...`,
+							);
+						}
+						break;
+					default:
+						logger.warn(
+							`[TOOL HANDLER:${mainRequestId}] Unhandled structured data type: ${structuredDataFromResult.type}`,
+						);
+				}
+			} catch (aggregationError) {
+				logger.error(
+					`[TOOL HANDLER:${mainRequestId}] Error aggregating structured data for tool ${correspondingCall?.id}:`,
+					aggregationError,
+				);
+			}
 		}
 	});
 
-	// 5. Aggregate UI commands
-	let finalUiCommands: any[] | null = null;
-	finalUiCommands = processedResults.reduce((acc, r) => {
-        if (r.ui_controls && Array.isArray(r.ui_controls)) {
-            return [...(acc || []), ...r.ui_controls];
-        }
-        return acc;
-    }, null as any[] | null);
-
-	// 6. Calculate final success/failure counts
+	// 5. Calculate final success/failure counts
 	let successCount = 0;
 	let failureCount = 0;
-	processedResults.forEach(r => {
+	processedResults.forEach((r) => {
 		if (typeof r.output !== 'string') {
-			logger.error(`[TOOL HANDLER:${mainRequestId}] Final count: Tool call ${r.tool_call_id} has non-string output type (${typeof r.output}). Counting as failure.`);
+			logger.error(
+				`[TOOL HANDLER:${mainRequestId}] Final count: Tool call ${r.tool_call_id} has non-string output type (${typeof r.output}). Counting as failure.`,
+			);
 			failureCount++;
-            return;
+			return;
 		}
 		try {
 			const outputData = JSON.parse(r.output);
 			// Count as success ONLY if success is not explicitly false AND no error field exists
-			if (outputData.success !== false && outputData.error === undefined) {
+			if (
+				outputData.success !== false &&
+				outputData.error === undefined
+			) {
 				successCount++;
 			} else {
 				failureCount++;
 			}
 		} catch (parseError) {
-			logger.warn(`[TOOL HANDLER:${mainRequestId}] Final count: Tool call ${r.tool_call_id} output parse failed. Counting as failure. Output: ${r.output.substring(0, 100)}...`);
+			logger.warn(
+				`[TOOL HANDLER:${mainRequestId}] Final count: Tool call ${r.tool_call_id} output parse failed. Counting as failure. Output: ${r.output.substring(0, 100)}...`,
+			);
 			failureCount++;
 		}
 	});
 
-	// 7. Final Logging
+	if (!finalUiCommands) {
+		finalUiCommands = [];
+	}
+	// 6. Final Logging
 	logger.info(
 		`[TOOL HANDLER:${mainRequestId}] Completed processing. Total unique calls: ${processedResults.length}. Success: ${successCount}, Failed: ${failureCount}. UI Commands: ${finalUiCommands?.length || 0}.`,
 	);
+	// Log aggregated counts
+	logger.info(
+		`[TOOL HANDLER:${mainRequestId}] Aggregated Structured Data: Properties=${aggregatedStructuredResults.properties?.length || 0}, WebSearches=${aggregatedStructuredResults.webSearches?.length || 0}, MarketStats=${aggregatedStructuredResults.marketStats?.length || 0}`,
+	);
+
 	if (failureCount > 0) {
-		logger.warn(`[TOOL HANDLER:${mainRequestId}] ${failureCount} tool calls resulted in an error state. Details are in individual result outputs.`);
+		logger.warn(
+			`[TOOL HANDLER:${mainRequestId}] ${failureCount} tool calls resulted in an error state.`,
+		);
 	}
 
-	// 8. Return structured results
+	// 7. Return structured results INCLUDING aggregated structured data
 	return {
-		// Map back to the standard ToolResult structure expected by callers
-		toolResults: processedResults.map(({ tool_call_id, output }) => ({
-			tool_call_id,
-			output, // Stringified JSON payload (success or error)
-		})),
+		toolResults: processedResults, // Standard results (stringified output)
 		uiControlCommands: finalUiCommands,
+		structuredResults: aggregatedStructuredResults, // The aggregated structured data
 	};
 }
 

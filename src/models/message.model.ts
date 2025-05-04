@@ -2,6 +2,22 @@
 import { Model, DataTypes, Sequelize } from 'sequelize';
 import { PropertyDetail } from '../services/property/types';
 
+export interface WebSearchResultItem {
+	title: string;
+	url: string;
+	content?: string; // Snippet or main content
+	score?: number;
+	raw_content?: string; // Optional raw content
+}
+
+export interface WebSearchBatchResult {
+	queryUsed: string;
+	answer?: string; // Tavily's AI answer
+	results: WebSearchResultItem[];
+	search_id?: string; // Optional ID from Tavily
+	timestamp?: string; // When the search was performed
+}
+
 // Message status enum - enhanced with additional gathering phases
 // Message status enum - enhanced with additional gathering phases
 export enum MessageStatus {
@@ -145,7 +161,6 @@ export class Message extends Model {
 	public hasKnowledgeGathering?: boolean;
 	public knowledgeStartedAt?: Date;
 	public thinkingSignature?: string;
-	
 
 	// Fields for streaming
 	public streamSequence!: number;
@@ -177,6 +192,10 @@ export class Message extends Model {
 	public homeStartedAt?: Date;
 	public homeDataResults?: PropertyDetail[]; // Array of properties found (JSONB)
 	public homeProgress?: number; // 0-100 progress (optional)
+
+	// Web Search Fields (JSONB for arrays/objects)
+	public webSearchResults?: WebSearchBatchResult[] | null; // Array of search results (JSONB, Nullable)
+
 
 	// Enhanced toJSON method to ensure proper serialization
 	toJSON(): any {
@@ -352,7 +371,13 @@ export function initMessageModel(sequelize: Sequelize): void {
 				type: DataTypes.INTEGER,
 				defaultValue: 0,
 			},
-
+			webSearchResults: {
+				type: DataTypes.JSONB,
+				allowNull: true, // Allow null if no web search was done
+				defaultValue: null,
+				get: getJsonGetter('webSearchResults'),
+				set: getJsonSetter('webSearchResults'),
+			},
 			// --- Home Gathering ---
 			hasHomeGathering: { type: DataTypes.BOOLEAN, defaultValue: false },
 			homeStartedAt: { type: DataTypes.DATE, allowNull: true },
