@@ -150,6 +150,31 @@ export class responseGeneratorService {
 			);
 			let thinkingUsed = shouldUseThinking;
 			let thinkingBudget = 0;
+			
+			    // *** Determine Initial Phase ***
+				const initialApiPhase = thinkingUsed ? MessagePhase.THINKING : MessagePhase.RESPONSE;
+				logger.info(`[${requestId}] Setting initial API phase for callbacks: ${initialApiPhase}`);
+			
+				// *** Create Callbacks with Correct Initial Phase ***
+				// Note: The callbacks created here might be overridden by iterationStreamingOptions later,
+				// but setting the initial phase correctly might help context.
+				// It might be better to pass the phase directly to streamMessage if possible.
+				// Let's assume claudeService doesn't use a phase from StreamingOptions directly,
+				// but relies on streamingService's internal state.
+				// So, let's update streamingService's state *before* the first call.
+				if (messageId) {
+					 const stream = streamingService.activeStreams.get(messageId);
+					 if (stream) {
+						  stream.phase = initialApiPhase;
+						  stream.status = thinkingUsed ? MessageStatus.THINKING : MessageStatus.STREAMING; // Set appropriate initial status
+						  streamingService.activeStreams.set(messageId, stream);
+						  logger.info(`[${requestId}] Updated stream cache phase to ${initialApiPhase} before first API call.`);
+					 } else {
+						  logger.warn(`[${requestId}] Could not find stream cache for ${messageId} to set initial phase.`);
+					 }
+				}
+			
+			
 			let thinkingContentBuffer = ''; // Initialize buffer
 			let thinkingSignatureBuffer: string | null = null; // Buffer for the signature
 

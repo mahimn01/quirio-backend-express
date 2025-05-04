@@ -395,11 +395,27 @@ export async function handleBatchRetrieveRealEstateKnowledgeTool(
         const finalOutput = results.map((result, index) => {
             const originalRequest = requests[index];
             if (result.status === 'fulfilled') {
-                // Return the success/error object from executeSingleRagSearch
-                return {
-                    originalQuery: originalRequest.query, // Include original query for context
-                    ...result.value, // This already contains success/results/error
-                };
+                try {
+                    // *** FIX: Parse the JSON string result from the single handler ***
+                    const singleResultObject = JSON.parse(result.value);
+                    // Ensure the parsed object has a success property before spreading
+                    if (typeof singleResultObject !== 'object' || singleResultObject === null) {
+                         throw new Error("Parsed result is not a valid object.");
+                    }
+                    return {
+                        originalQuery: originalRequest.query, // Include original query for context
+                        ...singleResultObject, // Spread the PARSED object
+                    };
+                } catch (parseError) {
+                    logger.error(`[TOOL HANDLER BATCH] Failed to parse fulfilled result for query "${originalRequest.query}": ${parseError}. Output: ${result.value?.substring(0,200)}...`);
+                    return {
+                        originalQuery: originalRequest.query,
+                        success: false,
+                        error_type: "INTERNAL_PARSE_ERROR",
+                        error: "Failed to parse the result from the individual knowledge search.",
+                        rawOutput: result.value, // Include raw output for debugging
+                    };
+                }
             } else {
                 // Handle unexpected promise rejections during a single search
                 logger.error(`Unexpected error processing request #${index} (Query: "${originalRequest.query}"):`, result.reason);
@@ -413,17 +429,19 @@ export async function handleBatchRetrieveRealEstateKnowledgeTool(
             }
         });
 
-        const overallSuccess = finalOutput.every(output => output.success); // Check if *all* sub-requests were successful
+        // *** FIX: Recalculate overallSuccess based on the PARSED results ***
+        const overallSuccess = finalOutput.every(output => output && output.success === true);
+
         const responsePayload = {
-            success: overallSuccess, // Overall success depends on all sub-requests succeeding
-            batchResults: finalOutput, // Array containing individual results/errors
+            success: overallSuccess, // Now correctly reflects if all sub-requests succeeded
+            batchResults: finalOutput, // Array containing individual PARSED results/errors
             message: overallSuccess
                 ? `Successfully processed ${finalOutput.length} batch requests.`
-                : `Processed ${finalOutput.length} batch requests with one or more failures.`,
+                : `Processed ${finalOutput.length} batch requests with ${finalOutput.filter(o => !o || o.success !== true).length} failure(s).`, // More informative message
         };
 
         logger.info(`Batch RAG call completed. Overall Success: ${overallSuccess}`);
-        return JSON.stringify(responsePayload);
+        return JSON.stringify(responsePayload); // Stringify the final batch payload
 
     } catch (error) {
         // Catch errors in the batch handler setup itself

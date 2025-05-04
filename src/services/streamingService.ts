@@ -2271,6 +2271,29 @@ class StreamingService extends EventEmitter {
             }
             this.activeStreams.set(messageId, stream);
 
+
+			//  Loging
+			if (chunk && chunk.length > 0) {
+                logger.info(`[STREAM DEBUG] Preparing to emit thinking chunk for ${messageId}. Size: ${chunk.length}, Seq: ${stream.sequence}`);
+                try {
+                    websocketService.emitThinkingTextChunk(
+                        chatId,
+                        messageId,
+                        chunk,
+                        stream.sequence // Pass sequence
+                    );
+                    logger.info(`[STREAM DEBUG] Successfully emitted thinking chunk for ${messageId}. Seq: ${stream.sequence}`);
+                    // Increment sequence *after* successful emit
+                    stream.sequence++;
+                    this.activeStreams.set(messageId, stream); // Save updated sequence
+                } catch (emitError) {
+                     logger.error(`[STREAM DEBUG] Failed to emit thinking chunk for ${messageId}:`, emitError);
+                }
+            } else {
+                 logger.debug(`[STREAM DEBUG] Skipping empty thinking chunk emit for ${messageId}.`);
+            }
+
+
             // 2. *** NEW: Emit the granular chunk for real-time display ***
             if (chunk && chunk.length > 0) {
                 // Use a dedicated event for displayable thinking text chunks

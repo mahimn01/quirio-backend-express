@@ -687,18 +687,24 @@ class WebSocketService {
      * Emit a granular thinking text chunk for real-time display.
      */
   emitThinkingTextChunk(chatId: string, messageId: string, chunk: string, sequence: number) {
+    // *** ADD LOGGING ***
+    logger.info(`[SOCKET DEBUG] Inside emitThinkingTextChunk for ${messageId}. Has IO: ${!!this.io}, Chat Room Size: ${this.chatRooms.get(chatId)?.size || 0}`);
     if (!this.io) {
-        logger.info('warn', 'Tx', `Cannot emit thinking text chunk to chat ${chatId}: WebSocket server not initialized`);
+        logger.warn(`[SOCKET DEBUG] Cannot emit thinking text chunk to chat ${chatId}: WebSocket server not initialized`);
         return;
     }
-    logger.info('log', 'Tx', `Emitting THINKING_TEXT_CHUNK for ${messageId}, Size: ${chunk.length}, Seq: ${sequence}`);
-    this.io.to(`chat:${chatId}`).emit('message:thinking_text_chunk', {
-        chatId,
-        messageId,
-        chunk,
-        sequence, // Include sequence if needed for ordering on frontend
-        timestamp: Date.now(),
-    });
+    try {
+         this.io.to(`chat:${chatId}`).emit('message:thinking_text_chunk', { // Use correct event name
+             chatId,
+             messageId,
+             chunk,
+             sequence,
+             timestamp: Date.now(),
+         });
+         logger.info(`[SOCKET DEBUG] Actually emitted message:thinking_text_chunk for ${messageId}, Seq: ${sequence}`);
+    } catch (emitError) {
+         logger.error(`[SOCKET DEBUG] Error during actual emit of thinking chunk for ${messageId}:`, emitError);
+    }
 }
 
   /**
