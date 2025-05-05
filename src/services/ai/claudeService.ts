@@ -818,7 +818,7 @@ export class ClaudeService {
 								else if (delta.type === 'thinking_delta') {
 									// Process thinking delta for extended thinking mode
 									const thinkingText = delta.thinking || '';
-									if (thinkingText) {
+
 										activeThinkingBlock += thinkingText;
 										totalThinkingChars +=
 											thinkingText.length;
@@ -908,7 +908,6 @@ export class ClaudeService {
 											});
 											lastProgressUpdate = now;
 										}
-									}
 								}
 								// --- Signature Delta Handling ---
 								// In claudeService.ts, update the signature_delta handling

@@ -14,29 +14,33 @@ export interface ThinkingProgress {
 	totalChars?: number;
 	completedBlocks?: number;
 	error?: string;
-	signature?: string;
-  }
+	signature?: string; // Signature associated with thinking content
+}
+
 
 // 2. Update ClaudeToolCall status to include 'complete' and 'error'
+// Corrected ClaudeToolCall - Represents ONLY the tool_use information extracted or used
 export interface ClaudeToolCall {
+    // No 'thinking' method here!
 	id: string;
 	name: string;
 	input: any;
-	type: 'tool_use' | 'thinking' | 'tool_use_update' | 'tool_use_complete';
-	status: 'starting' | 'in_progress' | 'ready' | 'complete' | 'error' | 'ready_for_execution';
+    type: 'tool_use'; // Explicitly tool_use
+	status?: 'starting' | 'in_progress' | 'ready' | 'complete' | 'error' | 'ready_for_execution' | 'input_complete'; // More complete status list
+    // Optional fields added during processing
 	output?: string;
 	toolResult?: ToolResult;
-	toolCallId?: string; // Added for tracking tool call ID
-	toolCallUpdate?: ToolCallPosition; // Added for tracking tool call update
-	toolCallComplete?: ToolCallPosition; // Added for tracking tool call completion
-	toolCallError?: ToolCallPosition; // Added for tracking tool call error
-	toolCallPositions?: ToolCallPosition[]; // Added for tracking all tool call positions
-	position?: number; // Added for tracking position in the message
-	sequence?: number; // Added for tracking sequence of tool calls
-	contentBlockId?: string; // Added for tracking content block ID
-	partialInputChunk?: string; // Added for tracking partial input chunk
-	accumulatedInput?: string; // Added for tracking accumulated input
-	iteration?: number; // Added for tracking iteration number
+	position?: number;
+	sequence?: number;
+	contentBlockId?: string;
+	partialInputChunk?: string;
+	accumulatedInput?: string;
+	iteration?: number;
+    // Fields specific to UI updates/display
+    readableStatus?: string;
+    contextDescription?: string;
+    estimatedCompletion?: string;
+    _historicalFix?: boolean; // Internal flag
 }
 
 // Enhanced content block with position information
@@ -60,7 +64,7 @@ export interface PositionedToolBlock extends PositionedContentBlock {
 
 export interface ClaudeResponse {
 	id: string;
-	content: Array<{ type: 'text'; text: string; id: string } | ClaudeToolCall>;
+	content: ContentBlock[]; // Use the ContentBlock union type
 	model: string;
 	role: 'assistant';
 	type: 'message';
@@ -68,8 +72,8 @@ export interface ClaudeResponse {
 		input_tokens: number;
 		output_tokens: number;
 	};
-	stop_reason?: string; // Added for tracking stop reason
-	stop_sequence?: number; // Added for tracking stop sequence
+	stop_reason?: string;
+	stop_sequence?: string; // Changed from number to string based on potential API responses
 }
 
 // Enhanced tool call information with position tracking
@@ -84,28 +88,26 @@ export interface ToolCallPosition {
 // 3. Update StreamingOptions to include thinking-related callbacks
 export interface StreamingOptions {
 	onStart?: () => void;
-    onChunk?: (chunk: string, fullText: string, isFollowUp?: boolean, position?: number, requestId?: string) => void;
-	onToolCall?: (toolCall: ClaudeToolCall) => void;
-	onToolCallUpdate?: (toolCall: ClaudeToolCall) => void;
-	onToolCallComplete?: (toolCall: ClaudeToolCall) => void;
-	onComplete?: (fullMessage: any) => void;
+    onChunk?: (chunk: string, fullText: string | null, isFollowUp?: boolean, position?: number, requestId?: string) => void; // Keep fullText nullable as it might not always be reliable across iterations
+	onToolCall?: (toolCall: ClaudeToolCall) => void; // Use corrected ClaudeToolCall type
+	onToolCallUpdate?: (toolCall: ClaudeToolCall) => void; // Use corrected ClaudeToolCall type
+	onToolCallComplete?: (toolCall: ClaudeToolCall) => void; // Use corrected ClaudeToolCall type
+	onComplete?: (fullMessage: ClaudeResponse) => void; // Use ClaudeResponse type
 	onFollowUpStart?: () => void;
-	onFollowUpComplete?: (fullMessage: any) => void;
+	onFollowUpComplete?: (fullMessage: ClaudeResponse) => void; // Use ClaudeResponse type
 	onSignatureUpdate?: (blockId: string, signature: string) => void;
 	onError?: (error: any) => void;
-	phase?: 'knowledge' | 'response'; // Added phase tracking
-	messageId?: string; // Optional message ID for tracking in the streaming process
-	enableExtendedThinking?: boolean; // Whether to enable Claude's extended thinking
-	thinkingBudget?: number; // Budget for extended thinking in tokens
-
-	// Add the missing callbacks for thinking functionality
+	phase?: 'knowledge' | 'response' | 'thinking'; // Add thinking phase possibility
+	messageId?: string;
+	enableExtendedThinking?: boolean;
+	thinkingBudget?: number;
 	onThinkingProgress?: (progress: ThinkingProgress) => void;
-	onThinkingChunk?: (chunk: string, fullThinking: string, signature?: string) => void;
-
-	onContentBlock?: any;
-	toolExecutionHandler?: (toolCall: ClaudeToolCall) => Promise<ToolResult>;
-	iterationNumber?: number; // Added for tracking iteration number
+	onThinkingChunk?: (chunk: string, fullThinking: string, signature?: string) => void; // fullThinking is for the *current* block being streamed
+	onContentBlock?: (contentBlock: ContentBlock) => void; // Use ContentBlock type
+	toolExecutionHandler?: (toolCall: ClaudeToolCall) => Promise<ToolResult>; // Use corrected ClaudeToolCall type
+	iterationNumber?: number;
 }
+
 /** House property model */
 export interface House {
 	id: string;
@@ -202,6 +204,57 @@ export interface ToolResult {
 	is_error?: boolean;
 }
 
+interface BaseContentBlock {
+	id?: string; // Optional ID for some block types
+	index?: number; // Position index from Claude
+}
+
+export interface TextBlock extends BaseContentBlock {
+	type: 'text';
+	text: string;
+}
+
+export interface ToolUseBlock extends BaseContentBlock {
+	type: 'tool_use';
+	id: string; // Tool call ID is required for tool_use
+	name: string;
+	input: any;
+    // --- Fields added during processing/streaming, not directly from initial API block ---
+	status?: 'starting' | 'in_progress' | 'ready' | 'complete' | 'error' | 'input_complete' | 'ready_for_execution';
+	output?: string; // Result might be attached later
+	toolResult?: ToolResult;
+	position?: number; // Calculated position in text
+	sequence?: number; // Sequence if multiple tools
+	contentBlockId?: string; // Usually same as id
+	partialInputChunk?: string;
+	accumulatedInput?: string;
+	iteration?: number;
+    // ----------------------------------------------------------------------------------
+}
+
+export interface ToolResultBlock extends BaseContentBlock {
+	type: 'tool_result';
+	tool_use_id: string;
+	content: string;
+	is_error?: boolean;
+}
+
+export interface ThinkingBlock extends BaseContentBlock {
+	type: 'thinking';
+	thinking: string; // The actual thinking content
+	signature?: string; // Associated signature
+}
+
+export interface RedactedThinkingBlock extends BaseContentBlock {
+	type: 'redacted_thinking';
+	redacted_thinking: string; // The redacted content
+	signature?: string; // Associated signature
+}
+
+// Union type for all possible content blocks
+export type ContentBlock = TextBlock | ToolUseBlock | ThinkingBlock | RedactedThinkingBlock;
+
+
 /** AI response type with positioned tool calls */
 export interface AIResponse {
 	responseText: string;
@@ -211,14 +264,15 @@ export interface AIResponse {
 
 /** Thread response type with positioned tool calls */
 export interface ThreadResponse {
-	parallelToolsUsed: any;
 	responseText: string;
 	uiControlCommands: any[] | null;
-	toolCallPositions?: ToolCallPosition[]; // Added for tracking tool call positionsanyany
-	thinkingUsed?: boolean; // Added to indicate if thinking was used
-	knowledgeGathered?: any;
-	toolResults?: any[];
-	knowledgeToolResults?: number;
+	toolResults?: ToolResult[]; // Changed from any[]
+	knowledgeGathered?: boolean; // Keep boolean flags
+	homesGathered?: boolean; // Keep boolean flags
+	thinkingUsed?: boolean;
+	thinkingTokens?: number;
+	parallelToolsUsed?: boolean;
+    knowledgeToolResults?: number; // Count or details? Adjust as needed
 	thinkingToolResults?: number;
 	thinkingBudget?: number;
 	thinkingTime?: number;
@@ -226,8 +280,6 @@ export interface ThreadResponse {
 	thinkingErrorMessage?: string;
 	thinkingErrorType?: string;
 	thinkingErrorCode?: string;
-	thinkingTokens?: number;
-	homesGathered?: boolean;
 	propertyResultsCount?: number;
 	webSearchResultsCount?: number;
 }
@@ -238,17 +290,20 @@ export interface Message {
 	chatId: string;
 	text: string;
 	isBot: boolean;
-	status?: string;
+	status?: string; // Or use MessageStatus enum if defined elsewhere
 	createdAt: string;
 	updatedAt: string;
 	attachments?: MessageAttachment[];
-	toolCalls?: ClaudeToolCall[];
-	toolCallPositions?: ToolCallPosition[]; // Added for tracking tool call positions
+	toolCalls?: ClaudeToolCall[]; // Use corrected ClaudeToolCall type
+	toolCallPositions?: ToolCallPosition[];
 	streamSequence?: number;
 	lastSequence?: number;
 	toolCallSequences?: Record<string, number>;
-	[key: string]: any;
+    thinkingSignature?: string; // Ensure this exists if used
+    thinkingContent?: string;   // Ensure this exists if used
+	[key: string]: any; // Keep for flexibility if other fields are added dynamically
 }
+
 
 /**
  * Type guard for property listing attachments

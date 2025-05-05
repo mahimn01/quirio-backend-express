@@ -31,6 +31,14 @@ type MessageToolPositions = Record<
   }
 >;
 
+export interface ThinkingTextChunk { // <-- ADD THIS INTERFACE
+  chatId: string;
+  messageId: string;
+  chunk: string;
+  sequence: number;
+  timestamp: number;
+}
+
 /**
  * Interface for tracking tools' sequence and position information
  */
@@ -485,6 +493,7 @@ class WebSocketService {
         (update.thinkingProgress !== undefined) ||
         (update.thinkingStatus)
       ),
+      thinkingSignature: update.thinkingSignature,
       // IMPROVED: Ensure consistent visible flag
       visibleInDropdown: update.visibleInDropdown || isKnowledgePhase || !!update.knowledgePhase ||
         isThinkingPhase || update.hasThinking || false
@@ -565,13 +574,14 @@ class WebSocketService {
         thinkingTokens: enhancedUpdate.thinkingTokens || 0,
         totalChars: enhancedUpdate.totalChars || 0,
         completedBlocks: enhancedUpdate.completedBlocks || 0,
+        thinkingSignature: enhancedUpdate.thinkingSignature, // Include signature
         timestamp: Date.now()
       };
 
       // Send specialized thinking update event
       this.io
         .to(`chat:${chatId}`)
-        .emit('message:thinking_update', thinkingUpdate);
+        .emit('message:thinking_text_chunk', thinkingUpdate);
 
       // For thinking complete events, send a specific completion event
       if (thinkingUpdate.thinkingComplete) {
@@ -590,6 +600,10 @@ class WebSocketService {
         `status: ${thinkingUpdate.thinkingStatus}`
       );
     }
+
+    this.io.to(`chat:${chatId}`).emit('message:update', {
+      chatId, messageId, ...enhancedUpdate
+    });
 
     // For completed messages, ensure we always include knowledge and thinking data in the update
     if (update.complete || update.status === 'sent') {
@@ -686,26 +700,25 @@ class WebSocketService {
   /**
      * Emit a granular thinking text chunk for real-time display.
      */
-  emitThinkingTextChunk(chatId: string, messageId: string, chunk: string, sequence: number) {
-    // *** ADD LOGGING ***
-    logger.info(`[SOCKET DEBUG] Inside emitThinkingTextChunk for ${messageId}. Has IO: ${!!this.io}, Chat Room Size: ${this.chatRooms.get(chatId)?.size || 0}`);
-    if (!this.io) {
-        logger.warn(`[SOCKET DEBUG] Cannot emit thinking text chunk to chat ${chatId}: WebSocket server not initialized`);
-        return;
-    }
-    try {
-         this.io.to(`chat:${chatId}`).emit('message:thinking_text_chunk', { // Use correct event name
-             chatId,
-             messageId,
-             chunk,
-             sequence,
-             timestamp: Date.now(),
-         });
-         logger.info(`[SOCKET DEBUG] Actually emitted message:thinking_text_chunk for ${messageId}, Seq: ${sequence}`);
-    } catch (emitError) {
-         logger.error(`[SOCKET DEBUG] Error during actual emit of thinking chunk for ${messageId}:`, emitError);
-    }
-}
+    emitThinkingTextChunk(chatId: string, messageId: string, chunk: string, sequence: number) {
+      if (!this.io) {
+          logger.warn(`Cannot emit thinking text chunk to chat ${chatId}: WS not initialized`);
+          return;
+      }
+      const eventName = 'message:thinking_text_chunk';
+      const payload = { chatId, messageId, chunk, sequence, timestamp: Date.now() };
+      try {
+          // *** ADD THIS LOG ***
+          logger.info(`[BACKEND WS EMIT TRY] Emitting '${eventName}' for ${messageId}`, { payloadPreview: JSON.stringify(payload).substring(0, 100) + "..." });
+          this.io.to(`chat:${chatId}`).emit(eventName, payload);
+          logger.info(`[BACKEND WS EMIT SUCCESS] Event '${eventName}' emitted for ${messageId}.`);
+      } catch (emitError) {
+          logger.error(`[BACKEND WS EMIT FAILED] Error emitting '${eventName}' for ${messageId}:`, emitError);
+      }
+  
+  }
+
+
 
   /**
    * Emit a phase transition event
@@ -838,7 +851,7 @@ class WebSocketService {
     }
 
     // Only emit minimized chunks to avoid overwhelming the client
-    this.io.to(`chat:${chatId}`).emit('message:thinking_chunk', {
+    this.io.to(`chat:${chatId}`).emit('message:thinking_text_chunk', {
       messageId,
       chunk: chunk.substring(0, 100) + (chunk.length > 100 ? '...' : ''),
       chunkLength: chunkLength,

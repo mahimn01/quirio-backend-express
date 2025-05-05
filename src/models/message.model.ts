@@ -63,7 +63,8 @@ export enum MessagePhase {
 	THINKING = 'thinking', // Response generation thinking sub-phase
 	RESPONSE = 'response', // Response generation action/text sub-phase
 	COMPLETE = 'complete', // Final state
-	ERROR = 'error', // Error state
+	ERROR = 'error',
+	STANDARD = "STANDARD", // Error state
 }
 
 // Message attachment interface

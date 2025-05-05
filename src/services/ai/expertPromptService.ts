@@ -247,6 +247,7 @@ export function formatClientContext(clientDetails: ClientDetails): string {
 	let context = '';
 
 	// Personal information
+	context += 'CLIENT ID: ' + clientDetails.id + '\n';
 	context += `Client: ${clientDetails.fullName || 'Unknown'}\n`;
 	if (clientDetails.clientType)
 		context += `Type: ${clientDetails.clientType}\n`;

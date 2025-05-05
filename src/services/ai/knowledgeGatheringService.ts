@@ -543,7 +543,7 @@ export class KnowledgeGatheringService {
 			};
 
 			// --- Streaming the Synthesis Call ---
-			let accumulatedSynthesisText = '';
+			let accumulatedSynthesisText: string | null = "";
 			let synthesisResponse: ClaudeResponse | null = null;
 
 			try {

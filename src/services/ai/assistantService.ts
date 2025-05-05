@@ -649,63 +649,60 @@ export class assistantService {
 			return processedResponse;
 		} catch (error: any) {
 			const errorDuration = Date.now() - startTime;
+            const isKnownError = error instanceof Error;
+            const errorMessage = isKnownError ? error.message : 'Unknown orchestration error';
+
 			logger.error(
 				`[${requestId}] !!!!!!!!!! Orchestration FAILED (after ${errorDuration}ms) !!!!!!!!!!`,
-				error,
+				{ error: errorMessage, stack: isKnownError ? error.stack : undefined, cause: (error as any).cause, status: (error as any).status, type: (error as any).type }
 			);
 
 			// --- Robust Error Handling ---
 			if (messageId) {
-				// Ensure messageId exists before trying to handle error
+				// Attempt cleanup using streamingService if messageId exists
+				logger.info(`[${requestId}] Attempting graceful error handling via streamingService for message ${messageId}...`);
 				try {
-					// Use streamingService to handle the error state update and cleanup
 					await streamingService.handleStreamError(
 						messageId,
 						chatId,
-						error instanceof Error
-							? error
-							: new Error('Unknown orchestration error'),
-						MessagePhase.ERROR, // Set final phase to ERROR
+						isKnownError ? error : new Error(errorMessage), // Pass the error object
+                        MessagePhase.ERROR // Ensure final phase is ERROR
 					);
-					// handleStreamError should ideally also clear activeStreamingId
+                    logger.info(`[${requestId}] streamingService.handleStreamError completed for message ${messageId}.`);
 				} catch (streamErrorHandlingError) {
-					logger.error(
-						`[${requestId}] CRITICAL: Error during stream error handling: ${streamErrorHandlingError}`,
-					);
-					// Fallback: Try a direct DB update if streamingService failed
+					logger.error(`[${requestId}] CRITICAL: Error during streamingService.handleStreamError:`, streamErrorHandlingError);
+					// Fallback: Direct DB update if streamingService failed
 					try {
+                        logger.warn(`[${requestId}] Falling back to direct DB update for error state on message ${messageId}.`);
 						await Message.update(
-							{
-								status: MessageStatus.ERROR,
-								phase: MessagePhase.ERROR,
-								errorMessage: error.message,
-							},
-							{ where: { id: messageId } },
+							{ status: MessageStatus.ERROR, phase: MessagePhase.ERROR, errorMessage: errorMessage, streamComplete: true, processingComplete: true },
+							{ where: { id: messageId } }
 						);
-						await Chat.update(
-							{ activeStreamingId: undefined },
-							{ where: { id: chatId } },
-						);
+						await Chat.update({ activeStreamingId: undefined }, { where: { id: chatId } });
+                         logger.info(`[${requestId}] Direct DB error state update successful for message ${messageId}.`);
 					} catch (finalDbError) {
-						logger.error(
-							`[${requestId}] CRITICAL: Failed final DB error state update for message ${messageId}: ${finalDbError}`,
-						);
+						logger.error(`[${requestId}] CRITICAL: Failed final DB error state update for message ${messageId}:`, finalDbError);
 					}
 				}
 			} else {
-				logger.error(
-					`[${requestId}] Cannot perform error cleanup: messageId was not created or available.`,
-				);
+                // CRITICAL: messageId was never created (likely DB error during setup)
+				logger.error(`[${requestId}] CRITICAL FAILURE: Cannot perform error cleanup because assistant message was not created. Chat ID: ${chatId}. Initial Error: ${errorMessage}`);
+                // Attempt to clear activeStreamingId on chat if it might have been set before failure
+                try {
+                    await Chat.update({ activeStreamingId: undefined }, { where: { id: chatId } });
+                     logger.warn(`[${requestId}] Attempted to clear activeStreamingId on chat ${chatId} after early failure.`);
+                } catch(chatUpdateError) {
+                    logger.error(`[${requestId}] Failed to clear activeStreamingId on chat ${chatId} after early failure:`, chatUpdateError);
+                }
 			}
 
-			// Return a standard error response
+			// Return a user-facing error response
 			return {
-				responseText:
-					'I apologize, but an internal error occurred while processing your request.',
+				responseText: "I apologize, but an internal error occurred while processing your request. Please try again later.",
 				uiControlJSON: null,
 			};
-		}
-	}
+		} // End catch
+	} // End generateAIResponseForChat
 
 	/**
 	 * Helper to update assistant message status and phase reliably.
