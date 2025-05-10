@@ -9,7 +9,6 @@ import { createUIControlJSON } from '../../../utils/aiMessageProcessor';
 import { generateUIControls, inferUIControls } from '../../ui/uiControlService';
 import type { MessageAttachment } from '../../../models/message.model';
 import { IntentClassification } from '../intentClassificationService';
-import { getResponsePrefix } from '../expertPromptService';
 import {
 	ClaudeResponse,
 	ClaudeToolCall,
@@ -126,12 +125,12 @@ export function processAIResponse(
 		);
 
 		// Add response prefix based on intent if needed
-		if (intentClassification) {
-			const responsePrefix = getResponsePrefix(intentClassification);
-			if (responsePrefix && !responseText.startsWith(responsePrefix)) {
-				responseText = responsePrefix + responseText;
-			}
-		}
+		// if (intentClassification) {
+		// 	const responsePrefix = getResponsePrefix(intentClassification);
+		// 	if (responsePrefix && !responseText.startsWith(responsePrefix)) {
+		// 		responseText = responsePrefix + responseText;
+		// 	}
+		// }
 
 		// Process UI control commands
 		let uiControlJSON = null;

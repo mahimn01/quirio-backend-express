@@ -131,7 +131,7 @@ class StreamingService extends EventEmitter {
 	/**
 	 * Constants for optimization
 	 */
-	private readonly DB_UPDATE_INTERVAL = 500; // ms between DB updates
+	private readonly DB_UPDATE_INTERVAL = 1000; // ms between DB updates
 	private readonly DB_UPDATE_THRESHOLD = 100; // character change threshold for DB update
 	private readonly KNOWLEDGE_WAIT_TIMEOUT = 60000; // Max time to wait for knowledge (60 seconds)
 	private readonly THINKING_UPDATE_INTERVAL = this.DB_UPDATE_INTERVAL;

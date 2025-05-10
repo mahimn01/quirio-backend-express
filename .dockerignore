@@ -1,2 +1,63 @@
+# Git
+.git
+.gitignore
+.gitattributes
+
+# GitHub Actions & related
+.github
+CODEOWNERS
+
+# Husky
+.husky
+
+# IDE & Editor specific
+.vscode
+.idea
+*.swp
+*.swo
+
+# Node.js
 node_modules
-npm-debug.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+package-lock.json # If only package.json is needed for 'npm ci' caching layer
+                  # Keep if your Dockerfile copies it explicitly and needs it.
+                  # For the provided Dockerfile, we copy both, so it's fine.
+
+# Local environment files
+.env
+.env.*
+!.env.example # Keep example files if they are part of the repo
+
+# Build output & artifacts (Docker builds this, not needed in context)
+dist
+build
+out
+coverage
+*.log
+logs
+uploads # If these are runtime generated and not part of the image
+
+# Test files (if not needed in production image)
+test
+tests
+*.test.ts
+*.spec.ts
+jest.config.ts
+jest.setup.ts
+
+# Documentation & Misc
+README.md
+SECURITY.md
+CONTRIBUTING.md
+LICENSE
+wiki
+assets # If these are source assets and not needed directly by the running built app
+       # (e.g. design files, raw images that are processed during build)
+
+# OS specific
+.DS_Store
+Thumbs.db

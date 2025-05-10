@@ -136,10 +136,10 @@ export const TAVILY_SEARCH_TOOL = {
         },
         max_results: {
           type: "integer",
-          description: "Maximum number of search results to return (1-10).",
-          default: 5,
+          description: "Maximum number of search results to return (1-20).",
+          default: 10,
           minimum: 1,
-          maximum: 10
+          maximum: 20
         },
         include_domains: {
           type: "array",

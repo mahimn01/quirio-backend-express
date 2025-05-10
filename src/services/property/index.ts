@@ -13,7 +13,7 @@ import { extractLocationFromText } from './utils';
 /**
  * Service for property data operations
  */
-const propertyDataService = {
+export const propertyDataService = {
   // Core API service
   api: propertyApiService,
   

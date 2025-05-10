@@ -163,7 +163,7 @@ async function performTavilySearch(
 	const searchParams: TavilySearchParams = {
 		query: sanitizedQuery,
 		search_depth: options.search_depth || 'basic',
-		max_results: Math.min(Math.max(options.max_results || 5, 1), 10), // Ensure between 1-10
+		max_results: Math.min(Math.max(options.max_results || 10, 1), 20), // Ensure between 1-20
 		include_domains: options.include_domains || [],
 		exclude_domains: options.exclude_domains || [],
 		include_answer:

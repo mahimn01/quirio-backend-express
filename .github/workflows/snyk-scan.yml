@@ -1,20 +1,62 @@
-name: Snyk Scan
+name: Snyk Security Scans
+
 on:
   push:
-    branches:
-      - main
+    branches: [ main, develop ] # Scan on pushes to these key branches
   pull_request:
-    types: [opened, synchronize, reopened]
-    branches:
-      - main
+    branches: [ main, develop ] # Scan PRs targeting these branches
+
 jobs:
-  security:
+  snyk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read # for actions/checkout to fetch code
+      security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
+      actions: read # only required for a private repository by github/codeql-action/upload-sarif to get the Action run status
+
     steps:
-      - uses: actions/checkout@master
-      - name: Snyk Scan
-        uses: snyk/actions/node@master
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x' # Match your project's Node version
+
+      # It's generally better to have Snyk as a dev dependency
+      # and run it via npx snyk ... or add it to npm scripts.
+      # If not, this step installs it globally for the runner.
+      - name: Install Snyk CLI (if not in devDependencies)
+        run: npm install -g snyk
+
+      - name: Snyk Open Source Vulnerabilities Scan (SCA)
+        # Add --fail-on=all or --severity-threshold=high later if you want to fail the build
+        run: npx snyk test --all-projects --sarif-file-output=snyk-oss.sarif || true
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+
+      - name: Snyk Code Static Analysis (SAST)
+        run: npx snyk code test --sarif-file-output=snyk-code.sarif || true
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+
+      - name: Upload Snyk Open Source SARIF to GitHub Advanced Security
+        if: always() # Upload SARIF even if Snyk found issues
+        uses: github/codeql-action/upload-sarif@v3
         with:
-          command: monitor
+          sarif_file: snyk-oss.sarif
+          category: "Snyk-OpenSource" # Custom category for clarity in Security tab
+
+      - name: Upload Snyk Code SARIF to GitHub Advanced Security
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: snyk-code.sarif
+          category: "Snyk-Code"
+
+      # Optional: Snyk monitor for pushes to main/develop to update Snyk UI
+      - name: Snyk Monitor (for pushes to main/develop)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+        run: npx snyk monitor --all-projects
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}

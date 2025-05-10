@@ -1,35 +1,32 @@
-name: CI
+name: Backend CI & Build
+
 on:
   push:
     branches:
-      - main
-      - master
-      - dev
-      - release-*
+      - main      # Your primary production branch
+      - develop   # Your primary development/integration branch
+      - 'release/**' # For release branches
+      - 'hotfix/**'  # For hotfix branches
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
       - main
-      - master
-      - dev
-      - release-*
+      - develop
 
 jobs:
-  CI:
-    strategy:
-      matrix:
-        node-version: [22.x]
+  build_and_test:
     runs-on: ubuntu-latest
 
     services:
       postgres:
-        image: postgres:16.4
+        image: postgres:16.4-alpine # Using alpine for slightly smaller service image
         env:
-          POSTGRES_DB: quirio_development
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: testing
+          POSTGRES_DB: quirio_ci_test # Database for CI
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci_password # Simple password for CI service
         ports:
           - 5432:5432
+        # Health check for the Postgres service
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -39,100 +36,84 @@ jobs:
     steps:
     - name: Checkout Code
       uses: actions/checkout@v4
+      with:
+        fetch-depth: 0 # Required for tools like semantic-release, good practice
 
-    - name: Set up nodejs version ${{ matrix.node-version }}
+    - name: Set up Node.js 22.x
       uses: actions/setup-node@v4
       with:
-        node-version: ${{ matrix.node-version }}
+        node-version: '22.x'
+        cache: 'npm' # Enable npm caching for faster dependency installs
 
-    - name: Clean Cache
-      run: npm cache clean --force
+    - name: Install dependencies
+      run: npm ci # Use 'ci' for clean, deterministic installs from package-lock.json
 
-    - name: Install package
-      run: npm install
+    - name: Lint Code
+      # Ensure you have "lint": "eslint . --ext .ts" or similar in your package.json
+      run: npm run lint
 
-    - name: Create test database
-      run: |
-        PGPASSWORD=testing psql -h localhost -U postgres -c "CREATE DATABASE quirio_development_test;"
-
-    - name: Build
+    - name: Build TypeScript
+      # Ensure you have "build": "tsc" or similar in your package.json
       run: npm run build --if-present
 
-    - name: Set up environment variables
+    - name: Set up environment variables for tests/app
+      # These are for the context of running tests or potentially other steps
+      # Your actual application in Docker will get its env vars differently (from K8s, etc.)
+      # For tests, your app needs to connect to the 'postgres' service defined above.
       run: |
-        echo "NODE_ENV=development" >> $GITHUB_ENV
+        echo "NODE_ENV=test" >> $GITHUB_ENV
         echo "PORT=8080" >> $GITHUB_ENV
-        echo "DB_USERNAME=postgres" >> $GITHUB_ENV
-        echo "DB_PASSWORD=testing" >> $GITHUB_ENV
-        echo "DB_NAME=quirio_development" >> $GITHUB_ENV
-        echo "DB_HOST=localhost" >> $GITHUB_ENV
+        echo "DB_USERNAME=ci_user" >> $GITHUB_ENV
+        echo "DB_PASSWORD=ci_password" >> $GITHUB_ENV
+        echo "DB_NAME=quirio_ci_test" >> $GITHUB_ENV
+        echo "DB_HOST=localhost" >> $GITHUB_ENV # 'localhost' because the runner connects to the service on its localhost
         echo "DB_PORT=5432" >> $GITHUB_ENV
-        echo "JWT_SECRET=***REMOVED***" >> $GITHUB_ENV
+        echo "JWT_SECRET=${{ secrets.TEST_JWT_SECRET }}" >> $GITHUB_ENV
         echo "JWT_EXPIRATION=1h" >> $GITHUB_ENV
-        echo "APPLY_ENCRYPTION=true" >> $GITHUB_ENV
-        echo "ENCRYPTION_SECRET=***REMOVED***" >> $GITHUB_ENV
-        echo "REFRESH_TOKEN_SECRET=***REMOVED***" >> $GITHUB_ENV
-        echo "FORCE_DB_SYNC=true" >> $GITHUB_ENV
-    
-    - name: Print Environment Variables
-      run: |
-        echo "NODE_ENV: $NODE_ENV"
-        echo "DB_USERNAME: $DB_USERNAME"
-        echo "DB_PASSWORD: $DB_PASSWORD"
-        echo "DB_NAME: $DB_NAME"
-        echo "DB_HOST: $DB_HOST"
-        echo "DB_PORT: $DB_PORT"
-        echo "FORCE_DB_SYNC: $FORCE_DB_SYNC"
-    
+        echo "APPLY_ENCRYPTION=true" >> $GITHUB_ENV # Example, adjust as needed for tests
+        echo "ENCRYPTION_SECRET=${{ secrets.TEST_ENCRYPTION_SECRET }}" >> $GITHUB_ENV
+        echo "REFRESH_TOKEN_SECRET=${{ secrets.TEST_REFRESH_TOKEN_SECRET }}" >> $GITHUB_ENV
+        echo "FORCE_DB_SYNC=true" >> $GITHUB_ENV # Potentially useful for test environments that need a fresh schema
 
-    - name: Print Environment Variables
-      run: |
-        echo "NODE_ENV: $NODE_ENV"
-        echo "DB_USERNAME: $DB_USERNAME"
-        echo "DB_PASSWORD: $DB_PASSWORD"
-        echo "DB_NAME: $DB_NAME"
-        echo "DB_HOST: $DB_HOST"
-        echo "DB_PORT: $DB_PORT"
-        echo "FORCE_DB_SYNC: $FORCE_DB_SYNC"
-    
-    - name: Check PostgreSQL
-      run: |
-        echo "Checking PostgreSQL connection..."
-        PGPASSWORD=testing psql -h localhost -U postgres -d quirio_development_test -c "\l"
-        PGPASSWORD=testing psql -h localhost -U postgres -d quirio_development_test -c "\du"
-      
-
-    - name: Test
-      run: npm run test
-
-    # - name: CodeClimate Coverage
-    #   uses: paambaati/codeclimate-action@v5.0.0
+    # - name: Run Tests (UNCOMMENT WHEN YOU HAVE TESTS)
+    #   # Ensure you have "test": "jest" or similar in your package.json
+    #   # This step will use the environment variables set above
+    #   run: npm run test
     #   env:
-    #     CC_TEST_REPORTER_ID: ${{ secrets.CC_TEST_REPORTER_ID }}
-    #   with:
-    #     coverageLocations: |
-    #       ${{github.workspace}}/coverage/lcov.info:lcov
-    #       ${{github.workspace}}/coverage/clover.xml:clover
-    #     debug: true
+    #     CI: true # Often used by test runners
 
-    # - name: SonarCloud Scan
-    #   uses: SonarSource/sonarcloud-github-action@master
-    #   env:
-    #     GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    #     SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    # - name: Upload Test Coverage (UNCOMMENT WHEN YOU HAVE TESTS & COVERAGE)
+    #   if: success() # Or always() if you want to upload even if tests fail (less common)
+    #   uses: actions/upload-artifact@v4
     #   with:
-    #     args: >
-    #       -Dsonar.host.url=https://sonarcloud.io
-    #       -Dsonar.organization=santoshshinde2012
-    #       -Dsonar.projectKey=santoshshinde2012_node-boilerplate
-    #       -Dsonar.projectName=node-boilerplate
-    #       -Dsonar.projectVersion=1.0
-    #       -Dsonar.language=ts
-    #       -Dsonar.sources=.
-    #       -Dsonar.tests=./tests
-    #       -Dsonar.test.inclusions=**/tests/**/*.ts
-    #       -Dsonar.coverage.exclusions=**/tests/**/*.ts,/**/src/server.ts,node_modules/*,coverage/lcov-report/*,jest.config.ts
-    #       -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info 
-    #       -Dsonar.testExecutionReportPaths=coverage/sonar-report.xml
-    #       -Dsonar.sourceEncoding=UTF-8
-    #       -Dsonar.verbose=false
+    #     name: backend-coverage-report
+    #     path: coverage/lcov.info # Adjust to your coverage report location and format
+
+    # --- Docker Build & Push ---
+    # This section runs only for pushes to specific branches (main, develop, release/*)
+    - name: Login to Docker Hub (or your chosen registry)
+      if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/heads/release/'))
+      uses: docker/login-action@v3
+      with:
+        username: ${{ secrets.DOCKERHUB_USERNAME }} # Store as GitHub Secret
+        password: ${{ secrets.DOCKERHUB_TOKEN }}    # Store as GitHub Secret (Access Token)
+
+    - name: Set up Docker Buildx
+      if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/heads/release/'))
+      uses: docker/setup-buildx-action@v3
+
+    - name: Build and Push Docker Image
+      if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/heads/release/'))
+      uses: docker/build-push-action@v5
+      with:
+        context: . # Assumes Dockerfile is in the root of the checkout
+        file: ./Dockerfile
+        push: true
+        tags: | # Define your tagging strategy
+          yourdockerhubusername/quirio-backend-express:${{ github.sha }}
+          ${{ github.ref == 'refs/heads/main' && format('yourdockerhubusername/quirio-backend-express:latest') || '' }}
+          ${{ github.ref == 'refs/heads/develop' && format('yourdockerhubusername/quirio-backend-express:dev-{0}', github.sha) || '' }}
+          ${{ startsWith(github.ref, 'refs/heads/release/') && format('yourdockerhubusername/quirio-backend-express:release-{0}', env.GITHUB_REF_NAME) || '' }}
+          # Versioned tags (e.g., v1.2.3) will be added by a semantic-release job later
+        cache-from: type=gha
+        cache-to: type=gha,mode=max

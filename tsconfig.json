@@ -1,25 +1,52 @@
 {
   "compilerOptions": {
-    "lib": ["es2018"],
-    "target": "es2018",
-    "module": "commonjs",
-    "moduleResolution": "node",
-    "outDir": "./build",
-    "emitDecoratorMetadata": true,
-    "experimentalDecorators": true,
-    "sourceMap": true,
-    "resolveJsonModule": true,
-    "esModuleInterop": true,
+    /* Basic Options */
+    "target": "ES2021", // Or a newer target like ES2022, ESNext
+    "module": "commonjs", // Standard for Node.js Express apps
+    "lib": ["ES2021", "DOM"], // Add DOM if you use any browser-like APIs (less common in backend)
+    "allowJs": true,
+    "checkJs": false,
+    "declaration": true, // Optional: generates .d.ts files
+    "declarationMap": true, // Optional: generates sourcemaps for .d.ts files
+    "sourceMap": true, // Generates .js.map sourcemap files for easier debugging
+
+    /* Strict Type-Checking Options */
     "strict": true,
-    "skipLibCheck": true,
-    "forceConsistentCasingInFileNames": true
+    "noImplicitAny": true,
+    "strictNullChecks": true,
+    "strictFunctionTypes": true,
+    "strictBindCallApply": true,
+    "strictPropertyInitialization": true,
+    "noImplicitThis": true,
+    "alwaysStrict": true,
+
+    /* Module Resolution Options */
+    "moduleResolution": "node",
+    "baseUrl": "./", // Important for path aliases if you use them
+    "paths": { // Example path aliases, adjust if you use them
+      "@/*": ["src/*"]
+    },
+    "resolveJsonModule": true, // Allows importing JSON files
+    "esModuleInterop": true, // Enables compatibility with CommonJS modules
+
+    /* Advanced Options */
+    "skipLibCheck": true, // Speeds up compilation by not type-checking declaration files
+    "forceConsistentCasingInFileNames": true,
+
+    /* Output Options */
+    "outDir": "./dist",       // **** THIS IS THE KEY CHANGE ****
+    "rootDir": "./src",       // **** Assumes all your source .ts files are in 'src' ****
+
+    /* Experimental Options */
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true
   },
   "include": [
-    "src/**/*.ts",
-    "src/types/**/*.d.ts",
-    "index.js",
+    "src/**/*.ts" // Only compile files in the src directory
   ],
   "exclude": [
-    "node_modules"
+    "node_modules",
+    "dist", // Don't try to compile the output directory
+    "tests" // Exclude tests from the main build if they are separate
   ]
 }

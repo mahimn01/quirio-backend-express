@@ -4,9 +4,11 @@
 import * as aiServices from './ai';
 import { threadManagerService, intentClassificationService, expertPromptService } from './ai';
 import * as propertyServices from './property';
-import { propertyLookupService, propertySearchService, propertyComparisonService, marketAnalysisService } from './property';
+import propertyLookupService from './property';
+import propertySearchService from './property';
+import propertyComparisonService from './property';
+import marketAnalysisService from './property';
 import clientContextService from './client';
-import pdfService from './document';
 import * as uiControlService from './ui';
 
 // Re-export internal types for convenience
@@ -51,17 +53,14 @@ export {
   // Client Services
   clientContextService,
   
-  // Document Services
-  pdfService,
-  
   // UI Services
   uiControlService
 };
 
 // Legacy exports for backward compatibility
-export const propertyDataService = propertyServices.default;
-export const enhancedAiService = aiServices.assistantService;
-export const generateAIResponseForChat = aiServices.generateAIResponseForChat;
-export const isListingAttachment = aiServices.isListingAttachment;
-export const isFileAttachment = aiServices.isFileAttachment;
-export const isLinkAttachment = aiServices.isLinkAttachment;
+// export const propertyDataService = propertyServices.default;
+export const enhancedAiService = aiServices;
+export const generateAIResponseForChat = aiServices;
+export const isListingAttachment = aiServices;
+export const isFileAttachment = aiServices;
+export const isLinkAttachment = aiServices;

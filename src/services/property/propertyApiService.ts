@@ -7,7 +7,7 @@ import { handleApiError } from './utils';
 /**
  * Core service for handling property data API requests
  */
-class PropertyApiService {
+export class PropertyApiService {
 	private apiClient: AxiosInstance;
 	private isConfigured: boolean;
 
@@ -106,4 +106,5 @@ class PropertyApiService {
 	}
 }
 
-export default new PropertyApiService();
+const propertyApiService = new PropertyApiService();
+export default propertyApiService;

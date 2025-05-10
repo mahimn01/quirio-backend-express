@@ -231,7 +231,6 @@ Stage: ${intentData.transactionStage || 'not_applicable'}
 Please provide expertise about: ${userQuery}`;
 	}
 }
-
 /**
  * Formats client information into a clean, structured format
  * Simplified from the original XML approach to a more readable format
