@@ -409,7 +409,9 @@ class WebSocketService {
     logger.debug(
       `[SOCKET] Cleaning up tool position tracking for message ${messageId}`,
     );
+    // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
     delete this.messageToolPositions[messageId];
+    // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
     delete this.trackMessageTools[messageId];
     this.streamingPhases.delete(messageId);
     this.thinkingProgress.delete(messageId); // Clean up thinking progress

@@ -1293,7 +1293,7 @@ class StreamingService extends EventEmitter {
 			}
 
 			// Check if a promise exists; if not, gathering wasn't initiated or already finished/cleaned up
-			let knowledgePromise =
+			const knowledgePromise =
 				this.knowledgeCompletionPromises.get(messageId);
 			if (!knowledgePromise) {
 				// Double-check DB in case state was lost

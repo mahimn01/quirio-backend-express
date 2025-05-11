@@ -175,13 +175,13 @@ export interface TavilySearchParams {
     search_type: 'search';
     
     /** Array of formatted search results */
-    results: Array<{
+    results: {
       title: string;
       url: string;
       content: string;
       score: number;
       raw_content?: string;
-    }>;
+    }[];
     
     /** Optional AI-generated answer */
     ai_answer?: string;
@@ -210,10 +210,10 @@ export interface TavilySearchParams {
     extracted_data: Record<string, any>;
     
     /** Source information used for extraction */
-    sources?: Array<{
+    sources?: {
       url: string;
       title: string;
-    }>;
+    }[];
     
     /** ISO timestamp of when the extraction was performed */
     timestamp: string;

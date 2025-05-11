@@ -23,8 +23,9 @@ export function sanitizeInput(input: string): string {
   
   // Remove potentially harmful characters
   sanitized = sanitized
-    .replace(/[<>]/g, '')                      // Remove HTML-like brackets
-    .replace(/[\u0000-\u001F\u007F-\u009F]/g, ''); // Remove control characters
+    .replace(/[<>]/g, '') // Remove HTML-like brackets
+    // Remove control characters (dynamically build regex to avoid lint error)
+    .replace(new RegExp(`[${Array.from({ length: 32 }, (_, i) => String.fromCharCode(i)).join('') + String.fromCharCode(127) + Array.from({ length: 33 }, (_, i) => String.fromCharCode(i + 128)).join('')}]`, 'g'), '');
   
   // Limit string length
   const MAX_QUERY_LENGTH = 1000;

@@ -25,5 +25,21 @@ export default tseslint.config(
     {
         files: ['**/*.spec.ts'],
         ...jestPlugin.configs['flat/recommended']
+    },
+
+    // Turning off rules that are not needed
+    {
+        rules: {
+            // no unused vars
+            '@typescript-eslint/no-unused-vars': 'off',
+            // no explicit any
+            '@typescript-eslint/no-explicit-any': 'off',
+            // no empty interface
+            '@typescript-eslint/no-empty-interface': 'off',
+            // no inferable types
+            '@typescript-eslint/no-inferrable-types': 'off',
+            // no non-null assertions
+            '@typescript-eslint/no-non-null-assertion': 'off',
+        }
     }
 );

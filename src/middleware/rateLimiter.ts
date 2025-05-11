@@ -11,11 +11,11 @@ import rateLimit from 'express-rate-limit';
 
 // Type for the rate limiter configuration
 interface RateLimiterConfig {
-  queue: Array<{
+  queue: {
     resolve: (value: any) => void;
     reject: (reason?: any) => void;
     fn: () => Promise<any>;
-  }>;
+  }[];
   lastCall: number;
   callsInWindow: number;
   maxCallsPerMinute: number;

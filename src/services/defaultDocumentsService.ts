@@ -54,7 +54,7 @@ class DefaultDocumentsService {
 	};
 
 	// Track processed files to enable incremental updates
-	private processedFiles: Map<string, ProcessedFileRecord> = new Map();
+	private processedFiles = new Map<string, ProcessedFileRecord>();
 
 	constructor() {
 		// Set documents directory from environment or use default
