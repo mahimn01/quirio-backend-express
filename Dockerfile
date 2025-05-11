@@ -1,67 +1,90 @@
-# ---- Builder Stage ----
-    FROM node:22-alpine AS builder
+# ---- Stage 1: Builder ----
+# Use a specific Node.js LTS version on a stable base (Debian Slim)
+# Using arm64 variant explicitly if building on ARM and deploying to ARM,
+# or amd64 if building on/for amd64. Docker Desktop usually handles this,
+# but for production, you might build for a specific target architecture.
+# For now, we'll let Docker infer the platform.
+FROM node:22-slim AS builder
 
-    WORKDIR /app
+LABEL stage="builder"
+ENV NODE_ENV=development
+
+WORKDIR /usr/src/app
+
+# 1. Copy package.json and package-lock.json (or yarn.lock)
+# This is done first to leverage Docker cache. These layers only rebuild if these files change.
+COPY package.json package-lock.json* ./
+# If you have a .npmrc for private repositories:
+# COPY .npmrc ./.npmrc
+
+# 2. Install ALL dependencies (including devDependencies)
+# Using npm ci for deterministic builds based on the lock file.
+# This installs everything needed for building, linting, testing.
+# Clean npm cache before install for good measure, though ci should handle it.
+RUN npm cache clean --force && npm ci
+
+# 3. Copy the rest of the application source code
+# This includes your src/, tsconfig.json, etc.
+COPY . .
+
+# 4. Run linters and tests (Highly Recommended for Enterprise CI/CD)
+# If these fail, the build stops here, preventing bad code from proceeding.
+# RUN npm run lint
+# RUN npm run test -- --runInBand --ci # Example Jest CI flags
+
+# 5. Build the TypeScript application
+# This should output to a "dist" directory (or whatever your tsconfig.json specifies).
+# Ensure your build script cleans the output directory first (e.g., using rimraf).
+RUN npm run build
+
+# Optional: If you need to prune devDependencies from the node_modules that will be copied
+# to the next stage (if you were to copy the whole node_modules folder, which we AREN'T doing here for bcryptjs).
+# For bcryptjs, we don't need this pruning in the builder if we reinstall prod deps in the final stage.
+# If you had complex native modules you wanted to copy pre-built from here, this might be relevant.
+# RUN npm prune --production
+
+
+# ---- Production Stage ----
+FROM node:22-slim AS production
+
+LABEL stage="production"
+ENV NODE_ENV=production
+WORKDIR /app
+
+ARG APP_USER_UID=1001
+ARG APP_GROUP_GID=1001
+RUN addgroup --system --gid ${APP_GROUP_GID} appgroup && \
+    adduser --system --uid ${APP_USER_UID} --gid ${APP_GROUP_GID} --no-create-home appuser
     
-    # Copy package files and install ALL dependencies (including dev)
-    COPY package*.json ./
-    RUN npm ci
+# Build tools section (commented out as we're using bcryptjs)
+# RUN apt-get update && apt-get install -y --no-install-recommends \
+#     python3 \
+#     make \
+#     g++ \
+#     && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /app/logs && chown -R appuser:appgroup /app/logs
+RUN mkdir -p /app/uploads && chown -R appuser:appgroup /app/uploads
+
+# Copy package.json and package-lock.json from the builder stage explicitly
+COPY --from=builder --chown=appuser:appgroup /usr/src/app/package.json /app/package.json
+COPY --from=builder --chown=appuser:appgroup /usr/src/app/package-lock.json /app/package-lock.json
+# If you have a .npmrc for private packages, copy it from builder too:
+# COPY --from=builder --chown=appuser:appgroup /usr/src/app/.npmrc /app/.npmrc
+
+# Install ONLY production dependencies
+RUN npm ci --omit=dev --ignore-scripts --verbose
+
+# Optional: Remove build tools (if they were installed)
+# RUN apt-get purge -y --auto-remove python3 make g++ && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder --chown=appuser:appgroup /usr/src/app/dist ./dist
+COPY --chown=appuser:appgroup swagger.json /app/swagger.json
+COPY --chown=appuser:appgroup .env.example /app/.env.example
+COPY --from=builder --chown=appuser:appgroup /usr/src/app/wait-for-it.sh /usr/local/bin/wait-for-it.sh
+RUN chmod +x /usr/local/bin/wait-for-it.sh
+
+USER appuser
+EXPOSE 8080
+CMD ["node", "dist/server.js"]
     
-    # Copy the rest of the application source code
-    COPY . .
-    
-    # Build TypeScript (assuming your build script outputs to 'dist')
-    # Ensure you have a "build": "tsc" or similar in your package.json
-    RUN npm run build
-    
-    # If you need to prune devDependencies for some reason before copying node_modules
-    # (npm ci --omit=dev in the final stage is generally preferred if copying package files again)
-    # RUN npm prune --production
-    
-    
-    # ---- Production Stage ----
-    FROM node:22-alpine
-    
-    WORKDIR /app
-    
-    # Create a non-root user and group for security
-    RUN addgroup -S appgroup && adduser -S appuser -G appgroup
-    
-    # Copy only necessary production dependencies and built code from builder stage
-    COPY --from=builder --chown=appuser:appgroup /app/package.json ./package.json
-    COPY --from=builder --chown=appuser:appgroup /app/package-lock.json ./package-lock.json
-    # If you have a .npmrc file needed for private packages, copy it too:
-    # COPY --from=builder --chown=appuser:appgroup /app/.npmrc ./.npmrc
-    
-    # Install ONLY production dependencies
-    RUN npm ci --omit=dev --ignore-scripts
-    
-    # Copy built application code
-    COPY --from=builder --chown=appuser:appgroup /app/dist ./dist
-    
-    # If you have other assets needed by the running application (e.g., email templates, static files not bundled)
-    # Example: COPY --from=builder --chown=appuser:appgroup /app/src/assets ./dist/assets
-    # Example: COPY --from=builder --chown=appuser:appgroup /app/public ./public
-    
-    # Copy wait-for-it.sh if you intend to use it (optional for K8s, useful for docker-compose)
-    COPY --from=builder --chown=appuser:appgroup /app/wait-for-it.sh /usr/local/bin/wait-for-it.sh
-    RUN chmod +x /usr/local/bin/wait-for-it.sh
-    
-    # Switch to the non-root user
-    USER appuser
-    
-    ENV NODE_ENV=production
-    # PORT will usually be set by the orchestrator (Kubernetes) or passed via -p in docker run
-    
-    # Expose the port the app runs on (ensure this matches your app's config and server.listen)
-    EXPOSE 8080
-    
-    # Command to run your application
-    # Ensure you have a "start" or "start:prod" script in package.json, e.g., "node dist/index.js"
-    # CMD ["npm", "run", "start"]
-    # OR directly:
-    CMD ["node", "dist/index.js"]
-    
-    # Example if using wait-for-it.sh for a database in a non-Kubernetes environment:
-    # This is less common if deploying to Kubernetes which uses readiness/liveness probes.
-    # CMD ["wait-for-it.sh", "your-prod-db-host:5432", "--timeout=60", "--strict", "--", "node", "dist/index.js"]

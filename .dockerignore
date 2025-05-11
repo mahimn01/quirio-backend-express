@@ -29,7 +29,10 @@ package-lock.json # If only package.json is needed for 'npm ci' caching layer
 
 # Local environment files
 .env
-.env.*
+.env.local
+.env.development
+.env.test
+.env.production
 !.env.example # Keep example files if they are part of the repo
 
 # Build output & artifacts (Docker builds this, not needed in context)

@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import bcrypt from 'bcrypt';
+import bcrypt from 'bcryptjs';
 
 export function generateRecoveryCodes(count = 10): string[] {
   return Array.from({ length: count }, () =>

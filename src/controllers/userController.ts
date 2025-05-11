@@ -3,20 +3,24 @@ import userValidators from '../validators/userValidators';
 import { User, UserCreationAttributes } from '../models/user.model';
 import { encrypt, decrypt } from '../lib/crypto';
 import emailService from '../lib/emailService';
-import jwt from 'jsonwebtoken';
+import jwt, { SignOptions, Secret } from 'jsonwebtoken';
 import environment from '../config/environment';
 import { v4 as uuidv4 } from 'uuid';
 import speakeasy from 'speakeasy';
-import qrcode from 'qrcode'; // Add this line to import the 'qrcode' module
-import logger from '../lib/logger'; // Assuming you have a logger set up
+import qrcode from 'qrcode';
+import logger from '../lib/logger'; 
 import { generateRecoveryCodes, hashRecoveryCodes, verifyRecoveryCode } from '../lib/recoveryCode';
-import bcrypt from 'bcrypt';
+import bcrypt from 'bcryptjs';
 
 export interface AuthenticatedRequest extends Request {
 	user?: {
 		userId: string;
 	};
 }
+
+const accessTokenOptions: SignOptions = {
+    expiresIn: environment.JWT_EXPIRATION as any,
+};
 
 const userController = {
 	// Register a new user
@@ -105,9 +109,7 @@ const userController = {
 			// Generate JWT token
 			let token;
 			try {
-				token = jwt.sign({ id: user.id }, environment.JWT_SECRET, {
-					expiresIn: environment.JWT_EXPIRATION,
-				});
+				token = jwt.sign({ id: user.id }, environment.JWT_SECRET, accessTokenOptions);
 				logger.info('Token generated successfully');
 			} catch (tokenError) {
 				logger.error('Error generating token:', tokenError);
@@ -610,9 +612,7 @@ const userController = {
 			const newAccessToken = jwt.sign(
 				{ id: user.id },
 				environment.JWT_SECRET,
-				{
-					expiresIn: environment.JWT_EXPIRATION,
-				},
+				accessTokenOptions,
 			);
 
 			res.json({ accessToken: newAccessToken });
@@ -1025,9 +1025,7 @@ const userController = {
 
 // Helper functions
 function generateTokens(userId: string) {
-	const accessToken = jwt.sign({ id: userId }, environment.JWT_SECRET, {
-		expiresIn: environment.JWT_EXPIRATION,
-	});
+	const accessToken = jwt.sign({ id: userId }, environment.JWT_SECRET, accessTokenOptions);
 
 	const refreshToken = jwt.sign(
 		{ id: userId },
