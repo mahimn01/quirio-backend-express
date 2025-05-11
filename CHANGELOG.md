@@ -1,3 +1,11 @@
+# [1.0.0-dev.7](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0-dev.6...v1.0.0-dev.7) (2025-05-11)
+
+
+### Features
+
+* Test new tag detection method, Try 2 ([4048878](https://github.com/mahimn01/quirio-backend-express/commit/4048878d5ef9d8548d01f786aebb37e75bef3f02))
+* Test new tag detection method, Try 2 ([9d3c488](https://github.com/mahimn01/quirio-backend-express/commit/9d3c488ec8c5e99eafb3acd99dd75dbeff68dbe9))
+
 # [1.0.0-dev.6](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0-dev.5...v1.0.0-dev.6) (2025-05-11)
 
 
