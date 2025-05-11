@@ -1,3 +1,10 @@
+# [1.0.0-dev.4](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0-dev.3...v1.0.0-dev.4) (2025-05-11)
+
+
+### Features
+
+* Trigger release for CI debugging ([3d7ebb9](https://github.com/mahimn01/quirio-backend-express/commit/3d7ebb9ffbcc61f79e7ed492fe3e96a5a3888866))
+
 # [1.0.0-dev.3](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0-dev.2...v1.0.0-dev.3) (2025-05-11)
 
 
