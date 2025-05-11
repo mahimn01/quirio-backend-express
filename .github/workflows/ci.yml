@@ -135,7 +135,6 @@ jobs:
       with:
         ref: ${{ needs.release_and_tag.outputs.new_version_git_tag || needs.build_and_lint.outputs.commit_sha || github.sha }}
         fetch-depth: ${{ needs.release_and_tag.outputs.new_version_git_tag && 0 || 1 }}
-        # By default, checkout action uses GITHUB_TOKEN which should have read access.
         # If your repo is private and this still fails, you might need to pass GH_TOKEN here too.
         # token: ${{ secrets.GH_TOKEN }} # Uncomment if repo is private and default token has issues
 
