@@ -116,69 +116,60 @@ jobs:
         id: semantic
         run: |
           echo "Starting semantic-release script..."
-          # Run semantic-release and capture all its output (stdout & stderr)
-          # The `|| true` is important if SR exits non-zero when no release is made
-          npx semantic-release > semantic-release-output.txt 2>&1 || echo "Semantic-release command finished with a non-zero exit code (this is OK if no release was made)."
+          # Run semantic-release. It will make commits, tag, and push.
+          # We let it complete fully. If it fails, this step will fail.
+          npx semantic-release
 
-          echo "--- Contents of semantic-release-output.txt ---"
-          cat semantic-release-output.txt
-          echo "--- End of semantic-release-output.txt ---"
+          # After semantic-release successfully runs (if it made a release):
+          # The HEAD should now be the commit that semantic-release made for the release.
+          # Get the latest tag pointing to the current HEAD.
+          # This assumes semantic-release created an annotated or lightweight tag on its release commit.
+          LATEST_TAG_ON_HEAD=$(git describe --tags --exact-match HEAD 2>/dev/null || echo "")
 
-          # Try to find the line containing the JSON summary of the release
-          # Semantic-release usually outputs this as a single JSON object on one line
-          # Look for a line that starts with '{' and contains key fields like "version" and "gitTag"
-          JSON_OUTPUT=$(grep '^{\s*".*type":.*"version":.*"gitTag":' semantic-release-output.txt | tail -n 1)
+          echo "Attempted to find tag on HEAD: [$LATEST_TAG_ON_HEAD]"
 
-          echo "Attempted JSON_OUTPUT extraction: [$JSON_OUTPUT]"
-
-          if [[ -n "$JSON_OUTPUT" ]]; then
-            echo "Semantic Release JSON output determined as: $JSON_OUTPUT"
-            # Validate if it's JSON before parsing with jq
-            if ! echo "$JSON_OUTPUT" | jq empty; then
-              echo "Error: Extracted JSON_OUTPUT is not valid JSON. Full output was:"
-              echo "$JSON_OUTPUT"
-              # Set outputs to empty and make the step fail
-              echo "new_release_version=" >> $GITHUB_OUTPUT
-              echo "new_release_git_tag=" >> $GITHUB_OUTPUT
-              exit 1 # Explicitly fail the step if JSON is invalid
-            fi
-
-            # Extract values using jq
-            NEW_VERSION=$(echo "$JSON_OUTPUT" | jq -r '.nextRelease.version // .version // ""')
-            NEW_GIT_TAG=$(echo "$JSON_OUTPUT" | jq -r '.nextRelease.gitTag // .gitTag // ""')
-            NEW_GIT_HEAD=$(echo "$JSON_OUTPUT" | jq -r '.nextRelease.gitHead // .gitHead // ""')
-
-            echo "Parsed NEW_VERSION: [$NEW_VERSION]"
-            echo "Parsed NEW_GIT_TAG: [$NEW_GIT_TAG]"
-
-            # Set outputs if values were found
-            if [[ -n "$NEW_VERSION" && "$NEW_VERSION" != "null" ]]; then
-              echo "new_release_version=$NEW_VERSION" >> $GITHUB_OUTPUT
-              echo "Detected new version: $NEW_VERSION"
-            else
-              echo "new_release_version=" >> $GITHUB_OUTPUT
-            fi
-            if [[ -n "$NEW_GIT_TAG" && "$NEW_GIT_TAG" != "null" ]]; then
-              echo "new_release_git_tag=$NEW_GIT_TAG" >> $GITHUB_OUTPUT
-              echo "Detected new git tag: $NEW_GIT_TAG"
-            else
-              echo "new_release_git_tag=" >> $GITHUB_OUTPUT
-            fi
-            if [[ -n "$NEW_GIT_HEAD" && "$NEW_GIT_HEAD" != "null" ]]; then
-              echo "new_release_git_head=$NEW_GIT_HEAD" >> $GITHUB_OUTPUT
-            else
-              echo "new_release_git_head=" >> $GITHUB_OUTPUT
-            fi
+          if [[ -n "$LATEST_TAG_ON_HEAD" ]]; then
+            echo "new_release_git_tag=$LATEST_TAG_ON_HEAD" >> $GITHUB_OUTPUT
+            # We can derive the version from the tag if needed, assuming tag = version (e.g. v1.2.3)
+            # Remove 'v' prefix for version output if your tags have it
+            DERIVED_VERSION=${LATEST_TAG_ON_HEAD#v}
+            echo "new_release_version=$DERIVED_VERSION" >> $GITHUB_OUTPUT
+            echo "new_release_git_head=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT # Current commit SHA
+            echo "Detected new git tag by describing HEAD: $LATEST_TAG_ON_HEAD"
+            echo "Derived version: $DERIVED_VERSION"
           else
-            echo "No JSON summary found in semantic-release output. This is expected if no new release was published."
-            echo "new_release_version=" >> $GITHUB_OUTPUT
-            echo "new_release_git_tag=" >> $GITHUB_OUTPUT
-            echo "new_release_git_head=" >> $GITHUB_OUTPUT
+            echo "No exact tag found on current HEAD after semantic-release. This means either no release was made, or the tagging strategy is different."
+            echo "Falling back to checking semantic-release logs for JSON (less reliable)."
+            # Fallback to trying to parse the JSON output (as a last resort)
+            # This part is kept from previous attempts but is less preferred.
+            npx semantic-release > semantic-release-output.txt 2>&1 || true # Re-run to capture if no tag on HEAD
+            JSON_OUTPUT=$(grep '^{\s*".*type":.*"version":.*"gitTag":' semantic-release-output.txt | tail -n 1)
+            if [[ -n "$JSON_OUTPUT" ]] && echo "$JSON_OUTPUT" | jq empty; then
+                NEW_VERSION=$(echo "$JSON_OUTPUT" | jq -r '.nextRelease.version // .version // ""')
+                NEW_GIT_TAG=$(echo "$JSON_OUTPUT" | jq -r '.nextRelease.gitTag // .gitTag // ""')
+                NEW_GIT_HEAD=$(echo "$JSON_OUTPUT" | jq -r '.nextRelease.gitHead // .gitHead // ""')
+
+                if [[ -n "$NEW_GIT_TAG" && "$NEW_GIT_TAG" != "null" ]]; then
+                  echo "new_release_git_tag=$NEW_GIT_TAG" >> $GITHUB_OUTPUT
+                  echo "new_release_version=${NEW_VERSION:-${NEW_GIT_TAG#v}}" >> $GITHUB_OUTPUT
+                  echo "new_release_git_head=$NEW_GIT_HEAD" >> $GITHUB_OUTPUT
+                  echo "Detected new git tag from JSON: $NEW_GIT_TAG"
+                else
+                  echo "No release tag found in JSON either."
+                  echo "new_release_version=" >> $GITHUB_OUTPUT
+                  echo "new_release_git_tag=" >> $GITHUB_OUTPUT
+                  echo "new_release_git_head=" >> $GITHUB_OUTPUT
+                fi
+            else
+                echo "No JSON summary found in semantic-release output either."
+                echo "new_release_version=" >> $GITHUB_OUTPUT
+                echo "new_release_git_tag=" >> $GITHUB_OUTPUT
+                echo "new_release_git_head=" >> $GITHUB_OUTPUT
+            fi
           fi
           echo "Semantic-release script finished."
         env:
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
-          # DEBUG: "semantic-release:*" # Uncomment for very verbose SR logs
 
   build_and_push_docker:
     name: Build & Push Docker Image
