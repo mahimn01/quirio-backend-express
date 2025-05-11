@@ -80,7 +80,6 @@ jobs:
     name: Create Release & Tag
     needs: build_and_lint
     runs-on: ubuntu-latest
-    # This job only runs on pushes to these specific branches, not on PRs or other branches
     if: >
       github.event_name == 'push' &&
       (github.ref == 'refs/heads/main' ||
@@ -98,8 +97,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0 # Semantic-release needs full history
-          # Using a PAT (GH_TOKEN) for semantic-release to push tags and update CHANGELOG.md
-          token: ${{ secrets.GH_TOKEN }}
+          # --- ADD THIS LINE ---
+          token: ${{ secrets.GH_TOKEN }} # Use the PAT for pushing tags/commits
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -112,13 +111,14 @@ jobs:
       - name: Configure Git User
         run: |
           git config user.name "semantic-release-bot"
-          git config user.email "semantic-release-bot@users.noreply.github.com"
+          git config user.email "semantic-release-bot@users.noreply.github.com" # Or your preferred bot email
 
       - name: Semantic Release
         id: semantic
         run: npx semantic-release
         env:
-          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }} # PAT with repo scope
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }} # semantic-release uses this for API calls to GitHub (creating releases)
+                                                # and the checkout token allows it to push Git commits/tags
           # NPM_TOKEN: ${{ secrets.NPM_TOKEN }} # Not needed as npmPublish is false
 
   build_and_push_docker:
