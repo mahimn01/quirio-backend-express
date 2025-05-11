@@ -1,119 +1,242 @@
-name: Backend CI & Build
+# .github/workflows/CI.yml
+name: Backend CI, Build & Release
 
 on:
   push:
     branches:
-      - main      # Your primary production branch
-      - develop   # Your primary development/integration branch
-      - 'release/**' # For release branches
-      - 'hotfix/**'  # For hotfix branches
+      - main
+      - develop
+      - 'release/**'
+      - 'hotfix/**' # Assuming you might use hotfix branches
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
       - main
       - develop
 
-jobs:
-  build_and_test:
-    runs-on: ubuntu-latest
+env:
+  # IMPORTANT: Change this to your Docker Hub username and image name
+  DOCKER_IMAGE_NAME: yourdockerhubusername/quirio-backend-express
 
-    services:
-      postgres:
-        image: postgres:16.4-alpine # Using alpine for slightly smaller service image
-        env:
-          POSTGRES_DB: quirio_ci_test # Database for CI
-          POSTGRES_USER: ci_user
-          POSTGRES_PASSWORD: ci_password # Simple password for CI service
-        ports:
-          - 5432:5432
-        # Health check for the Postgres service
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+jobs:
+  build_and_lint:
+    name: Build & Lint
+    runs-on: ubuntu-latest
+    outputs:
+      commit_sha: ${{ steps.vars.outputs.sha_short }}
+      branch_name: ${{ github.head_ref || github.ref_name }} # For PRs or direct pushes
 
     steps:
     - name: Checkout Code
       uses: actions/checkout@v4
       with:
-        fetch-depth: 0 # Required for tools like semantic-release, good practice
+        fetch-depth: 0 # Required for semantic-release to analyze all commits
 
     - name: Set up Node.js 22.x
       uses: actions/setup-node@v4
       with:
         node-version: '22.x'
-        cache: 'npm' # Enable npm caching for faster dependency installs
+        cache: 'npm'
 
     - name: Install dependencies
-      run: npm ci # Use 'ci' for clean, deterministic installs from package-lock.json
+      run: npm ci
 
     - name: Lint Code
-      # Ensure you have "lint": "eslint . --ext .ts" or similar in your package.json
       run: npm run lint
 
     - name: Build TypeScript
-      # Ensure you have "build": "tsc" or similar in your package.json
       run: npm run build --if-present
 
-    - name: Set up environment variables for tests/app
-      # These are for the context of running tests or potentially other steps
-      # Your actual application in Docker will get its env vars differently (from K8s, etc.)
-      # For tests, your app needs to connect to the 'postgres' service defined above.
+    - name: Set output variables
+      id: vars
       run: |
-        echo "NODE_ENV=test" >> $GITHUB_ENV
-        echo "PORT=8080" >> $GITHUB_ENV
-        echo "DB_USERNAME=ci_user" >> $GITHUB_ENV
-        echo "DB_PASSWORD=ci_password" >> $GITHUB_ENV
-        echo "DB_NAME=quirio_ci_test" >> $GITHUB_ENV
-        echo "DB_HOST=localhost" >> $GITHUB_ENV # 'localhost' because the runner connects to the service on its localhost
-        echo "DB_PORT=5432" >> $GITHUB_ENV
-        echo "JWT_SECRET=${{ secrets.TEST_JWT_SECRET }}" >> $GITHUB_ENV
-        echo "JWT_EXPIRATION=1h" >> $GITHUB_ENV
-        echo "APPLY_ENCRYPTION=true" >> $GITHUB_ENV # Example, adjust as needed for tests
-        echo "ENCRYPTION_SECRET=${{ secrets.TEST_ENCRYPTION_SECRET }}" >> $GITHUB_ENV
-        echo "REFRESH_TOKEN_SECRET=${{ secrets.TEST_REFRESH_TOKEN_SECRET }}" >> $GITHUB_ENV
-        echo "FORCE_DB_SYNC=true" >> $GITHUB_ENV # Potentially useful for test environments that need a fresh schema
+        echo "sha_short=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
 
-    # - name: Run Tests (UNCOMMENT WHEN YOU HAVE TESTS)
-    #   # Ensure you have "test": "jest" or similar in your package.json
-    #   # This step will use the environment variables set above
+    # --- Test Section (Commented Out as per your request) ---
+    # - name: Set up environment variables for tests
+    #   if: github.event_name == 'pull_request' # Or always, if tests are fast
+    #   run: |
+    #     echo "NODE_ENV=test" >> $GITHUB_ENV
+    #     echo "PORT=8080" >> $GITHUB_ENV
+    #     echo "DB_USERNAME=ci_user" >> $GITHUB_ENV # Assuming a test DB service
+    #     echo "DB_PASSWORD=ci_password" >> $GITHUB_ENV
+    #     echo "DB_NAME=quirio_ci_test" >> $GITHUB_ENV
+    #     echo "DB_HOST=localhost" >> $GITHUB_ENV # If using a service in the job
+    #     echo "DB_PORT=5432" >> $GITHUB_ENV
+    #     echo "JWT_SECRET=${{ secrets.TEST_JWT_SECRET }}" >> $GITHUB_ENV
+    #     echo "ENCRYPTION_SECRET=${{ secrets.TEST_ENCRYPTION_SECRET }}" >> $GITHUB_ENV
+    #     echo "REFRESH_TOKEN_SECRET=${{ secrets.TEST_REFRESH_TOKEN_SECRET }}" >> $GITHUB_ENV
+    #     echo "APPLY_ENCRYPTION=true" >> $GITHUB_ENV
+    #     echo "FORCE_DB_SYNC=true" >> $GITHUB_ENV
+
+    # - name: Run Tests
+    #   if: github.event_name == 'pull_request'
     #   run: npm run test
     #   env:
-    #     CI: true # Often used by test runners
+    #     CI: true
+    # --- End Test Section ---
 
-    # - name: Upload Test Coverage (UNCOMMENT WHEN YOU HAVE TESTS & COVERAGE)
-    #   if: success() # Or always() if you want to upload even if tests fail (less common)
-    #   uses: actions/upload-artifact@v4
-    #   with:
-    #     name: backend-coverage-report
-    #     path: coverage/lcov.info # Adjust to your coverage report location and format
+  release_and_tag:
+    name: Create Release & Tag
+    needs: build_and_lint
+    runs-on: ubuntu-latest
+    # This job only runs on pushes to these specific branches, not on PRs or other branches
+    if: >
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' ||
+       github.ref == 'refs/heads/develop' ||
+       startsWith(github.ref, 'refs/heads/release/'))
 
-    # --- Docker Build & Push ---
-    # This section runs only for pushes to specific branches (main, develop, release/*)
-    - name: Login to Docker Hub (or your chosen registry)
-      if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/heads/release/'))
+    outputs:
+      new_version: ${{ steps.semantic.outputs.new_release_version }}
+      new_version_git_tag: ${{ steps.semantic.outputs.new_release_git_tag }}
+      commit_sha: ${{ needs.build_and_lint.outputs.commit_sha }}
+      branch_name: ${{ needs.build_and_lint.outputs.branch_name }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # Semantic-release needs full history
+          # Using a PAT (GH_TOKEN) for semantic-release to push tags and update CHANGELOG.md
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+
+      - name: Install dependencies (for semantic-release)
+        run: npm ci
+
+      - name: Configure Git User
+        run: |
+          git config user.name "semantic-release-bot"
+          git config user.email "semantic-release-bot@users.noreply.github.com"
+
+      - name: Semantic Release
+        id: semantic
+        run: npx semantic-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }} # PAT with repo scope
+          # NPM_TOKEN: ${{ secrets.NPM_TOKEN }} # Not needed as npmPublish is false
+
+  build_and_push_docker:
+    name: Build & Push Docker Image
+    needs: [build_and_lint, release_and_tag]
+    runs-on: ubuntu-latest
+    # Run if semantic-release created a version OR if it's a push to main/develop without a new version (e.g., chore commit)
+    if: >
+      always() && needs.release_and_tag.result == 'success' ||
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'))
+
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+      with:
+        # Checkout the specific commit for which a version might have been created by release_and_tag job,
+        # or the current commit for direct pushes to main/develop.
+        ref: ${{ needs.release_and_tag.outputs.new_version_git_tag || needs.build_and_lint.outputs.commit_sha || github.sha }}
+
+    - name: Login to Docker Hub
       uses: docker/login-action@v3
       with:
-        username: ${{ secrets.DOCKERHUB_USERNAME }} # Store as GitHub Secret
-        password: ${{ secrets.DOCKERHUB_TOKEN }}    # Store as GitHub Secret (Access Token)
+        username: ${{ secrets.DOCKERHUB_USERNAME }}
+        password: ${{ secrets.DOCKERHUB_TOKEN }}
 
     - name: Set up Docker Buildx
-      if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/heads/release/'))
       uses: docker/setup-buildx-action@v3
 
+    - name: Extract Docker metadata
+      id: meta
+      uses: docker/metadata-action@v5
+      with:
+        images: ${{ env.DOCKER_IMAGE_NAME }}
+        tags: |
+          # sha-<short SHA>
+          type=sha,prefix=sha-
+          # Use semantic version if available (from release_and_tag job)
+          type=raw,value=${{ needs.release_and_tag.outputs.new_version }},enable=${{ needs.release_and_tag.outputs.new_version != '' }}
+          # Tag 'latest' for main branch successful releases
+          type=raw,value=latest,enable=${{ needs.release_and_tag.outputs.new_version != '' && needs.release_and_tag.outputs.branch_name == 'main' }}
+          # Tag 'dev' for develop branch successful releases or pushes
+          type=raw,value=dev,enable=${{ (needs.release_and_tag.outputs.new_version != '' && needs.release_and_tag.outputs.branch_name == 'develop') || (github.ref == 'refs/heads/develop' && needs.release_and_tag.outputs.new_version == '') }}
+          # Tag with branch name for pushes if no semantic version was generated (e.g., develop, release/1.2)
+          type=ref,event=branch,enable=${{ needs.release_and_tag.outputs.new_version == '' && github.event_name == 'push' }}
+
     - name: Build and Push Docker Image
-      if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/heads/release/'))
       uses: docker/build-push-action@v5
       with:
-        context: . # Assumes Dockerfile is in the root of the checkout
+        context: .
         file: ./Dockerfile
-        push: true
-        tags: | # Define your tagging strategy
-          yourdockerhubusername/quirio-backend-express:${{ github.sha }}
-          ${{ github.ref == 'refs/heads/main' && format('yourdockerhubusername/quirio-backend-express:latest') || '' }}
-          ${{ github.ref == 'refs/heads/develop' && format('yourdockerhubusername/quirio-backend-express:dev-{0}', github.sha) || '' }}
-          ${{ startsWith(github.ref, 'refs/heads/release/') && format('yourdockerhubusername/quirio-backend-express:release-{0}', env.GITHUB_REF_NAME) || '' }}
-          # Versioned tags (e.g., v1.2.3) will be added by a semantic-release job later
+        push: true # Only push if conditions in 'if' for the job are met
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
         cache-from: type=gha
         cache-to: type=gha,mode=max
+
+  # Keep your existing security scan jobs (CodeQL, Snyk, NJSCAN if desired)
+  # They can run in parallel to build_and_lint or depend on it.
+  # Example for Snyk (adjust if needed):
+  snyk_scan:
+    name: Snyk Security Scans
+    needs: build_and_lint # Run after initial build to ensure code is present
+    runs-on: ubuntu-latest
+    # Only run on pushes to key branches and PRs to these branches
+    if: >
+      github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') ||
+      github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'develop')
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+
+      - name: Install Snyk CLI
+        run: npm install -g snyk
+
+      - name: Snyk Open Source Vulnerabilities Scan (SCA)
+        run: npx snyk test --all-projects --sarif-file-output=snyk-oss.sarif || true
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+
+      - name: Snyk Code Static Analysis (SAST)
+        run: npx snyk code test --sarif-file-output=snyk-code.sarif || true
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+
+      - name: Upload Snyk Open Source SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: snyk-oss.sarif
+          category: "Snyk-OpenSource"
+
+      - name: Upload Snyk Code SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: snyk-code.sarif
+          category: "Snyk-Code"
+
+      - name: Snyk Monitor (for pushes to main/develop)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+        run: npx snyk monitor --all-projects
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+
+# You can keep your CodeQL and NJSSCAN jobs as they were, ensuring they trigger appropriately.
+# Example:
+# codeql_analysis:
+#   name: "CodeQL Security Analysis"
+#   # ... (rest of your CodeQL job, make sure 'if' conditions are appropriate)
+# njsscan_sast:
+#   name: "NJSSCAN SAST"
+#   # ... (rest of your NJSSCAN job, make sure 'if' conditions are appropriate)

@@ -1,0 +1,18 @@
+# k8s/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: quirio-backend-service # Name will be prefixed by CD for env, e.g., staging-quirio-backend-service
+  # Namespace will be set by the CD pipeline
+  labels:
+    app: quirio-backend
+    tier: backend
+spec:
+  type: ClusterIP # Default, only reachable within the cluster
+  selector:
+    app: quirio-backend # Must match labels on the Pods created by the Deployment
+  ports:
+  - name: http
+    protocol: TCP
+    port: 80 # Port the Service listens on (internal cluster port)
+    targetPort: http # Name of the port on the Pod (containerPort name: http, which is 8080)

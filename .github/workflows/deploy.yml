@@ -1,0 +1,256 @@
+# .github/workflows/deploy.yml
+name: Deploy Backend to Kubernetes
+
+on:
+  push:
+    tags:
+      - 'v*.*.*' # Trigger on semantic version tags (e.g., v1.0.0, v1.2.3-rc.1)
+
+env:
+  # IMPORTANT: Change this to your Docker Hub username and image name
+  DOCKER_IMAGE_NAME: yourdockerhubusername/quirio-backend-express
+  K8S_MANIFEST_DIR: k8s # Directory containing your K8s manifests
+  CONFIGMAP_NAME: quirio-backend-config
+
+jobs:
+  deploy_staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    environment: staging # Links to GitHub Environment 'staging'
+
+    steps:
+    - name: Checkout Code (for K8s manifests)
+      uses: actions/checkout@v4
+
+    - name: Set up Kustomize
+      uses: imranismail/setup-kustomize@v2 # For easier manifest patching
+
+    - name: Set up Kubeconfig for Staging
+      uses: azure/k8s-set-context@v4
+      with:
+        method: kubeconfig
+        kubeconfig: ${{ secrets.KUBE_CONFIG_DATA_STAGING }} # From GitHub Environment secret
+
+    - name: Get the version from the tag
+      id: get_version
+      run: echo "VERSION=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+
+    - name: Prepare Kustomization for Staging
+      id: kustomize_staging
+      run: |
+        STAGING_NAMESPACE="quirio-backend-staging"
+        STAGING_HOST="localhost"
+        DEPLOYMENT_NAME="staging-quirio-backend-app"
+        SERVICE_NAME="staging-quirio-backend-service"
+        SECRET_NAME="quirio-backend-secrets-staging"
+        IMAGE_TAG="${{ env.DOCKER_IMAGE_NAME }}:${{ steps.get_version.outputs.VERSION }}"
+
+        echo "NAMESPACE=${STAGING_NAMESPACE}" >> $GITHUB_OUTPUT
+        echo "DEPLOYMENT_NAME=${DEPLOYMENT_NAME}" >> $GITHUB_OUTPUT
+
+        mkdir -p ${K8S_MANIFEST_DIR}/overlays/staging
+        cat <<EOF > ${K8S_MANIFEST_DIR}/overlays/staging/kustomization.yaml
+        apiVersion: kustomize.config.k8s.io/v1beta1
+        kind: Kustomization
+        namespace: \${STAGING_NAMESPACE}
+        namePrefix: staging- # Adds 'staging-' prefix to resources like deployment, service, ingress
+        resources:
+          - ../../namespace.yaml # Apply the staging namespace definition
+          - ../../configmap.yaml
+          - ../../deployment.yaml
+          - ../../service.yaml
+          - ../../ingress.yaml
+        patches:
+          - target:
+              kind: Deployment
+              name: quirio-backend-app # Original name before prefix
+            patch: |-
+              - op: replace
+                path: /spec/template/spec/containers/0/image
+                value: \${IMAGE_TAG}
+              - op: add # Ensure secrets are referenced correctly for staging
+                path: /spec/template/spec/containers/0/envFrom/-
+                value:
+                  secretRef:
+                    name: \${SECRET_NAME}
+              # Patch env vars to use staging DB details from ConfigMap & Secrets
+              - op: replace
+                path: /spec/template/spec/containers/0/env/0/valueFrom/configMapKeyRef/key # DB_HOST
+                value: DB_HOST_STAGING
+              - op: replace
+                path: /spec/template/spec/containers/0/env/1/valueFrom/configMapKeyRef/key # DB_PORT
+                value: DB_PORT_STAGING
+              - op: replace
+                path: /spec/template/spec/containers/0/env/2/valueFrom/configMapKeyRef/key # DB_NAME
+                value: DB_NAME_STAGING
+              - op: replace
+                path: /spec/template/spec/containers/0/env/3/valueFrom/secretKeyRef/name # DB_USERNAME from Secret
+                value: \${SECRET_NAME}
+              - op: replace
+                path: /spec/template/spec/containers/0/env/4/valueFrom/secretKeyRef/name # DB_PASSWORD from Secret
+                value: \${SECRET_NAME}
+              - op: replace
+                path: /spec/template/spec/containers/0/env/5/valueFrom/secretKeyRef/name # JWT_SECRET from Secret
+                value: \${SECRET_NAME}
+              - op: replace
+                path: /spec/template/spec/containers/0/env/6/valueFrom/secretKeyRef/name # ENCRYPTION_SECRET from Secret
+                value: \${SECRET_NAME}
+              - op: replace
+                path: /spec/template/spec/containers/0/env/7/valueFrom/secretKeyRef/name # REFRESH_TOKEN_SECRET from Secret
+                value: \${SECRET_NAME}
+          - target:
+              kind: Ingress
+              name: quirio-backend-ingress # Original name before prefix
+            patch: |-
+              - op: replace
+                path: /spec/rules
+                value:
+                  - host: \${STAGING_HOST}
+                    http:
+                      paths:
+                      - path: /api(/|$)(.*)
+                        pathType: Prefix # Or ImplementationSpecific if using regex in annotations
+                        backend:
+                          service:
+                            name: \${SERVICE_NAME} # Kustomize will prefix this to staging-quirio-backend-service
+                            port:
+                              name: http
+              # - op: replace # If using TLS
+              #   path: /spec/tls
+              #   value:
+              #     - hosts: [\${STAGING_HOST}]
+              #       secretName: staging-tls-secret # Example TLS secret name for staging
+        EOF
+
+    - name: Apply K8s manifests to Staging
+      run: kustomize build ${K8S_MANIFEST_DIR}/overlays/staging | kubectl apply -f -
+
+    - name: Verify Staging deployment rollout
+      run: |
+        kubectl rollout status deployment/${{ steps.kustomize_staging.outputs.DEPLOYMENT_NAME }} \
+          -n ${{ steps.kustomize_staging.outputs.NAMESPACE }} \
+          --timeout=3m
+
+    # - name: Run Smoke Tests on Staging (Uncomment and implement)
+    #   run: |
+    #     # Add commands to test if your staging API (api.staging.yourdomain.com) is responding correctly
+    #     # curl -f https://api.staging.yourdomain.com/api/health
+    #     echo "Smoke tests passed for staging!"
+
+  deploy_production:
+    name: Deploy to Production
+    needs: deploy_staging # Production deployment depends on successful staging
+    runs-on: ubuntu-latest
+    environment: production # Links to GitHub Environment 'production' (can have manual approval)
+
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Set up Kustomize
+      uses: imranismail/setup-kustomize@v2
+
+    - name: Set up Kubeconfig for Production
+      uses: azure/k8s-set-context@v4
+      with:
+        method: kubeconfig
+        kubeconfig: ${{ secrets.KUBE_CONFIG_DATA_PRODUCTION }}
+
+    - name: Get the version from the tag
+      id: get_version
+      run: echo "VERSION=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+
+    - name: Prepare Kustomization for Production
+      id: kustomize_prod
+      run: |
+        PROD_NAMESPACE="quirio-backend-production"
+        PROD_HOST="api.yourdomain.com" # CHANGE THIS
+        DEPLOYMENT_NAME="production-quirio-backend-app"
+        SERVICE_NAME="production-quirio-backend-service"
+        SECRET_NAME="quirio-backend-secrets-production"
+        IMAGE_TAG="${{ env.DOCKER_IMAGE_NAME }}:${{ steps.get_version.outputs.VERSION }}"
+
+        echo "NAMESPACE=${PROD_NAMESPACE}" >> $GITHUB_OUTPUT
+        echo "DEPLOYMENT_NAME=${DEPLOYMENT_NAME}" >> $GITHUB_OUTPUT
+
+        mkdir -p ${K8S_MANIFEST_DIR}/overlays/production
+        cat <<EOF > ${K8S_MANIFEST_DIR}/overlays/production/kustomization.yaml
+        apiVersion: kustomize.config.k8s.io/v1beta1
+        kind: Kustomization
+        namespace: \${PROD_NAMESPACE}
+        namePrefix: production-
+        resources:
+          - ../../namespace.yaml
+          - ../../configmap.yaml
+          - ../../deployment.yaml
+          - ../../service.yaml
+          - ../../ingress.yaml
+        patches:
+          - target:
+              kind: Deployment
+              name: quirio-backend-app
+            patch: |-
+              - op: replace
+                path: /spec/template/spec/containers/0/image
+                value: \${IMAGE_TAG}
+              - op: add
+                path: /spec/template/spec/containers/0/envFrom/-
+                value:
+                  secretRef:
+                    name: \${SECRET_NAME}
+              - op: replace
+                path: /spec/template/spec/containers/0/env/0/valueFrom/configMapKeyRef/key
+                value: DB_HOST_PRODUCTION
+              - op: replace
+                path: /spec/template/spec/containers/0/env/1/valueFrom/configMapKeyRef/key
+                value: DB_PORT_PRODUCTION
+              - op: replace
+                path: /spec/template/spec/containers/0/env/2/valueFrom/configMapKeyRef/key
+                value: DB_NAME_PRODUCTION
+              - op: replace
+                path: /spec/template/spec/containers/0/env/3/valueFrom/secretKeyRef/name
+                value: \${SECRET_NAME}
+              - op: replace
+                path: /spec/template/spec/containers/0/env/4/valueFrom/secretKeyRef/name
+                value: \${SECRET_NAME}
+              - op: replace
+                path: /spec/template/spec/containers/0/env/5/valueFrom/secretKeyRef/name
+                value: \${SECRET_NAME}
+              - op: replace
+                path: /spec/template/spec/containers/0/env/6/valueFrom/secretKeyRef/name
+                value: \${SECRET_NAME}
+              - op: replace
+                path: /spec/template/spec/containers/0/env/7/valueFrom/secretKeyRef/name
+                value: \${SECRET_NAME}
+          - target:
+              kind: Ingress
+              name: quirio-backend-ingress
+            patch: |-
+              - op: replace
+                path: /spec/rules
+                value:
+                  - host: \${PROD_HOST}
+                    http:
+                      paths:
+                      - path: /api(/|$)(.*)
+                        pathType: Prefix
+                        backend:
+                          service:
+                            name: \${SERVICE_NAME}
+                            port:
+                              name: http
+              # - op: replace # If using TLS
+              #   path: /spec/tls
+              #   value:
+              #     - hosts: [\${PROD_HOST}]
+              #       secretName: production-tls-secret # Example TLS secret name for production
+        EOF
+
+    - name: Apply K8s manifests to Production
+      run: kustomize build ${K8S_MANIFEST_DIR}/overlays/production | kubectl apply -f -
+
+    - name: Verify Production deployment rollout
+      run: |
+        kubectl rollout status deployment/${{ steps.kustomize_prod.outputs.DEPLOYMENT_NAME }} \
+          -n ${{ steps.kustomize_prod.outputs.NAMESPACE }} \
+          --timeout=5m

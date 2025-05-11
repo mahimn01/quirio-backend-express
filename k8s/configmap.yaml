@@ -1,0 +1,27 @@
+# k8s/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: quirio-backend-config
+  # This ConfigMap can be used by both staging and production,
+  # but you might want separate ones if ENVs differ significantly beyond secrets.
+  # For this example, we'll assume it's mostly common.
+  # The CD pipeline will apply it to the correct namespace.
+data:
+  NODE_ENV: "production" # Always "production" for K8s deployments
+  PORT: "8080"          # Port your app listens on INSIDE the container
+  # DB_HOST, DB_PORT, DB_NAME will be specific to your DB setup (managed or in-cluster)
+  # These are examples; you'll configure them based on your actual DB service.
+  DB_HOST_STAGING: "quirio-postgres-staging-postgresql" # e.g., RDS endpoint or K8s service name for staging DB
+  DB_PORT_STAGING: "5432"
+  DB_NAME_STAGING: "quirio_staging"
+
+  DB_HOST_PRODUCTION: "your-production-db-host.example.com" # e.g., RDS endpoint for production DB
+  DB_PORT_PRODUCTION: "5432"
+  DB_NAME_PRODUCTION: "quirio_production"
+
+  JWT_EXPIRATION: "1h"
+  APPLY_ENCRYPTION: "true"
+  FORCE_DB_SYNC: "false" # CRITICAL: Should always be "false" in production and staging
+  # Add other non-sensitive environment variables shared across environments
+  # EXAMPLE_VAR: "example_value"
