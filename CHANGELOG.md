@@ -1,3 +1,10 @@
+# [1.0.0-dev.9](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0-dev.8...v1.0.0-dev.9) (2025-05-11)
+
+
+### Features
+
+* changed version chekcing in deploy.yaml ([5ff74b2](https://github.com/mahimn01/quirio-backend-express/commit/5ff74b214dcf7b252052a668049fc35bdaef04a4))
+
 # [1.0.0-dev.8](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0-dev.7...v1.0.0-dev.8) (2025-05-11)
 
 
