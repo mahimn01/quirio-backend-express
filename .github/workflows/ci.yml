@@ -96,8 +96,8 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # Semantic-release needs full history
-          token: ${{ secrets.GH_TOKEN }} # Use the PAT for pushing tags/commits
+          fetch-depth: 0
+          token: ${{ secrets.GH_TOKEN }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
