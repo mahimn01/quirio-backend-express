@@ -5,6 +5,13 @@
 
 * Modify the actions/checkout@v4 step in your build_and_push_docker job to fetch all history when a tag is being checked out. The fetch-depth: 0 (unshallow) is generally more reliable for checking out arbitrary tags or commits. ([532d94b](https://github.com/mahimn01/quirio-backend-express/commit/532d94b37d07a7668702fd29eebca2387a4dd833))
 
+# [1.0.0-dev.2](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0-dev.1...v1.0.0-dev.2) (2025-05-11)
+
+
+### Features
+
+* Modify the actions/checkout@v4 step in your build_and_push_docker job to fetch all history when a tag is being checked out. The fetch-depth: 0 (unshallow) is generally more reliable for checking out arbitrary tags or commits. ([532d94b](https://github.com/mahimn01/quirio-backend-express/commit/532d94b37d07a7668702fd29eebca2387a4dd833))
+
 # 1.0.0-dev.1 (2025-05-11)
 
 
