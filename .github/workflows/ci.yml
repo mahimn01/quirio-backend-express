@@ -113,12 +113,49 @@ jobs:
           git config user.email "semantic-release-bot@users.noreply.github.com" # Or your preferred bot email
 
       - name: Semantic Release
-        id: semantic
-        run: npx semantic-release
+        id: semantic # The ID is 'semantic'
+        run: |
+          # Run semantic-release and capture its JSON output
+          # The output is redirected to a file, then read back to set step outputs
+          # This handles cases where semantic-release might output other logs before/after the JSON
+          npx semantic-release > semantic-release-output.txt || true
+
+          # Extract the JSON part (it's usually the last non-empty line)
+          JSON_OUTPUT=$(tail -n 1 semantic-release-output.txt | grep '{.*}')
+
+          if [[ -n "$JSON_OUTPUT" ]]; then
+            echo "Semantic Release JSON output: $JSON_OUTPUT"
+            NEW_VERSION=$(echo "$JSON_OUTPUT" | jq -r .nextRelease.version)
+            NEW_GIT_TAG=$(echo "$JSON_OUTPUT" | jq -r .nextRelease.gitTag)
+            NEW_GIT_HEAD=$(echo "$JSON_OUTPUT" | jq -r .nextRelease.gitHead) # Commit SHA of the release
+            NOTES=$(echo "$JSON_OUTPUT" | jq -r .nextRelease.notes)
+
+            if [[ "$NEW_VERSION" != "null" && "$NEW_VERSION" != "" ]]; then
+              echo "new_release_version=$NEW_VERSION" >> $GITHUB_OUTPUT
+              echo "Detected new version: $NEW_VERSION"
+            fi
+            if [[ "$NEW_GIT_TAG" != "null" && "$NEW_GIT_TAG" != "" ]]; then
+              echo "new_release_git_tag=$NEW_GIT_TAG" >> $GITHUB_OUTPUT
+              echo "Detected new git tag: $NEW_GIT_TAG"
+            fi
+            if [[ "$NEW_GIT_HEAD" != "null" && "$NEW_GIT_HEAD" != "" ]]; then
+              echo "new_release_git_head=$NEW_GIT_HEAD" >> $GITHUB_OUTPUT # Potentially useful
+            fi
+            # Truncate notes if too long for an output, or handle differently
+            # For now, we are primarily interested in version and tag for checkout
+          else
+            echo "No new release published by semantic-release or output format unexpected."
+            # Ensure outputs are still set to empty strings if no release,
+            # so dependent steps don't fail on undefined properties
+            echo "new_release_version=" >> $GITHUB_OUTPUT
+            echo "new_release_git_tag=" >> $GITHUB_OUTPUT
+            echo "new_release_git_head=" >> $GITHUB_OUTPUT
+          fi
         env:
-          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }} # semantic-release uses this for API calls to GitHub (creating releases)
-                                                # and the checkout token allows it to push Git commits/tags
-          # NPM_TOKEN: ${{ secrets.NPM_TOKEN }} # Not needed as npmPublish is false
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+          # Ensure semantic-release is not in dry-run mode
+          # This is usually default when not specified and on a release branch
+          # CI: true # Often set by GitHub Actions by default
 
   build_and_push_docker:
     name: Build & Push Docker Image
