@@ -34,9 +34,8 @@ spec:
           type: RuntimeDefault # Use default seccomp profile for better security
       containers:
       - name: quirio-backend-container # Name of the container within the pod
-        # IMAGE WILL BE SET BY THE CD PIPELINE
-        image: yourdockerhubusername/quirio-backend-express:placeholder # Placeholder
-        imagePullPolicy: Always # Ensure K8s always pulls the latest image for the tag
+        image: mahimn/quirio-backend-express:placeholder
+        imagePullPolicy: Always
         securityContext: # Container-level security context
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true # If possible, makes container more secure
@@ -125,7 +124,7 @@ spec:
         emptyDir: {} # Logs should ideally be shipped out via a log collector
       # initContainers: # If you absolutely need to wait for DB with wait-for-it.sh inside K8s
       # - name: wait-for-postgres
-      #   image: yourdockerhubusername/quirio-backend-express:latest # Use an image with wait-for-it.sh
+      #   image: mahimn/quirio-backend-express:latest # Use an image with wait-for-it.sh
       #   command: ['sh', '-c', "wait-for-it.sh $(DB_HOST):$(DB_PORT) --timeout=60 --strict -- echo 'Postgres is up'"]
       #   env: # Pass DB_HOST and DB_PORT from the main container's env definition (complex to set up here directly)
       #     # This would need careful setup to get the right env vars for init container

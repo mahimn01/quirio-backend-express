@@ -4,12 +4,11 @@ name: Deploy Backend to Kubernetes
 on:
   push:
     tags:
-      - 'v*.*.*' # Trigger on semantic version tags (e.g., v1.0.0, v1.2.3-rc.1)
+      - 'v*.*.*'
 
 env:
-  # IMPORTANT: Change this to your Docker Hub username and image name
-  DOCKER_IMAGE_NAME: yourdockerhubusername/quirio-backend-express
-  K8S_MANIFEST_DIR: k8s # Directory containing your K8s manifests
+  DOCKER_IMAGE_NAME: mahimn/quirio-backend-express
+  K8S_MANIFEST_DIR: k8s
   CONFIGMAP_NAME: quirio-backend-config
 
 jobs:
