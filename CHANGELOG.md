@@ -1,3 +1,10 @@
+# [1.0.0-dev.3](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0-dev.2...v1.0.0-dev.3) (2025-05-11)
+
+
+### Bug Fixes
+
+* **ci:** Correctly capture and set semantic-release outputs ([31675e8](https://github.com/mahimn01/quirio-backend-express/commit/31675e8430bebaf78f9a3625190487c080603744))
+
 # [1.0.0-dev.2](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0-dev.1...v1.0.0-dev.2) (2025-05-11)
 
 
