@@ -1,0 +1,19 @@
+# 1.0.0-dev.1 (2025-05-11)
+
+
+### Bug Fixes
+
+* **ci:** Provide token to checkout action for semantic-release ([ce0a3f5](https://github.com/mahimn01/quirio-backend-express/commit/ce0a3f5e585d51b5c27426d785f7fd85c71482f5))
+* Dockerfile to reduce vulnerabilities ([805fdf4](https://github.com/mahimn01/quirio-backend-express/commit/805fdf452c9da82e4addabfc09f8eccb50dc3dfb))
+* Dockerfile to reduce vulnerabilities ([351e874](https://github.com/mahimn01/quirio-backend-express/commit/351e874e03d1ac68ebbca68b74b2a94ea0e8ac88))
+* Dockerfile to reduce vulnerabilities ([16e8e2e](https://github.com/mahimn01/quirio-backend-express/commit/16e8e2e72686195866adfaa475ff7b41546d45a8))
+* package.json & package-lock.json to reduce vulnerabilities ([e7b094f](https://github.com/mahimn01/quirio-backend-express/commit/e7b094f91d2db25b1fff256c6b3d0e72eb1e7c87))
+* **prettier:** update prettier configs ([6970f61](https://github.com/mahimn01/quirio-backend-express/commit/6970f616fa1c96c0ab44b123d873e14b7e17b96d))
+
+
+### Features
+
+* Implement backend CI/CD and K8s manifests for Kind staging ([c491a82](https://github.com/mahimn01/quirio-backend-express/commit/c491a82d4edf0e65eace5cfbf09c82dd557282fb))
+* Implement backend CI/CD and K8s manifests for Kind staging ([8983198](https://github.com/mahimn01/quirio-backend-express/commit/8983198a54742a4e3ba20ff4d66c0ae938dbe6b1))
+* Implement backend CI/CD and K8s manifests for Kind staging ([057535a](https://github.com/mahimn01/quirio-backend-express/commit/057535aa1831ecca6a3977f06ddd35d9c1ba0be7))
+* Implement backend CI/CD and K8s manifests for Kind staging (fix 2) and fixed linting errors ([6313821](https://github.com/mahimn01/quirio-backend-express/commit/63138211efbac72d3c949e3badf084f2a122c8db))
