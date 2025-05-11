@@ -4,7 +4,11 @@ name: Deploy Backend to Kubernetes
 on:
   push:
     tags:
-      - 'v*.*.*'
+      - 'v[0-9]+.[0-9]+.[0-9]+'             # Matches stable releases like v1.0.0, v1.2.3, v0.1.0
+      - 'v[0-9]+.[0-9]+.[0-9]+-dev.[0-9]+'  # Matches dev pre-releases like v1.0.0-dev.1, v1.0.0-dev.10
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'   # Matches release candidates like v1.0.0-rc.1
+      - 'v[0-9]+.[0-9]+.[0-9]+-alpha.[0-9]+' # Optional: if you use alpha
+      - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+' # Optional: if you use beta
 
 env:
   DOCKER_IMAGE_NAME: mahimn/quirio-backend-express
