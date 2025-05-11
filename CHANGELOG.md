@@ -1,3 +1,10 @@
+# [1.0.0-dev.5](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0-dev.4...v1.0.0-dev.5) (2025-05-11)
+
+
+### Features
+
+* Improve semantic-release JSON output parsing ([88417d8](https://github.com/mahimn01/quirio-backend-express/commit/88417d88c15a35004f8a12a7aadf4de607fa1175))
+
 # [1.0.0-dev.4](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0-dev.3...v1.0.0-dev.4) (2025-05-11)
 
 
