@@ -1,3 +1,10 @@
+# [1.4.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.3.4...v1.4.0) (2025-05-12)
+
+
+### Features
+
+* Add Kustomize overlay directory structure ([eb17f05](https://github.com/mahimn01/quirio-backend-express/commit/eb17f05d56b874f9ab831d5aecda07cf848fdb19))
+
 ## [1.3.4](https://github.com/mahimn01/quirio-backend-express/compare/v1.3.3...v1.3.4) (2025-05-12)
 
 
