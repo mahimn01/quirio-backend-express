@@ -21,3 +21,7 @@ logs/
 !.env.example
 **/.DS_Store
 .qodo
+
+#Docker
+.dockerignore
+docker-compose.yml
