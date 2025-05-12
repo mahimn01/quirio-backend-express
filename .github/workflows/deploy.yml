@@ -25,6 +25,47 @@ jobs:
       with:
         ref: ${{ github.ref }} # Explicitly checkout the tag that triggered the workflow
         fetch-depth: 0         # Fetch all history to ensure tags and their commits are available
+      
+      # --- START INTENSE DEBUGGING ---
+    - name: Display GITHUB_REF and Current Directory
+      run: |
+        echo "GITHUB_REF is: ${{ github.ref }}"
+        echo "GITHUB_SHA (commit for this ref) is: ${{ github.sha }}"
+        echo "Current working directory is: $(pwd)"
+
+    - name: List files in repository root
+      run: |
+        echo "Listing files in repository root:"
+        ls -la
+        echo "--- End of root listing ---"
+
+    - name: Check for k8s directory
+      run: |
+        if [ -d "${{ env.K8S_MANIFEST_DIR }}" ]; then
+          echo "'${{ env.K8S_MANIFEST_DIR }}' directory EXISTS."
+          echo "Listing contents of '${{ env.K8S_MANIFEST_DIR }}':"
+          ls -la ${{ env.K8S_MANIFEST_DIR }}
+          if [ -d "${{ env.K8S_MANIFEST_DIR }}/overlays" ]; then
+            echo "'${{ env.K8S_MANIFEST_DIR }}/overlays' directory EXISTS."
+            echo "Listing contents of '${{ env.K8S_MANIFEST_DIR }}/overlays':"
+            ls -la ${{ env.K8S_MANIFEST_DIR }}/overlays
+            if [ -d "${{ env.K8S_MANIFEST_DIR }}/overlays/staging" ]; then
+              echo "'${{ env.KAST_MANIFEST_DIR }}/overlays/staging' directory EXISTS."
+              ls -la ${{ env.K8S_MANIFEST_DIR }}/overlays/staging
+            else
+              echo "ERROR: '${{ env.K8S_MANIFEST_DIR }}/overlays/staging' directory DOES NOT EXIST."
+              exit 1 # Fail the job here if the critical dir is missing
+            fi
+          else
+            echo "ERROR: '${{ env.K8S_MANIFEST_DIR }}/overlays' directory DOES NOT EXIST."
+            exit 1
+          fi
+        else
+          echo "ERROR: '${{ env.K8S_MANIFEST_DIR }}' directory DOES NOT EXIST at the root."
+          exit 1
+        fi
+    # --- END INTENSE DEBUGGING ---
+
 
     - name: Set up Kustomize
       uses: imranismail/setup-kustomize@v2 # For easier manifest patching
