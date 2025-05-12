@@ -1,3 +1,10 @@
+# [1.6.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.5.0...v1.6.0) (2025-05-12)
+
+
+### Features
+
+* changed K8 deploy.yml (debug version) ([cd41dd7](https://github.com/mahimn01/quirio-backend-express/commit/cd41dd798322eedd5fcaf2aa388e9aaaff376d2b))
+
 # [1.5.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.4.0...v1.5.0) (2025-05-12)
 
 
