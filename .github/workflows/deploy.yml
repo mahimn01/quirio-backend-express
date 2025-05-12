@@ -1,14 +1,12 @@
 # .github/workflows/deploy.yml
 name: Deploy Backend to Kubernetes
 
+# Deploy on tag push - TEMPORARY DEBUG WITH V*
 on:
   push:
     tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'             # Matches stable releases like v1.0.0, v1.2.3, v0.1.0
-      - 'v[0-9]+.[0-9]+.[0-9]+-dev.[0-9]+'  # Matches dev pre-releases like v1.0.0-dev.1, v1.0.0-dev.10
-      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'   # Matches release candidates like v1.0.0-rc.1
-      - 'v[0-9]+.[0-9]+.[0-9]+-alpha.[0-9]+' # Optional: if you use alpha
-      - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+' # Optional: if you use beta
+      - 'v*' # Try to catch absolutely any tag starting with 'v'
+  workflow_dispatch: # Add this for manual triggering capability during debug
 
 env:
   DOCKER_IMAGE_NAME: mahimn/quirio-backend-express
