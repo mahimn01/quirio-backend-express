@@ -1,160 +1,210 @@
 # .github/workflows/deploy.yml
 name: Deploy Backend to Kubernetes
 
-# Deploy on tag push - TEMPORARY DEBUG WITH V*
 on:
   push:
     tags:
-      - 'v*' # Try to catch absolutely any tag starting with 'v'
-  workflow_dispatch: # Add this for manual triggering capability during debug
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-dev.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-alpha.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to deploy (e.g., v1.1.0 or v1.0.0-dev.8). Leave blank to use latest commit on default branch for STAGING ONLY (not recommended for prod).'
+        required: false
+        default: ''
 
 env:
   DOCKER_IMAGE_NAME: mahimn/quirio-backend-express
-  K8S_MANIFEST_DIR: k8s
+  K8S_BASE_DIR: k8s # Renamed for clarity
   CONFIGMAP_NAME: quirio-backend-config
 
 jobs:
   deploy_staging:
     name: Deploy to Staging
     runs-on: ubuntu-latest
-    environment: staging # Links to GitHub Environment 'staging'
+    environment: staging
 
     steps:
-    - name: Checkout Code (for K8s manifests)
+    - name: Determine Ref to Checkout
+      id: checkout_ref
+      run: |
+        if [[ -n "${{ github.event.inputs.tag }}" ]]; then
+          echo "ref_to_checkout=refs/tags/${{ github.event.inputs.tag }}" >> $GITHUB_OUTPUT
+          echo "Using input tag: ${{ github.event.inputs.tag }}"
+        elif [[ $GITHUB_REF == refs/tags/* ]]; then
+          echo "ref_to_checkout=${GITHUB_REF}" >> $GITHUB_OUTPUT
+          echo "Using triggered tag: ${GITHUB_REF}"
+        else
+          echo "ref_to_checkout=${GITHUB_REF}" >> $GITHUB_OUTPUT # Default to GITHUB_REF (e.g. main for manual dispatch without input)
+          echo "Defaulting to GITHUB_REF: ${GITHUB_REF}"
+        fi
+
+    - name: Checkout Code
       uses: actions/checkout@v4
       with:
-        ref: ${{ github.ref }} # Explicitly checkout the tag that triggered the workflow
-        fetch-depth: 0         # Fetch all history to ensure tags and their commits are available
-      
-      # --- START INTENSE DEBUGGING ---
-    - name: Display GITHUB_REF and Current Directory
-      run: |
-        echo "GITHUB_REF is: ${{ github.ref }}"
-        echo "GITHUB_SHA (commit for this ref) is: ${{ github.sha }}"
-        echo "Current working directory is: $(pwd)"
+        ref: ${{ steps.checkout_ref.outputs.ref_to_checkout }}
+        fetch-depth: 0 # Important for checking out tags
 
-    - name: List files in repository root
+    # Debugging steps from before (can be kept or removed once stable)
+    - name: Display Ref and Directory
       run: |
-        echo "Listing files in repository root:"
+        echo "Checked out ref: ${{ steps.checkout_ref.outputs.ref_to_checkout }}"
+        echo "Current working directory: $(pwd)"
         ls -la
-        echo "--- End of root listing ---"
-
-    - name: Check for k8s directory
-      run: |
-        if [ -d "${{ env.K8S_MANIFEST_DIR }}" ]; then
-          echo "'${{ env.K8S_MANIFEST_DIR }}' directory EXISTS."
-          echo "Listing contents of '${{ env.K8S_MANIFEST_DIR }}':"
-          ls -la ${{ env.K8S_MANIFEST_DIR }}
-          if [ -d "${{ env.K8S_MANIFEST_DIR }}/overlays" ]; then
-            echo "'${{ env.K8S_MANIFEST_DIR }}/overlays' directory EXISTS."
-            echo "Listing contents of '${{ env.K8S_MANIFEST_DIR }}/overlays':"
-            ls -la ${{ env.K8S_MANIFEST_DIR }}/overlays
-            if [ -d "${{ env.K8S_MANIFEST_DIR }}/overlays/staging" ]; then
-              echo "'${{ env.KAST_MANIFEST_DIR }}/overlays/staging' directory EXISTS."
-              ls -la ${{ env.K8S_MANIFEST_DIR }}/overlays/staging
-            else
-              echo "ERROR: '${{ env.K8S_MANIFEST_DIR }}/overlays/staging' directory DOES NOT EXIST."
-              exit 1 # Fail the job here if the critical dir is missing
-            fi
-          else
-            echo "ERROR: '${{ env.K8S_MANIFEST_DIR }}/overlays' directory DOES NOT EXIST."
-            exit 1
-          fi
-        else
-          echo "ERROR: '${{ env.K8S_MANIFEST_DIR }}' directory DOES NOT EXIST at the root."
-          exit 1
-        fi
-    # --- END INTENSE DEBUGGING ---
+        if [ -d "${{ env.K8S_BASE_DIR }}" ]; then ls -la ${{ env.K8S_BASE_DIR }}; fi
+        if [ -d "${{ env.K8S_BASE_DIR }}/overlays" ]; then ls -la ${{ env.K8S_BASE_DIR }}/overlays; fi
+        if [ -d "${{ env.K8S_BASE_DIR }}/overlays/staging" ]; then ls -la ${{ env.K8S_BASE_DIR }}/overlays/staging; fi
 
 
     - name: Set up Kustomize
-      uses: imranismail/setup-kustomize@v2 # For easier manifest patching
+      uses: imranismail/setup-kustomize@v2
 
     - name: Set up Kubeconfig for Staging
       uses: azure/k8s-set-context@v4
       with:
         method: kubeconfig
-        kubeconfig: ${{ secrets.KUBE_CONFIG_DATA_STAGING }} # From GitHub Environment secret
+        kubeconfig: ${{ secrets.KUBE_CONFIG_DATA_STAGING }}
 
-    - name: Get the version from the tag
+    - name: Get Version from Ref
       id: get_version
-      run: echo "VERSION=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-
-    - name: Prepare Kustomization for Staging
-      id: kustomize_staging
       run: |
-        STAGING_NAMESPACE="quirio-backend-staging"
-        STAGING_HOST="localhost"
-        DEPLOYMENT_NAME="staging-quirio-backend-app"
-        SERVICE_NAME="staging-quirio-backend-service"
-        SECRET_NAME="quirio-backend-secrets-staging"
-        IMAGE_TAG="${{ env.DOCKER_IMAGE_NAME }}:${{ steps.get_version.outputs.VERSION }}"
+        REF_TO_CHECKOUT="${{ steps.checkout_ref.outputs.ref_to_checkout }}"
+        if [[ $REF_TO_CHECKOUT == refs/tags/* ]]; then
+          VERSION_FROM_TAG=${REF_TO_CHECKOUT#refs/tags/}
+          echo "VERSION=$VERSION_FROM_TAG" >> $GITHUB_OUTPUT
+          echo "Version from tag: $VERSION_FROM_TAG"
+        elif [[ -n "${{ github.event.inputs.tag }}" ]]; then # If input tag was provided directly without refs/tags/ prefix
+          echo "VERSION=${{ github.event.inputs.tag }}" >> $GITHUB_OUTPUT
+          echo "Version from input: ${{ github.event.inputs.tag }}"
+        else
+          # Fallback for branch pushes or manual dispatch without tag (less ideal for image tagging)
+          # You might want to use a commit SHA or a fixed 'dev' tag here for non-tag builds
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          echo "VERSION=sha-$SHORT_SHA" >> $GITHUB_OUTPUT
+          echo "Version from SHA: sha-$SHORT_SHA"
+        fi
 
-        echo "NAMESPACE=${STAGING_NAMESPACE}" >> $GITHUB_OUTPUT
-        echo "DEPLOYMENT_NAME=${DEPLOYMENT_NAME}" >> $GITHUB_OUTPUT
+    - name: Prepare Kustomize Overlay and Apply for Staging
+      id: kustomize_apply_staging # Combined step for atomicity
+      env: # Make variables available to the entire script block
+        STAGING_NAMESPACE: "quirio-backend-staging"
+        STAGING_HOST: "localhost"
+        DEPLOYMENT_BASE_NAME: "quirio-backend-app" # Base name from deployment.yaml
+        SERVICE_BASE_NAME: "quirio-backend-service" # Base name from service.yaml
+        INGRESS_BASE_NAME: "quirio-backend-ingress" # Base name from ingress.yaml
+        SECRET_NAME: "quirio-backend-secrets-staging"
+        IMAGE_VERSION: ${{ steps.get_version.outputs.VERSION }}
+      run: |
+        echo "Preparing Kustomize overlay for Staging with image version: $IMAGE_VERSION"
+        OVERLAY_DIR="${{ env.K8S_BASE_DIR }}/overlays/staging" # e.g., k8s/overlays/staging
+        
+        # Ensure base K8s directory and overlays directory exist (from checkout)
+        if [ ! -d "${{ env.K8S_BASE_DIR }}/overlays" ]; then
+          echo "Error: Base directory ${{ env.K8S_BASE_DIR }}/overlays not found from checkout!"
+          exit 1
+        fi
+        
+        mkdir -p $OVERLAY_DIR # Create staging subdir if it's not there (e.g. via .gitkeep)
 
-        OVERLAY_DIR="${K8S_MANIFEST_DIR}/overlays/staging"
-        mkdir -p \${OVERLAY_DIR}
+        # Set outputs for deployment name (used by rollout status)
+        echo "DEPLOYMENT_NAME=staging-$DEPLOYMENT_BASE_NAME" >> $GITHUB_OUTPUT
+        echo "NAMESPACE=$STAGING_NAMESPACE" >> $GITHUB_OUTPUT
 
-        # Create the k8s/overlays/staging/namespace.yaml file
-        cat <<EOF_NS > \${OVERLAY_DIR}/namespace.yaml
+        # Create the overlay-specific namespace.yaml
+        cat <<EOF_NS > $OVERLAY_DIR/namespace.yaml
         apiVersion: v1
         kind: Namespace
         metadata:
-          name: \${STAGING_NAMESPACE} # This will be quirio-backend-staging
+          name: $STAGING_NAMESPACE
         EOF_NS
 
-        # Create the k8s/overlays/staging/kustomization.yaml
-        cat <<EOF_KUSTOMIZATION > \${OVERLAY_DIR}/kustomization.yaml
+        # Create the overlay kustomization.yaml
+        cat <<EOF_KUSTOMIZATION > $OVERLAY_DIR/kustomization.yaml
         apiVersion: kustomize.config.k8s.io/v1beta1
         kind: Kustomization
-        # The 'namespace' field here will apply to all resources listed below.
-        # It will also ensure the namespace itself is targeted correctly if it's listed in resources.
-        namespace: \${STAGING_NAMESPACE}
+        namespace: $STAGING_NAMESPACE
         namePrefix: staging-
-
         resources:
-          # This now refers to k8s/overlays/staging/namespace.yaml (created above)
-          - namespace.yaml
-          # These refer to files in k8s/ (i.e., ../../ from the overlay dir)
+          - namespace.yaml # Local to this overlay dir
           - ../../configmap.yaml
           - ../../deployment.yaml
           - ../../service.yaml
           - ../../ingress.yaml
-
         patches:
-          # ... your existing patches for Deployment and Ingress ...
-          # Ensure patches correctly target names BEFORE namePrefix is applied,
-          # e.g., 'quirio-backend-app', not 'staging-quirio-backend-app' in the target.
           - target:
               kind: Deployment
-              name: quirio-backend-app # Original name before prefix
+              name: $DEPLOYMENT_BASE_NAME # Target the original name
             patch: |-
               - op: replace
                 path: /spec/template/spec/containers/0/image
-                value: \${IMAGE_TAG}
-              - op: add 
+                value: ${{ env.DOCKER_IMAGE_NAME }}:$IMAGE_VERSION
+              - op: add
                 path: /spec/template/spec/containers/0/envFrom/-
                 value:
                   secretRef:
-                    name: \${SECRET_NAME}
-              # ... (rest of your DB env var patches) ...
+                    name: $SECRET_NAME
+              - op: replace
+                path: /spec/template/spec/containers/0/env/0/valueFrom/configMapKeyRef/key
+                value: DB_HOST_STAGING
+              - op: replace
+                path: /spec/template/spec/containers/0/env/1/valueFrom/configMapKeyRef/key
+                value: DB_PORT_STAGING
+              - op: replace
+                path: /spec/template/spec/containers/0/env/2/valueFrom/configMapKeyRef/key
+                value: DB_NAME_STAGING
+              - op: replace
+                path: /spec/template/spec/containers/0/env/3/valueFrom/secretKeyRef/name
+                value: $SECRET_NAME
+              - op: replace
+                path: /spec/template/spec/containers/0/env/4/valueFrom/secretKeyRef/name
+                value: $SECRET_NAME
+              - op: replace
+                path: /spec/template/spec/containers/0/env/5/valueFrom/secretKeyRef/name
+                value: $SECRET_NAME
+              - op: replace
+                path: /spec/template/spec/containers/0/env/6/valueFrom/secretKeyRef/name
+                value: $SECRET_NAME
+              - op: replace
+                path: /spec/template/spec/containers/0/env/7/valueFrom/secretKeyRef/name
+                value: $SECRET_NAME
           - target:
               kind: Ingress
-              name: quirio-backend-ingress # Original name before prefix
+              name: $INGRESS_BASE_NAME # Target the original name
             patch: |-
-              # ... (rest of your Ingress patch) ...
+              - op: replace
+                path: /spec/rules
+                value:
+                  - host: $STAGING_HOST
+                    http:
+                      paths:
+                      - path: /api # Changed for simplicity assuming app handles /api prefix
+                        pathType: Prefix
+                        backend:
+                          service:
+                            # Kustomize will apply namePrefix here automatically
+                            name: $SERVICE_BASE_NAME
+                            port:
+                              name: http
         EOF_KUSTOMIZATION
 
-        # --- ADD FOR DEBUGGING ---
-        echo "--- Generated k8s/overlays/staging/namespace.yaml ---"
-        cat \${OVERLAY_DIR}/namespace.yaml
-        echo "--- Generated k8s/overlays/staging/kustomization.yaml ---"
-        cat \${OVERLAY_DIR}/kustomization.yaml
-        echo "--- End of generated files ---"
-        echo "--- Listing base k8s files from ../../ (relative to overlay) ---"
-        ls -la ../../ # This will list contents of the k8s/ directory from the runner's perspective
-        echo "--- End of ls ---"
+        echo "--- Generated $OVERLAY_DIR/kustomization.yaml ---"
+        cat $OVERLAY_DIR/kustomization.yaml
+        echo "--- Generated $OVERLAY_DIR/namespace.yaml ---"
+        cat $OVERLAY_DIR/namespace.yaml
+        
+        echo "Applying K8s manifests to Staging from $OVERLAY_DIR..."
+        # IMPORTANT: Run kustomize build pointing to the directory containing the kustomization.yaml
+        kustomize build --load-restrictor LoadRestrictionsNone $OVERLAY_DIR | kubectl apply -f -
+        echo "kubectl apply command finished."
+
+    - name: Verify Staging deployment rollout
+      run: |
+        kubectl rollout status deployment/${{ steps.kustomize_apply_staging.outputs.DEPLOYMENT_NAME }} \
+          -n ${{ steps.kustomize_apply_staging.outputs.NAMESPACE }} \
+          --timeout=3m
 
     - name: Apply K8s manifests to Staging
       run: |
