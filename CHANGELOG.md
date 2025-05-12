@@ -1,3 +1,10 @@
+## [1.3.3](https://github.com/mahimn01/quirio-backend-express/compare/v1.3.2...v1.3.3) (2025-05-12)
+
+
+### Bug Fixes
+
+* **ci:** Explicitly checkout the tag that triggered the workflow ([5a4beee](https://github.com/mahimn01/quirio-backend-express/commit/5a4beee9b2c1d898b8c4c3d5c004100def829563))
+
 ## [1.3.2](https://github.com/mahimn01/quirio-backend-express/compare/v1.3.1...v1.3.2) (2025-05-12)
 
 
