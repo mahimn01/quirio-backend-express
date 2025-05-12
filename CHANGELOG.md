@@ -1,3 +1,10 @@
+# [1.0.0-dev.10](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0-dev.9...v1.0.0-dev.10) (2025-05-12)
+
+
+### Bug Fixes
+
+* added docker-compose.yml to gitignore ([91e215f](https://github.com/mahimn01/quirio-backend-express/commit/91e215f84049f739a98395e0f1bf4910a5e87a3d))
+
 # [1.0.0-dev.9](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0-dev.8...v1.0.0-dev.9) (2025-05-11)
 
 
