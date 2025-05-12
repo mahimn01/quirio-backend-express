@@ -124,7 +124,11 @@ jobs:
         EOF
 
     - name: Apply K8s manifests to Staging
-      run: kustomize build ${K8S_MANIFEST_DIR}/overlays/staging | kubectl apply -f -
+      run: |
+        echo "Applying K8s manifests to Staging..."
+        # Add --load-restrictor LoadRestrictionsNone to allow referencing files outside the overlay directory
+        kustomize build --load-restrictor LoadRestrictionsNone ${{ env.K8S_MANIFEST_DIR }}/overlays/staging | kubectl apply -f -
+        echo "kubectl apply command finished."
 
     - name: Verify Staging deployment rollout
       run: |
