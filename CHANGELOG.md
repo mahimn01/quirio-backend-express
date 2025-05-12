@@ -1,3 +1,10 @@
+# [1.1.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0...v1.1.0) (2025-05-12)
+
+
+### Features
+
+* Final test of deployment trigger ([be154eb](https://github.com/mahimn01/quirio-backend-express/commit/be154eb02a243f8bf92dba9dec892a4f60679b38))
+
 # 1.0.0 (2025-05-12)
 
 
