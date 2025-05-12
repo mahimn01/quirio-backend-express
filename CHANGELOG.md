@@ -1,3 +1,10 @@
+# [1.3.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.2.0...v1.3.0) (2025-05-12)
+
+
+### Features
+
+* changed the K8 manifest settings to fix error ([bfca066](https://github.com/mahimn01/quirio-backend-express/commit/bfca066b1a69979de37e1d55bf9a3f21416ade02))
+
 # [1.2.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.1.0...v1.2.0) (2025-05-12)
 
 
