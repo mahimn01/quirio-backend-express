@@ -1,3 +1,11 @@
+# [1.2.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.1.0...v1.2.0) (2025-05-12)
+
+
+### Features
+
+* Test, fixed gitignore, added debug to deploy.yml ([30df926](https://github.com/mahimn01/quirio-backend-express/commit/30df9268dde43a496c22deafb89135bd5ce2ce68))
+* Test, fixed gitignore, added debug to deploy.yml ([5ca68f1](https://github.com/mahimn01/quirio-backend-express/commit/5ca68f1f0f773f06f64e8e7cf54493b8c5dab0a6))
+
 # [1.1.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0...v1.1.0) (2025-05-12)
 
 
