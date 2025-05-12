@@ -22,6 +22,9 @@ jobs:
     steps:
     - name: Checkout Code (for K8s manifests)
       uses: actions/checkout@v4
+      with:
+        ref: ${{ github.ref }} # Explicitly checkout the tag that triggered the workflow
+        fetch-depth: 0         # Fetch all history to ensure tags and their commits are available
 
     - name: Set up Kustomize
       uses: imranismail/setup-kustomize@v2 # For easier manifest patching
