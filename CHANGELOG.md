@@ -1,3 +1,10 @@
+## [1.3.2](https://github.com/mahimn01/quirio-backend-express/compare/v1.3.1...v1.3.2) (2025-05-12)
+
+
+### Bug Fixes
+
+* Remove base k8s/namespace.yaml, will define in overlays ([8848688](https://github.com/mahimn01/quirio-backend-express/commit/8848688a2df3ce454db7a7c08b6d206750a10a31))
+
 ## [1.3.1](https://github.com/mahimn01/quirio-backend-express/compare/v1.3.0...v1.3.1) (2025-05-12)
 
 
