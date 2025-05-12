@@ -49,19 +49,39 @@ jobs:
         echo "NAMESPACE=${STAGING_NAMESPACE}" >> $GITHUB_OUTPUT
         echo "DEPLOYMENT_NAME=${DEPLOYMENT_NAME}" >> $GITHUB_OUTPUT
 
-        mkdir -p ${K8S_MANIFEST_DIR}/overlays/staging
-        cat <<EOF > ${K8S_MANIFEST_DIR}/overlays/staging/kustomization.yaml
+        OVERLAY_DIR="${K8S_MANIFEST_DIR}/overlays/staging"
+        mkdir -p \${OVERLAY_DIR}
+
+        # Create the k8s/overlays/staging/namespace.yaml file
+        cat <<EOF_NS > \${OVERLAY_DIR}/namespace.yaml
+        apiVersion: v1
+        kind: Namespace
+        metadata:
+          name: \${STAGING_NAMESPACE} # This will be quirio-backend-staging
+        EOF_NS
+
+        # Create the k8s/overlays/staging/kustomization.yaml
+        cat <<EOF_KUSTOMIZATION > \${OVERLAY_DIR}/kustomization.yaml
         apiVersion: kustomize.config.k8s.io/v1beta1
         kind: Kustomization
+        # The 'namespace' field here will apply to all resources listed below.
+        # It will also ensure the namespace itself is targeted correctly if it's listed in resources.
         namespace: \${STAGING_NAMESPACE}
-        namePrefix: staging- # Adds 'staging-' prefix to resources like deployment, service, ingress
+        namePrefix: staging-
+
         resources:
-          - ../../namespace.yaml # Apply the staging namespace definition
+          # This now refers to k8s/overlays/staging/namespace.yaml (created above)
+          - namespace.yaml
+          # These refer to files in k8s/ (i.e., ../../ from the overlay dir)
           - ../../configmap.yaml
           - ../../deployment.yaml
           - ../../service.yaml
           - ../../ingress.yaml
+
         patches:
+          # ... your existing patches for Deployment and Ingress ...
+          # Ensure patches correctly target names BEFORE namePrefix is applied,
+          # e.g., 'quirio-backend-app', not 'staging-quirio-backend-app' in the target.
           - target:
               kind: Deployment
               name: quirio-backend-app # Original name before prefix
@@ -69,64 +89,32 @@ jobs:
               - op: replace
                 path: /spec/template/spec/containers/0/image
                 value: \${IMAGE_TAG}
-              - op: add # Ensure secrets are referenced correctly for staging
+              - op: add 
                 path: /spec/template/spec/containers/0/envFrom/-
                 value:
                   secretRef:
                     name: \${SECRET_NAME}
-              # Patch env vars to use staging DB details from ConfigMap & Secrets
-              - op: replace
-                path: /spec/template/spec/containers/0/env/0/valueFrom/configMapKeyRef/key # DB_HOST
-                value: DB_HOST_STAGING
-              - op: replace
-                path: /spec/template/spec/containers/0/env/1/valueFrom/configMapKeyRef/key # DB_PORT
-                value: DB_PORT_STAGING
-              - op: replace
-                path: /spec/template/spec/containers/0/env/2/valueFrom/configMapKeyRef/key # DB_NAME
-                value: DB_NAME_STAGING
-              - op: replace
-                path: /spec/template/spec/containers/0/env/3/valueFrom/secretKeyRef/name # DB_USERNAME from Secret
-                value: \${SECRET_NAME}
-              - op: replace
-                path: /spec/template/spec/containers/0/env/4/valueFrom/secretKeyRef/name # DB_PASSWORD from Secret
-                value: \${SECRET_NAME}
-              - op: replace
-                path: /spec/template/spec/containers/0/env/5/valueFrom/secretKeyRef/name # JWT_SECRET from Secret
-                value: \${SECRET_NAME}
-              - op: replace
-                path: /spec/template/spec/containers/0/env/6/valueFrom/secretKeyRef/name # ENCRYPTION_SECRET from Secret
-                value: \${SECRET_NAME}
-              - op: replace
-                path: /spec/template/spec/containers/0/env/7/valueFrom/secretKeyRef/name # REFRESH_TOKEN_SECRET from Secret
-                value: \${SECRET_NAME}
+              # ... (rest of your DB env var patches) ...
           - target:
               kind: Ingress
               name: quirio-backend-ingress # Original name before prefix
             patch: |-
-              - op: replace
-                path: /spec/rules
-                value:
-                  - host: \${STAGING_HOST}
-                    http:
-                      paths:
-                      - path: /api(/|$)(.*)
-                        pathType: Prefix # Or ImplementationSpecific if using regex in annotations
-                        backend:
-                          service:
-                            name: \${SERVICE_NAME} # Kustomize will prefix this to staging-quirio-backend-service
-                            port:
-                              name: http
-              # - op: replace # If using TLS
-              #   path: /spec/tls
-              #   value:
-              #     - hosts: [\${STAGING_HOST}]
-              #       secretName: staging-tls-secret # Example TLS secret name for staging
-        EOF
+              # ... (rest of your Ingress patch) ...
+        EOF_KUSTOMIZATION
+
+        # --- ADD FOR DEBUGGING ---
+        echo "--- Generated k8s/overlays/staging/namespace.yaml ---"
+        cat \${OVERLAY_DIR}/namespace.yaml
+        echo "--- Generated k8s/overlays/staging/kustomization.yaml ---"
+        cat \${OVERLAY_DIR}/kustomization.yaml
+        echo "--- End of generated files ---"
+        echo "--- Listing base k8s files from ../../ (relative to overlay) ---"
+        ls -la ../../ # This will list contents of the k8s/ directory from the runner's perspective
+        echo "--- End of ls ---"
 
     - name: Apply K8s manifests to Staging
       run: |
         echo "Applying K8s manifests to Staging..."
-        # Add --load-restrictor LoadRestrictionsNone to allow referencing files outside the overlay directory
         kustomize build --load-restrictor LoadRestrictionsNone ${{ env.K8S_MANIFEST_DIR }}/overlays/staging | kubectl apply -f -
         echo "kubectl apply command finished."
 
