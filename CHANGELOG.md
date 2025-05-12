@@ -1,3 +1,10 @@
+## [1.3.1](https://github.com/mahimn01/quirio-backend-express/compare/v1.3.0...v1.3.1) (2025-05-12)
+
+
+### Bug Fixes
+
+* **ci:** removed k8s/namespace.yaml ([7f0cb98](https://github.com/mahimn01/quirio-backend-express/commit/7f0cb98afef5c18d22b6589c32353aa57ead1604))
+
 # [1.3.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.2.0...v1.3.0) (2025-05-12)
 
 
