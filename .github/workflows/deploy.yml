@@ -88,33 +88,45 @@ jobs:
         fi
 
     - name: Prepare Kustomize Overlay and Apply for Staging
-      id: kustomize_apply_staging # Combined step for atomicity
-      env: # Make variables available to the entire script block
+      id: kustomize_apply_staging
+      env:
         STAGING_NAMESPACE: "quirio-backend-staging"
         STAGING_HOST: "localhost"
-        DEPLOYMENT_BASE_NAME: "quirio-backend-app" # Base name from deployment.yaml
-        SERVICE_BASE_NAME: "quirio-backend-service" # Base name from service.yaml
-        INGRESS_BASE_NAME: "quirio-backend-ingress" # Base name from ingress.yaml
+        DEPLOYMENT_BASE_NAME: "quirio-backend-app"
+        SERVICE_BASE_NAME: "quirio-backend-service"
+        INGRESS_BASE_NAME: "quirio-backend-ingress"
         SECRET_NAME: "quirio-backend-secrets-staging"
         IMAGE_VERSION: ${{ steps.get_version.outputs.VERSION }}
+        # K8S_BASE_DIR is from workflow env
       run: |
         echo "Preparing Kustomize overlay for Staging with image version: $IMAGE_VERSION"
-        OVERLAY_DIR="${{ env.K8S_BASE_DIR }}/overlays/staging" # e.g., k8s/overlays/staging
+        # Construct full absolute path for clarity in debugging
+        REPO_ROOT_PATH=$(pwd)
+        echo "Repository root path: $REPO_ROOT_PATH"
         
-        # Ensure base K8s directory and overlays directory exist (from checkout)
-        if [ ! -d "${{ env.K8S_BASE_DIR }}/overlays" ]; then
-          echo "Error: Base directory ${{ env.K8S_BASE_DIR }}/overlays not found from checkout!"
+        BASE_K8S_PATH="$REPO_ROOT_PATH/${{ env.K8S_BASE_DIR }}" # e.g., /home/runner/work/.../k8s
+        OVERLAY_DIR_NAME="staging" # Just the subdir name
+        FULL_OVERLAY_PATH="$BASE_K8S_PATH/overlays/$OVERLAY_DIR_NAME" # e.g., /home/runner/work/.../k8s/overlays/staging
+
+        echo "Base K8s path: $BASE_K8S_PATH"
+        echo "Full Overlay path for Kustomize files: $FULL_OVERLAY_PATH"
+
+        if [ ! -d "$BASE_K8S_PATH/overlays" ]; then
+          echo "Error: Base directory $BASE_K8S_PATH/overlays not found from checkout!"
           exit 1
         fi
         
-        mkdir -p $OVERLAY_DIR # Create staging subdir if it's not there (e.g. via .gitkeep)
+        mkdir -p "$FULL_OVERLAY_PATH"
+        echo "Ensured directory $FULL_OVERLAY_PATH exists."
 
-        # Set outputs for deployment name (used by rollout status)
+        # Set outputs for deployment name
         echo "DEPLOYMENT_NAME=staging-$DEPLOYMENT_BASE_NAME" >> $GITHUB_OUTPUT
         echo "NAMESPACE=$STAGING_NAMESPACE" >> $GITHUB_OUTPUT
 
         # Create the overlay-specific namespace.yaml
-        cat <<EOF_NS > $OVERLAY_DIR/namespace.yaml
+        NAMESPACE_FILE_PATH="$FULL_OVERLAY_PATH/namespace.yaml"
+        echo "Creating $NAMESPACE_FILE_PATH..."
+        cat <<EOF_NS > "$NAMESPACE_FILE_PATH"
         apiVersion: v1
         kind: Namespace
         metadata:
@@ -122,57 +134,33 @@ jobs:
         EOF_NS
 
         # Create the overlay kustomization.yaml
-        cat <<EOF_KUSTOMIZATION > $OVERLAY_DIR/kustomization.yaml
+        KUSTOMIZATION_FILE_PATH="$FULL_OVERLAY_PATH/kustomization.yaml"
+        echo "Creating $KUSTOMIZATION_FILE_PATH..."
+        cat <<EOF_KUSTOMIZATION > "$KUSTOMIZATION_FILE_PATH"
         apiVersion: kustomize.config.k8s.io/v1beta1
         kind: Kustomization
         namespace: $STAGING_NAMESPACE
         namePrefix: staging-
         resources:
-          - namespace.yaml # Local to this overlay dir
-          - ../../configmap.yaml
+          - namespace.yaml 
+          - ../../configmap.yaml 
           - ../../deployment.yaml
           - ../../service.yaml
           - ../../ingress.yaml
         patches:
-          - target:
-              kind: Deployment
-              name: $DEPLOYMENT_BASE_NAME # Target the original name
+          - target: { kind: Deployment, name: $DEPLOYMENT_BASE_NAME } # Using more standard YAML-like target
             patch: |-
-              - op: replace
-                path: /spec/template/spec/containers/0/image
-                value: ${{ env.DOCKER_IMAGE_NAME }}:$IMAGE_VERSION
-              - op: add
-                path: /spec/template/spec/containers/0/envFrom/-
-                value:
-                  secretRef:
-                    name: $SECRET_NAME
-              - op: replace
-                path: /spec/template/spec/containers/0/env/0/valueFrom/configMapKeyRef/key
-                value: DB_HOST_STAGING
-              - op: replace
-                path: /spec/template/spec/containers/0/env/1/valueFrom/configMapKeyRef/key
-                value: DB_PORT_STAGING
-              - op: replace
-                path: /spec/template/spec/containers/0/env/2/valueFrom/configMapKeyRef/key
-                value: DB_NAME_STAGING
-              - op: replace
-                path: /spec/template/spec/containers/0/env/3/valueFrom/secretKeyRef/name
-                value: $SECRET_NAME
-              - op: replace
-                path: /spec/template/spec/containers/0/env/4/valueFrom/secretKeyRef/name
-                value: $SECRET_NAME
-              - op: replace
-                path: /spec/template/spec/containers/0/env/5/valueFrom/secretKeyRef/name
-                value: $SECRET_NAME
-              - op: replace
-                path: /spec/template/spec/containers/0/env/6/valueFrom/secretKeyRef/name
-                value: $SECRET_NAME
-              - op: replace
-                path: /spec/template/spec/containers/0/env/7/valueFrom/secretKeyRef/name
-                value: $SECRET_NAME
-          - target:
-              kind: Ingress
-              name: $INGRESS_BASE_NAME # Target the original name
+              - {op: replace, path: /spec/template/spec/containers/0/image, value: "${{ env.DOCKER_IMAGE_NAME }}:$IMAGE_VERSION"}
+              - {op: add, path: /spec/template/spec/containers/0/envFrom/-, value: {secretRef: {name: $SECRET_NAME}}}
+              - {op: replace, path: /spec/template/spec/containers/0/env/0/valueFrom/configMapKeyRef/key, value: DB_HOST_STAGING}
+              - {op: replace, path: /spec/template/spec/containers/0/env/1/valueFrom/configMapKeyRef/key, value: DB_PORT_STAGING}
+              - {op: replace, path: /spec/template/spec/containers/0/env/2/valueFrom/configMapKeyRef/key, value: DB_NAME_STAGING}
+              - {op: replace, path: /spec/template/spec/containers/0/env/3/valueFrom/secretKeyRef/name, value: $SECRET_NAME}
+              - {op: replace, path: /spec/template/spec/containers/0/env/4/valueFrom/secretKeyRef/name, value: $SECRET_NAME}
+              - {op: replace, path: /spec/template/spec/containers/0/env/5/valueFrom/secretKeyRef/name, value: $SECRET_NAME}
+              - {op: replace, path: /spec/template/spec/containers/0/env/6/valueFrom/secretKeyRef/name, value: $SECRET_NAME}
+              - {op: replace, path: /spec/template/spec/containers/0/env/7/valueFrom/secretKeyRef/name, value: $SECRET_NAME}
+          - target: { kind: Ingress, name: $INGRESS_BASE_NAME }
             patch: |-
               - op: replace
                 path: /spec/rules
@@ -180,24 +168,24 @@ jobs:
                   - host: $STAGING_HOST
                     http:
                       paths:
-                      - path: /api # Changed for simplicity assuming app handles /api prefix
+                      - path: /api
                         pathType: Prefix
                         backend:
                           service:
-                            # Kustomize will apply namePrefix here automatically
-                            name: $SERVICE_BASE_NAME
+                            name: $SERVICE_BASE_NAME 
                             port:
                               name: http
         EOF_KUSTOMIZATION
 
-        echo "--- Generated $OVERLAY_DIR/kustomization.yaml ---"
-        cat $OVERLAY_DIR/kustomization.yaml
-        echo "--- Generated $OVERLAY_DIR/namespace.yaml ---"
-        cat $OVERLAY_DIR/namespace.yaml
+        echo "--- Contents of $NAMESPACE_FILE_PATH after creation ---"
+        cat "$NAMESPACE_FILE_PATH"
+        echo "--- Contents of $KUSTOMIZATION_FILE_PATH after creation ---"
+        cat "$KUSTOMIZATION_FILE_PATH"
+        echo "--- Listing contents of $FULL_OVERLAY_PATH before kustomize build ---"
+        ls -la "$FULL_OVERLAY_PATH"
         
-        echo "Applying K8s manifests to Staging from $OVERLAY_DIR..."
-        # IMPORTANT: Run kustomize build pointing to the directory containing the kustomization.yaml
-        kustomize build --load-restrictor LoadRestrictionsNone $OVERLAY_DIR | kubectl apply -f -
+        echo "Applying K8s manifests to Staging, building from $FULL_OVERLAY_PATH..."
+        kustomize build --load-restrictor LoadRestrictionsNone "$FULL_OVERLAY_PATH" | kubectl apply -f -
         echo "kubectl apply command finished."
 
     - name: Verify Staging deployment rollout
