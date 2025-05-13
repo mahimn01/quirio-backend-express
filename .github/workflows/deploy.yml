@@ -4,28 +4,32 @@ name: Deploy Backend to Kubernetes
 on:
   push:
     tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
-      - 'v[0-9]+.[0-9]+.[0-9]+-dev.[0-9]+'
-      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+'             # Matches stable releases like v1.0.0, v1.2.3
+      - 'v[0-9]+.[0-9]+.[0-9]+-dev.[0-9]+'  # Matches dev pre-releases like v1.0.0-dev.1
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'   # Matches release candidates like v1.0.0-rc.1
       - 'v[0-9]+.[0-9]+.[0-9]+-alpha.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to deploy (e.g., v1.1.0 or v1.0.0-dev.8). Leave blank to use latest commit on default branch for STAGING ONLY (not recommended for prod).'
-        required: false
-        default: ''
+        description: 'Tag to build manifests for (e.g., v1.1.0 or v1.0.0-dev.8). Required for manual run.'
+        required: true # Make it required for manual dispatch runs of this workflow.
+        type: string
 
 env:
   DOCKER_IMAGE_NAME: mahimn/quirio-backend-express
-  K8S_BASE_DIR: k8s # Renamed for clarity
-  CONFIGMAP_NAME: quirio-backend-config
+  K8S_BASE_DIR: k8s # Location of your base k8s manifests in the repo
 
 jobs:
-  deploy_staging:
-    name: Deploy to Staging
+  build_staging_manifests:
+    name: Build Staging Manifests (for Local Kind Apply)
     runs-on: ubuntu-latest
-    environment: staging
+    # environment: staging # Not strictly needed if only building artifacts and not deploying
+                          # But can be useful for scoping environment secrets if you add them later.
+
+    outputs:
+      manifest_artifact_name: ${{ steps.kustomize_build_staging.outputs.artifact_name }}
+      deployed_version: ${{ steps.get_version.outputs.VERSION }} # Pass the version out
 
     steps:
     - name: Determine Ref to Checkout
@@ -33,105 +37,71 @@ jobs:
       run: |
         if [[ -n "${{ github.event.inputs.tag }}" ]]; then
           echo "ref_to_checkout=refs/tags/${{ github.event.inputs.tag }}" >> $GITHUB_OUTPUT
-          echo "Using input tag: ${{ github.event.inputs.tag }}"
+          echo "Using input tag for checkout: ${{ github.event.inputs.tag }}"
         elif [[ $GITHUB_REF == refs/tags/* ]]; then
           echo "ref_to_checkout=${GITHUB_REF}" >> $GITHUB_OUTPUT
-          echo "Using triggered tag: ${GITHUB_REF}"
+          echo "Using triggered tag for checkout: ${GITHUB_REF}"
         else
-          echo "ref_to_checkout=${GITHUB_REF}" >> $GITHUB_OUTPUT # Default to GITHUB_REF (e.g. main for manual dispatch without input)
-          echo "Defaulting to GITHUB_REF: ${GITHUB_REF}"
+          echo "Error: This workflow expects to be triggered by a tag or a manual dispatch with a tag input."
+          echo "GITHUB_REF is ${GITHUB_REF}. Input tag is '${{ github.event.inputs.tag }}'."
+          exit 1
         fi
 
-    - name: Checkout Code
+    - name: Checkout Code at Tag
       uses: actions/checkout@v4
       with:
         ref: ${{ steps.checkout_ref.outputs.ref_to_checkout }}
-        fetch-depth: 0 # Important for checking out tags
-
-    # Debugging steps from before (can be kept or removed once stable)
-    - name: Display Ref and Directory
-      run: |
-        echo "Checked out ref: ${{ steps.checkout_ref.outputs.ref_to_checkout }}"
-        echo "Current working directory: $(pwd)"
-        ls -la
-        if [ -d "${{ env.K8S_BASE_DIR }}" ]; then ls -la ${{ env.K8S_BASE_DIR }}; fi
-        if [ -d "${{ env.K8S_BASE_DIR }}/overlays" ]; then ls -la ${{ env.K8S_BASE_DIR }}/overlays; fi
-        if [ -d "${{ env.K8S_BASE_DIR }}/overlays/staging" ]; then ls -la ${{ env.K8S_BASE_DIR }}/overlays/staging; fi
-
+        fetch-depth: 0 # Fetch all history to ensure tags are resolved
 
     - name: Set up Kustomize
       uses: imranismail/setup-kustomize@v2
 
-    # - name: Set up Kubeconfig for Staging
-    #   uses: azure/k8s-set-context@v4
-    #   with:
-    #     method: kubeconfig
-    #     kubeconfig: ${{ secrets.KUBE_CONFIG_DATA_STAGING }}
-
-    - name: Get Version from Ref
+    - name: Get Version from Tag Ref
       id: get_version
       run: |
-        REF_TO_CHECKOUT="${{ steps.checkout_ref.outputs.ref_to_checkout }}"
-        if [[ $REF_TO_CHECKOUT == refs/tags/* ]]; then
-          VERSION_FROM_TAG=${REF_TO_CHECKOUT#refs/tags/}
-          echo "VERSION=$VERSION_FROM_TAG" >> $GITHUB_OUTPUT
-          echo "Version from tag: $VERSION_FROM_TAG"
-        elif [[ -n "${{ github.event.inputs.tag }}" ]]; then # If input tag was provided directly without refs/tags/ prefix
-          echo "VERSION=${{ github.event.inputs.tag }}" >> $GITHUB_OUTPUT
-          echo "Version from input: ${{ github.event.inputs.tag }}"
-        else
-          # Fallback for branch pushes or manual dispatch without tag (less ideal for image tagging)
-          # You might want to use a commit SHA or a fixed 'dev' tag here for non-tag builds
-          SHORT_SHA=$(git rev-parse --short HEAD)
-          echo "VERSION=sha-$SHORT_SHA" >> $GITHUB_OUTPUT
-          echo "Version from SHA: sha-$SHORT_SHA"
-        fi
+        TAG_REF="${{ steps.checkout_ref.outputs.ref_to_checkout }}"
+        # Extracts 'vX.Y.Z' or 'vX.Y.Z-dev.N' from 'refs/tags/vX.Y.Z' etc.
+        VERSION_FROM_TAG=${TAG_REF#refs/tags/}
+        echo "VERSION=$VERSION_FROM_TAG" >> $GITHUB_OUTPUT
+        echo "Version derived from tag ref: $VERSION_FROM_TAG"
 
-    - name: Prepare Kustomize Overlay, Set Kubeconfig, and Apply for Staging
-      id: kustomize_apply_staging
+    - name: Prepare Kustomize Overlay and Build Staging Manifest
+      id: kustomize_build_staging
       env:
         STAGING_NAMESPACE: "quirio-backend-staging"
-        STAGING_HOST: "localhost"
+        STAGING_HOST: "localhost" # For Ingress host in the generated manifest
         DEPLOYMENT_BASE_NAME: "quirio-backend-app"
         SERVICE_BASE_NAME: "quirio-backend-service"
         INGRESS_BASE_NAME: "quirio-backend-ingress"
-        SECRET_NAME: "quirio-backend-secrets-staging"
+        SECRET_NAME: "quirio-backend-secrets-staging" # Name of the K8s secret you create in Kind
         IMAGE_VERSION: ${{ steps.get_version.outputs.VERSION }}
-        KUBE_CONFIG_BASE64: ${{ secrets.KUBE_CONFIG_DATA_STAGING }} # Pass the secret here
       run: |
-        echo "Preparing Kustomize overlay for Staging with image version: $IMAGE_VERSION"
-        REPO_ROOT_PATH=$(pwd)
-        BASE_K8S_PATH="$REPO_ROOT_PATH/${{ env.K8S_BASE_DIR }}"
-        OVERLAY_DIR_NAME="staging"
-        FULL_OVERLAY_PATH="$BASE_K8S_PATH/overlays/$OVERLAY_DIR_NAME"
+        echo "Preparing Kustomize overlay for Staging (local Kind) with image version: $IMAGE_VERSION"
+        OVERLAY_DIR="${{ env.K8S_BASE_DIR }}/overlays/staging"
 
-        if [ ! -d "$BASE_K8S_PATH/overlays" ]; then
-          echo "Error: Base directory $BASE_K8S_PATH/overlays not found from checkout!"
-          exit 1
+        if [ ! -d "$OVERLAY_DIR" ]; then
+          echo "Warning: Overlay directory $OVERLAY_DIR not found from checkout. Creating it."
+          echo "Ensure 'k8s/overlays/staging' (e.g. with a .gitkeep file) is committed to your repository."
+          mkdir -p $OVERLAY_DIR
         fi
-        mkdir -p "$FULL_OVERLAY_PATH"
-
-        echo "DEPLOYMENT_NAME=staging-$DEPLOYMENT_BASE_NAME" >> $GITHUB_OUTPUT
-        echo "NAMESPACE=$STAGING_NAMESPACE" >> $GITHUB_OUTPUT
-
-        NAMESPACE_FILE_PATH="$FULL_OVERLAY_PATH/namespace.yaml"
-        cat <<EOF_NS > "$NAMESPACE_FILE_PATH"
+        
+        # Create the overlay-specific namespace.yaml
+        cat <<EOF_NS > $OVERLAY_DIR/namespace.yaml
         apiVersion: v1
         kind: Namespace
         metadata:
           name: $STAGING_NAMESPACE
         EOF_NS
 
-        KUSTOMIZATION_FILE_PATH="$FULL_OVERLAY_PATH/kustomization.yaml"
-        cat <<EOF_KUSTOMIZATION > "$KUSTOMIZATION_FILE_PATH"
-        # ... (your kustomization.yaml content - looks good) ...
+        # Create the overlay kustomization.yaml
+        cat <<EOF_KUSTOMIZATION > $OVERLAY_DIR/kustomization.yaml
         apiVersion: kustomize.config.k8s.io/v1beta1
         kind: Kustomization
         namespace: $STAGING_NAMESPACE
         namePrefix: staging-
         resources:
-          - namespace.yaml 
-          - ../../configmap.yaml 
+          - namespace.yaml # Local to this overlay dir
+          - ../../configmap.yaml
           - ../../deployment.yaml
           - ../../service.yaml
           - ../../ingress.yaml
@@ -160,178 +130,73 @@ jobs:
                         pathType: Prefix
                         backend:
                           service:
-                            name: $SERVICE_BASE_NAME 
+                            name: $SERVICE_BASE_NAME
                             port:
                               name: http
         EOF_KUSTOMIZATION
-
-        echo "--- Generated $KUSTOMIZATION_FILE_PATH ---"
-        # cat "$KUSTOMIZATION_FILE_PATH" # Can be verbose, enable if needed
-
-        # --- MANUALLY SET UP KUBECONFIG ---
-        echo "Setting up KUBECONFIG..."
-        if [[ -z "$KUBE_CONFIG_BASE64" ]]; then
-          echo "Error: KUBE_CONFIG_DATA_STAGING secret is empty or not provided to KUBE_CONFIG_BASE64 env var."
-          exit 1
-        fi
-        KUBECONFIG_FILE_PATH="$(pwd)/staging_kubeconfig.yaml"
-        echo "$KUBE_CONFIG_BASE64" | base64 --decode > "$KUBECONFIG_FILE_PATH"
         
-        # Validate the decoded kubeconfig (optional but good for debug)
-        echo "--- Decoded Kubeconfig ($KUBECONFIG_FILE_PATH) ---"
-        cat "$KUBECONFIG_FILE_PATH"
-        echo "--- End Decoded Kubeconfig ---"
-        
-        # Check if kubectl can get version with this config
-        echo "Testing kubectl with generated kubeconfig..."
-        KUBECONFIG="$KUBECONFIG_FILE_PATH" kubectl version --client || (echo "kubectl version check failed!" && exit 1)
-        KUBECONFIG="$KUBECONFIG_FILE_PATH" kubectl config current-context || (echo "kubectl current-context check failed!" && exit 1)
-        
-        echo "Applying K8s manifests to Staging, building from $FULL_OVERLAY_PATH..."
-        KUBECONFIG="$KUBECONFIG_FILE_PATH" kustomize build --load-restrictor LoadRestrictionsNone "$FULL_OVERLAY_PATH" | KUBECONFIG="$KUBECONFIG_FILE_PATH" kubectl apply -f -
-        echo "kubectl apply command finished."
-        
-        rm -f "$KUBECONFIG_FILE_PATH" # Clean up temp kubeconfig
-        echo "Semantic-release script finished." # This echo is a bit misplaced, but ok
+        echo "Building K8s manifests for Staging from $OVERLAY_DIR..."
+        MANIFEST_FILENAME="staging-manifests-$IMAGE_VERSION.yaml"
+        kustomize build --load-restrictor LoadRestrictionsNone $OVERLAY_DIR -o $MANIFEST_FILENAME
+        echo "Staging manifests built into $MANIFEST_FILENAME"
+        echo "artifact_name=$MANIFEST_FILENAME" >> $GITHUB_OUTPUT # Output the generated filename for the artifact step
+        echo "manifest_path=$MANIFEST_FILENAME" >> $GITHUB_OUTPUT # Output the path for the artifact step
 
-    - name: Verify Staging deployment rollout
-      run: |
-        kubectl rollout status deployment/${{ steps.kustomize_apply_staging.outputs.DEPLOYMENT_NAME }} \
-          -n ${{ steps.kustomize_apply_staging.outputs.NAMESPACE }} \
-          --timeout=3m
-
-    - name: Apply K8s manifests to Staging
-      run: |
-        echo "Applying K8s manifests to Staging..."
-        kustomize build --load-restrictor LoadRestrictionsNone ${{ env.K8S_MANIFEST_DIR }}/overlays/staging | kubectl apply -f -
-        echo "kubectl apply command finished."
-
-    - name: Verify Staging deployment rollout
-      run: |
-        kubectl rollout status deployment/${{ steps.kustomize_staging.outputs.DEPLOYMENT_NAME }} \
-          -n ${{ steps.kustomize_staging.outputs.NAMESPACE }} \
-          --timeout=3m
-
-    # - name: Run Smoke Tests on Staging (Uncomment and implement)
-    #   run: |
-    #     # Add commands to test if your staging API (api.staging.yourdomain.com) is responding correctly
-    #     # curl -f https://api.staging.yourdomain.com/api/health
-    #     echo "Smoke tests passed for staging!"
-
-  deploy_production:
-    name: Deploy to Production
-    needs: deploy_staging # Production deployment depends on successful staging
-    runs-on: ubuntu-latest
-    environment: production # Links to GitHub Environment 'production' (can have manual approval)
-
-    steps:
-    - name: Checkout Code
-      uses: actions/checkout@v4
-
-    - name: Set up Kustomize
-      uses: imranismail/setup-kustomize@v2
-
-    - name: Set up Kubeconfig for Production
-      uses: azure/k8s-set-context@v4
+    - name: Upload Staging Manifest Artifact
+      uses: actions/upload-artifact@v4
       with:
-        method: kubeconfig
-        kubeconfig: ${{ secrets.KUBE_CONFIG_DATA_PRODUCTION }}
+        name: ${{ steps.kustomize_build_staging.outputs.artifact_name }}
+        path: ${{ steps.kustomize_build_staging.outputs.manifest_path }}
+        retention-days: 7 # Optional: how long to keep the artifact
 
-    - name: Get the version from the tag
-      id: get_version
-      run: echo "VERSION=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-
-    - name: Prepare Kustomization for Production
-      id: kustomize_prod
-      run: |
-        PROD_NAMESPACE="quirio-backend-production"
-        PROD_HOST="api.yourdomain.com" # CHANGE THIS
-        DEPLOYMENT_NAME="production-quirio-backend-app"
-        SERVICE_NAME="production-quirio-backend-service"
-        SECRET_NAME="quirio-backend-secrets-production"
-        IMAGE_TAG="${{ env.DOCKER_IMAGE_NAME }}:${{ steps.get_version.outputs.VERSION }}"
-
-        echo "NAMESPACE=${PROD_NAMESPACE}" >> $GITHUB_OUTPUT
-        echo "DEPLOYMENT_NAME=${DEPLOYMENT_NAME}" >> $GITHUB_OUTPUT
-
-        mkdir -p ${K8S_MANIFEST_DIR}/overlays/production
-        cat <<EOF > ${K8S_MANIFEST_DIR}/overlays/production/kustomization.yaml
-        apiVersion: kustomize.config.k8s.io/v1beta1
-        kind: Kustomization
-        namespace: \${PROD_NAMESPACE}
-        namePrefix: production-
-        resources:
-          - ../../namespace.yaml
-          - ../../configmap.yaml
-          - ../../deployment.yaml
-          - ../../service.yaml
-          - ../../ingress.yaml
-        patches:
-          - target:
-              kind: Deployment
-              name: quirio-backend-app
-            patch: |-
-              - op: replace
-                path: /spec/template/spec/containers/0/image
-                value: \${IMAGE_TAG}
-              - op: add
-                path: /spec/template/spec/containers/0/envFrom/-
-                value:
-                  secretRef:
-                    name: \${SECRET_NAME}
-              - op: replace
-                path: /spec/template/spec/containers/0/env/0/valueFrom/configMapKeyRef/key
-                value: DB_HOST_PRODUCTION
-              - op: replace
-                path: /spec/template/spec/containers/0/env/1/valueFrom/configMapKeyRef/key
-                value: DB_PORT_PRODUCTION
-              - op: replace
-                path: /spec/template/spec/containers/0/env/2/valueFrom/configMapKeyRef/key
-                value: DB_NAME_PRODUCTION
-              - op: replace
-                path: /spec/template/spec/containers/0/env/3/valueFrom/secretKeyRef/name
-                value: \${SECRET_NAME}
-              - op: replace
-                path: /spec/template/spec/containers/0/env/4/valueFrom/secretKeyRef/name
-                value: \${SECRET_NAME}
-              - op: replace
-                path: /spec/template/spec/containers/0/env/5/valueFrom/secretKeyRef/name
-                value: \${SECRET_NAME}
-              - op: replace
-                path: /spec/template/spec/containers/0/env/6/valueFrom/secretKeyRef/name
-                value: \${SECRET_NAME}
-              - op: replace
-                path: /spec/template/spec/containers/0/env/7/valueFrom/secretKeyRef/name
-                value: \${SECRET_NAME}
-          - target:
-              kind: Ingress
-              name: quirio-backend-ingress
-            patch: |-
-              - op: replace
-                path: /spec/rules
-                value:
-                  - host: \${PROD_HOST}
-                    http:
-                      paths:
-                      - path: /api(/|$)(.*)
-                        pathType: Prefix
-                        backend:
-                          service:
-                            name: \${SERVICE_NAME}
-                            port:
-                              name: http
-              # - op: replace # If using TLS
-              #   path: /spec/tls
-              #   value:
-              #     - hosts: [\${PROD_HOST}]
-              #       secretName: production-tls-secret # Example TLS secret name for production
-        EOF
-
-    - name: Apply K8s manifests to Production
-      run: kustomize build ${K8S_MANIFEST_DIR}/overlays/production | kubectl apply -f -
-
-    - name: Verify Production deployment rollout
-      run: |
-        kubectl rollout status deployment/${{ steps.kustomize_prod.outputs.DEPLOYMENT_NAME }} \
-          -n ${{ steps.kustomize_prod.outputs.NAMESPACE }} \
-          --timeout=5m
+  # --- Production Deployment to GKE (Commented Out - To Be Implemented Later) ---
+  # deploy_production:
+  #   name: Deploy to Production (GKE)
+  #   needs: build_staging_manifests # Or could be independent if different manifest build process
+  #   runs-on: ubuntu-latest
+  #   environment: production # Requires a 'production' environment in GitHub settings
+  #
+  #   # Add 'if' condition if you only want to deploy specific tags (e.g., non -dev tags) to production
+  #   # if: "!contains(needs.build_staging_manifests.outputs.deployed_version, '-dev')"
+  #
+  #   steps:
+  #   - name: Download Staging Manifest (Example - you might rebuild or use different manifests)
+  #     uses: actions/download-artifact@v4
+  #     with:
+  #       name: ${{ needs.build_staging_manifests.outputs.manifest_artifact_name }}
+  #       path: ./downloaded-manifests/
+  #
+  #   - name: Authenticate to Google Cloud
+  #     uses: 'google-github-actions/auth@v2'
+  #     with:
+  #       credentials_json: '${{ secrets.GCP_SA_KEY_PRODUCTION }}' # Needs a GCP Service Account key
+  #
+  #   - name: Set up GKE cluster credentials
+  #     uses: 'google-github-actions/get-gke-credentials@v2'
+  #     with:
+  #       cluster_name: 'your-gke-production-cluster-name' # CHANGE THIS
+  #       location: 'your-gke-production-cluster-location' # CHANGE THIS (e.g., us-central1)
+  #
+  #   - name: Prepare Kustomization for Production (or use Helm, etc.)
+  #     # This step would be similar to the staging kustomize prep,
+  #     # but using production-specific variables (PROD_NAMESPACE, PROD_HOST, etc.)
+  #     # and potentially different patches or base Kustomize overlays.
+  #     run: |
+  #       echo "Preparing Production Kustomization..."
+  #       # Example:
+  #       # PROD_NAMESPACE="quirio-backend-production"
+  #       # PROD_HOST="api.youractualdomain.com"
+  #       # IMAGE_TAG="${{ env.DOCKER_IMAGE_NAME }}:${{ needs.build_staging_manifests.outputs.deployed_version }}"
+  #       # ... (script to create production kustomization.yaml) ...
+  #       # kustomize build k8s/overlays/production -o production-manifests.yaml
+  #
+  #   - name: Deploy to GKE Production
+  #     run: |
+  #       echo "Deploying to GKE Production..."
+  #       # kubectl apply -f production-manifests.yaml # Or using the downloaded artifact path
+  #       echo "Production deployment manifests applied."
+  #
+  #   - name: Verify Production deployment rollout
+  #     run: |
+  #       echo "Verifying GKE Production rollout..."
+  #       # kubectl rollout status deployment/production-quirio-backend-app -n quirio-backend-production --timeout=5m
