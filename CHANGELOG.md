@@ -1,3 +1,10 @@
+# [1.8.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.7.0...v1.8.0) (2025-05-13)
+
+
+### Features
+
+* changed deploy.yml to be more local dev focused for now with commented prod workflow ([de644a8](https://github.com/mahimn01/quirio-backend-express/commit/de644a85e0a79019e0f3a0d29748afed5c0db584))
+
 # [1.7.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.6.0...v1.7.0) (2025-05-13)
 
 
