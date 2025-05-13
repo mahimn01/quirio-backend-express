@@ -62,11 +62,11 @@ jobs:
     - name: Set up Kustomize
       uses: imranismail/setup-kustomize@v2
 
-    - name: Set up Kubeconfig for Staging
-      uses: azure/k8s-set-context@v4
-      with:
-        method: kubeconfig
-        kubeconfig: ${{ secrets.KUBE_CONFIG_DATA_STAGING }}
+    # - name: Set up Kubeconfig for Staging
+    #   uses: azure/k8s-set-context@v4
+    #   with:
+    #     method: kubeconfig
+    #     kubeconfig: ${{ secrets.KUBE_CONFIG_DATA_STAGING }}
 
     - name: Get Version from Ref
       id: get_version
@@ -87,7 +87,7 @@ jobs:
           echo "Version from SHA: sha-$SHORT_SHA"
         fi
 
-    - name: Prepare Kustomize Overlay and Apply for Staging
+    - name: Prepare Kustomize Overlay, Set Kubeconfig, and Apply for Staging
       id: kustomize_apply_staging
       env:
         STAGING_NAMESPACE: "quirio-backend-staging"
@@ -97,35 +97,24 @@ jobs:
         INGRESS_BASE_NAME: "quirio-backend-ingress"
         SECRET_NAME: "quirio-backend-secrets-staging"
         IMAGE_VERSION: ${{ steps.get_version.outputs.VERSION }}
-        # K8S_BASE_DIR is from workflow env
+        KUBE_CONFIG_BASE64: ${{ secrets.KUBE_CONFIG_DATA_STAGING }} # Pass the secret here
       run: |
         echo "Preparing Kustomize overlay for Staging with image version: $IMAGE_VERSION"
-        # Construct full absolute path for clarity in debugging
         REPO_ROOT_PATH=$(pwd)
-        echo "Repository root path: $REPO_ROOT_PATH"
-        
-        BASE_K8S_PATH="$REPO_ROOT_PATH/${{ env.K8S_BASE_DIR }}" # e.g., /home/runner/work/.../k8s
-        OVERLAY_DIR_NAME="staging" # Just the subdir name
-        FULL_OVERLAY_PATH="$BASE_K8S_PATH/overlays/$OVERLAY_DIR_NAME" # e.g., /home/runner/work/.../k8s/overlays/staging
-
-        echo "Base K8s path: $BASE_K8S_PATH"
-        echo "Full Overlay path for Kustomize files: $FULL_OVERLAY_PATH"
+        BASE_K8S_PATH="$REPO_ROOT_PATH/${{ env.K8S_BASE_DIR }}"
+        OVERLAY_DIR_NAME="staging"
+        FULL_OVERLAY_PATH="$BASE_K8S_PATH/overlays/$OVERLAY_DIR_NAME"
 
         if [ ! -d "$BASE_K8S_PATH/overlays" ]; then
           echo "Error: Base directory $BASE_K8S_PATH/overlays not found from checkout!"
           exit 1
         fi
-        
         mkdir -p "$FULL_OVERLAY_PATH"
-        echo "Ensured directory $FULL_OVERLAY_PATH exists."
 
-        # Set outputs for deployment name
         echo "DEPLOYMENT_NAME=staging-$DEPLOYMENT_BASE_NAME" >> $GITHUB_OUTPUT
         echo "NAMESPACE=$STAGING_NAMESPACE" >> $GITHUB_OUTPUT
 
-        # Create the overlay-specific namespace.yaml
         NAMESPACE_FILE_PATH="$FULL_OVERLAY_PATH/namespace.yaml"
-        echo "Creating $NAMESPACE_FILE_PATH..."
         cat <<EOF_NS > "$NAMESPACE_FILE_PATH"
         apiVersion: v1
         kind: Namespace
@@ -133,10 +122,9 @@ jobs:
           name: $STAGING_NAMESPACE
         EOF_NS
 
-        # Create the overlay kustomization.yaml
         KUSTOMIZATION_FILE_PATH="$FULL_OVERLAY_PATH/kustomization.yaml"
-        echo "Creating $KUSTOMIZATION_FILE_PATH..."
         cat <<EOF_KUSTOMIZATION > "$KUSTOMIZATION_FILE_PATH"
+        # ... (your kustomization.yaml content - looks good) ...
         apiVersion: kustomize.config.k8s.io/v1beta1
         kind: Kustomization
         namespace: $STAGING_NAMESPACE
@@ -148,7 +136,7 @@ jobs:
           - ../../service.yaml
           - ../../ingress.yaml
         patches:
-          - target: { kind: Deployment, name: $DEPLOYMENT_BASE_NAME } # Using more standard YAML-like target
+          - target: { kind: Deployment, name: $DEPLOYMENT_BASE_NAME }
             patch: |-
               - {op: replace, path: /spec/template/spec/containers/0/image, value: "${{ env.DOCKER_IMAGE_NAME }}:$IMAGE_VERSION"}
               - {op: add, path: /spec/template/spec/containers/0/envFrom/-, value: {secretRef: {name: $SECRET_NAME}}}
@@ -177,16 +165,34 @@ jobs:
                               name: http
         EOF_KUSTOMIZATION
 
-        echo "--- Contents of $NAMESPACE_FILE_PATH after creation ---"
-        cat "$NAMESPACE_FILE_PATH"
-        echo "--- Contents of $KUSTOMIZATION_FILE_PATH after creation ---"
-        cat "$KUSTOMIZATION_FILE_PATH"
-        echo "--- Listing contents of $FULL_OVERLAY_PATH before kustomize build ---"
-        ls -la "$FULL_OVERLAY_PATH"
+        echo "--- Generated $KUSTOMIZATION_FILE_PATH ---"
+        # cat "$KUSTOMIZATION_FILE_PATH" # Can be verbose, enable if needed
+
+        # --- MANUALLY SET UP KUBECONFIG ---
+        echo "Setting up KUBECONFIG..."
+        if [[ -z "$KUBE_CONFIG_BASE64" ]]; then
+          echo "Error: KUBE_CONFIG_DATA_STAGING secret is empty or not provided to KUBE_CONFIG_BASE64 env var."
+          exit 1
+        fi
+        KUBECONFIG_FILE_PATH="$(pwd)/staging_kubeconfig.yaml"
+        echo "$KUBE_CONFIG_BASE64" | base64 --decode > "$KUBECONFIG_FILE_PATH"
+        
+        # Validate the decoded kubeconfig (optional but good for debug)
+        echo "--- Decoded Kubeconfig ($KUBECONFIG_FILE_PATH) ---"
+        cat "$KUBECONFIG_FILE_PATH"
+        echo "--- End Decoded Kubeconfig ---"
+        
+        # Check if kubectl can get version with this config
+        echo "Testing kubectl with generated kubeconfig..."
+        KUBECONFIG="$KUBECONFIG_FILE_PATH" kubectl version --client || (echo "kubectl version check failed!" && exit 1)
+        KUBECONFIG="$KUBECONFIG_FILE_PATH" kubectl config current-context || (echo "kubectl current-context check failed!" && exit 1)
         
         echo "Applying K8s manifests to Staging, building from $FULL_OVERLAY_PATH..."
-        kustomize build --load-restrictor LoadRestrictionsNone "$FULL_OVERLAY_PATH" | kubectl apply -f -
+        KUBECONFIG="$KUBECONFIG_FILE_PATH" kustomize build --load-restrictor LoadRestrictionsNone "$FULL_OVERLAY_PATH" | KUBECONFIG="$KUBECONFIG_FILE_PATH" kubectl apply -f -
         echo "kubectl apply command finished."
+        
+        rm -f "$KUBECONFIG_FILE_PATH" # Clean up temp kubeconfig
+        echo "Semantic-release script finished." # This echo is a bit misplaced, but ok
 
     - name: Verify Staging deployment rollout
       run: |
