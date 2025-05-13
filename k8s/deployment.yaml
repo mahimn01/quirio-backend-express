@@ -23,6 +23,8 @@ spec:
         app: quirio-backend
         tier: backend
     spec:
+      imagePullSecrets:
+      - name: my-dockerhub-creds # Must match the name of the K8s secret you created
       # serviceAccountName: <your-service-account> # If you need specific permissions for your pod
       automountServiceAccountToken: false # Best practice: disable if not explicitly needed
       securityContext: # Pod-level security context
