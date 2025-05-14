@@ -1,3 +1,10 @@
+# [1.11.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.10.0...v1.11.0) (2025-05-14)
+
+
+### Features
+
+* Add imagePullSecrets to deployment for private Docker Hub repo try 3 ([c2468f4](https://github.com/mahimn01/quirio-backend-express/commit/c2468f427633ea19b8fca4df0e8472c229999097))
+
 # [1.10.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.9.0...v1.10.0) (2025-05-14)
 
 
