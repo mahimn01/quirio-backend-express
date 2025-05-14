@@ -1,3 +1,10 @@
+# [1.12.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.11.0...v1.12.0) (2025-05-14)
+
+
+### Features
+
+* docker/build-push-action@v5 to build images for both linux/amd64 (for typical cloud deployments like GKE) AND linux/arm64 (for your local kind on ARM). ([8773e1d](https://github.com/mahimn01/quirio-backend-express/commit/8773e1d997d5bf3f7040ee7bb567dbb5af8477c5))
+
 # [1.11.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.10.0...v1.11.0) (2025-05-14)
 
 
