@@ -59,11 +59,29 @@ jobs:
     - name: Get Version from Tag Ref
       id: get_version
       run: |
-        TAG_REF="${{ steps.checkout_ref.outputs.ref_to_checkout }}"
-        # Extracts 'vX.Y.Z' or 'vX.Y.Z-dev.N' from 'refs/tags/vX.Y.Z' etc.
-        VERSION_FROM_TAG=${TAG_REF#refs/tags/}
-        echo "VERSION=$VERSION_FROM_TAG" >> $GITHUB_OUTPUT
-        echo "Version derived from tag ref: $VERSION_FROM_TAG"
+        TAG_REF_INPUT="${{ steps.checkout_ref.outputs.ref_to_checkout }}" # Use the determined ref
+        VERSION_NUMBER=""
+
+        if [[ $TAG_REF_INPUT == refs/tags/* ]]; then
+          # Extract from a full tag ref e.g., refs/tags/v1.10.0 -> 1.10.0
+          # or refs/tags/1.10.0 -> 1.10.0
+          RAW_TAG_NAME=${TAG_REF_INPUT#refs/tags/}
+          VERSION_NUMBER=${RAW_TAG_NAME#v} # Remove 'v' prefix if it exists
+          echo "Version from tag ref ($RAW_TAG_NAME): $VERSION_NUMBER"
+        elif [[ -n "${{ github.event.inputs.tag }}" ]]; then
+          # Extract from a direct tag input e.g., v1.10.0 -> 1.10.0
+          # or 1.10.0 -> 1.10.0
+          RAW_TAG_NAME="${{ github.event.inputs.tag }}"
+          VERSION_NUMBER=${RAW_TAG_NAME#v} # Remove 'v' prefix if it exists
+          echo "Version from workflow input tag ($RAW_TAG_NAME): $VERSION_NUMBER"
+        else
+          # Fallback for non-tag triggers (e.g., manual dispatch on a branch without tag input)
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          VERSION_NUMBER="sha-$SHORT_SHA"
+          echo "Version from commit SHA: $VERSION_NUMBER"
+        fi
+        
+        echo "VERSION=$VERSION_NUMBER" >> $GITHUB_OUTPUT
 
     - name: Prepare Kustomize Overlay and Build Staging Manifest
       id: kustomize_build_staging
