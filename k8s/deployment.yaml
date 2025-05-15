@@ -1,34 +1,33 @@
-# k8s/deployment.yaml
+# k8s/deployment.yaml (BASE FILE - CORRECTED)
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: quirio-backend-app # Base name, will be prefixed by Kustomize (e.g., staging-quirio-backend-app)
+  name: quirio-backend-app # Base name, Kustomize will prefix
   labels:
     app: quirio-backend
     tier: backend
 spec:
-  replicas: 2 # Production: consider 3 for higher availability
+  replicas: 2
   selector:
     matchLabels:
-      app: quirio-backend # Must match template labels
+      app: quirio-backend
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      maxSurge: 1 # Or 25%
-      maxUnavailable: 0 # Or 25% (but 0 ensures no downtime if new pods come up before old ones go down)
+      maxSurge: 1
+      maxUnavailable: 0
   template:
     metadata:
       labels:
         app: quirio-backend
         tier: backend
-        # Consider adding version label for easier rollbacks/identification
-        # version: placeholder-version # Will be patched by CD
+        # Kustomize will add/patch the 'version' label
     spec:
-      imagePullSecrets: # Only if your Docker image is private
-      - name: my-dockerhub-creds # Ensure this K8s secret exists in the namespace
+      imagePullSecrets: # Comment if your Docker image is public
+      - name: my-dockerhub-creds
       automountServiceAccountToken: false
-      serviceAccountName: quirio-backend-sa # Create a dedicated ServiceAccount
-      terminationGracePeriodSeconds: 60 # Give app time to shut down gracefully
+      serviceAccountName: quirio-backend-sa # Base name, Kustomize will prefix
+      terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true
         runAsUser: 1001
@@ -37,87 +36,39 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-      - name: quirio-backend-container
-        image: mahimn/quirio-backend-express:placeholder # Patched by CD
+      - name: quirio-backend-container # This name MUST match the container name targeted by env-patch.yaml
+        image: mahimn/quirio-backend-express:placeholder # Kustomize will patch this
         imagePullPolicy: Always
         securityContext:
           allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: true # Highly recommended
+          readOnlyRootFilesystem: true
           capabilities:
             drop: ["ALL"]
         ports:
         - name: http
-          containerPort: 8080 # Matches app's listening port (from ConfigMap PORT)
+          containerPort: 8080
           protocol: TCP
-        envFrom: # Common config for all environments
-        - configMapRef:
-            name: quirio-backend-config # Base name, Kustomize will prefix if necessary
-        # Secrets are added via Kustomize patch in deploy.yml (envFrom secretRef)
-        # Individual env vars below are for environment-specific selection from the common ConfigMap
-        # and for secret values if not using envFrom for secrets.
-        # The Kustomize patches in your deploy.yml target these by index.
-        env:
-          # Var 0: DB_HOST (key patched by CD)
-          - name: DB_HOST
-            valueFrom:
-              configMapKeyRef: { name: quirio-backend-config, key: "DB_HOST_STAGING" } # Default/placeholder, key patched
-          # Var 1: DB_PORT (key patched by CD)
-          - name: DB_PORT
-            valueFrom:
-              configMapKeyRef: { name: quirio-backend-config, key: "DB_PORT_STAGING" } # Default/placeholder, key patched
-          # Var 2: DB_NAME (key patched by CD)
-          - name: DB_NAME
-            valueFrom:
-              configMapKeyRef: { name: quirio-backend-config, key: "DB_NAME_STAGING" } # Default/placeholder, key patched
-          
-          # Var 3: DB_USERNAME (secret name patched by CD)
-          - name: DB_USERNAME
-            valueFrom:
-              secretKeyRef: { name: "quirio-backend-secrets-staging", key: DB_USERNAME } # Default/placeholder name, patched
-          # Var 4: DB_PASSWORD (secret name patched by CD)
-          - name: DB_PASSWORD
-            valueFrom:
-              secretKeyRef: { name: "quirio-backend-secrets-staging", key: DB_PASSWORD } # Default/placeholder name, patched
-          # Var 5: JWT_SECRET (secret name patched by CD)
-          - name: JWT_SECRET
-            valueFrom:
-              secretKeyRef: { name: "quirio-backend-secrets-staging", key: JWT_SECRET } # Default/placeholder name, patched
-          # Var 6: ENCRYPTION_SECRET (secret name patched by CD)
-          - name: ENCRYPTION_SECRET
-            valueFrom:
-              secretKeyRef: { name: "quirio-backend-secrets-staging", key: ENCRYPTION_SECRET } # Default/placeholder name, patched
-          # Var 7: REFRESH_TOKEN_SECRET (secret name patched by CD)
-          - name: REFRESH_TOKEN_SECRET
-            valueFrom:
-              secretKeyRef: { name: "quirio-backend-secrets-staging", key: REFRESH_TOKEN_SECRET } # Default/placeholder name, patched
-
-          # --- Additional Secrets (ensure these are in your K8s secret object and deploy.yml patch) ---
-          - name: ANTHROPIC_API_KEY
-            valueFrom:
-              secretKeyRef: { name: "quirio-backend-secrets-staging", key: ANTHROPIC_API_KEY } # Patched
-          - name: QDRANT_URL # If sensitive or varies often per env
-            valueFrom:
-              secretKeyRef: { name: "quirio-backend-secrets-staging", key: QDRANT_URL } # Patched
-          - name: QDRANT_API_KEY
-            valueFrom:
-              secretKeyRef: { name: "quirio-backend-secrets-staging", key: QDRANT_API_KEY } # Patched
-          - name: UNSTRUCTURED_API_KEY
-            valueFrom:
-              secretKeyRef: { name: "quirio-backend-secrets-staging", key: UNSTRUCTURED_API_KEY } # Patched
-          # Add other sensitive env vars here, ensure they are patched by deploy.yml Kustomize
+        # The 'envFrom' for ConfigMap and 'envFrom' for Secret,
+        # and the 'env' list for ConfigMap values will be entirely populated by Kustomize patches.
+        # This base 'env' section can be left empty or minimal.
+        # If your env-patch.yaml (generated by deploy.yml) correctly targets this container
+        # to add ConfigMap values, and the inline Kustomize patch adds the Secret via envFrom,
+        # this base 'env' section can be empty.
+        env: [] # Or remove the 'env:' key entirely if Kustomize adds everything needed.
+                 # Keeping it as 'env: []' is safe.
 
         resources:
           requests:
-            memory: "384Mi" # Increased slightly from 256Mi
-            cpu: "300m"    # Increased slightly from 250m
+            memory: "384Mi"
+            cpu: "300m"
           limits:
-            memory: "768Mi" # Increased slightly from 512Mi
-            cpu: "750m"    # Increased slightly from 500m
+            memory: "768Mi"
+            cpu: "750m"
         readinessProbe:
           httpGet:
-            path: /api/health # Ensure this endpoint exists and indicates readiness
+            path: /api/health
             port: http
-          initialDelaySeconds: 30 # Allow more time for app start, esp. with DB
+          initialDelaySeconds: 30
           periodSeconds: 15
           timeoutSeconds: 5
           failureThreshold: 3
@@ -126,26 +77,25 @@ spec:
           httpGet:
             path: /api/health
             port: http
-          initialDelaySeconds: 60 # Allow more time
+          initialDelaySeconds: 60
           periodSeconds: 30
           timeoutSeconds: 5
-          failureThreshold: 5 # More tolerant for liveness
+          failureThreshold: 5 # Increased from 3 for more tolerance
         volumeMounts:
         - name: tmpfs-uploads
           mountPath: /app/uploads
-          # readOnly: false # Implied
         - name: tmpfs-logs
           mountPath: /app/logs
-        - name: data-storage # Renamed for clarity, maps to /app/data
+        - name: data-storage
           mountPath: /app/data
-        - name: tmp-storage # For /app/tmp
+        - name: tmp-storage
           mountPath: /app/tmp
       volumes:
       - name: tmpfs-uploads
         emptyDir: {}
       - name: tmpfs-logs
         emptyDir: {}
-      - name: data-storage # Correctly named volume for /app/data
-        emptyDir: {} # Ephemeral. For persistent, use PersistentVolumeClaim
+      - name: data-storage
+        emptyDir: {}
       - name: tmp-storage
         emptyDir: {}
