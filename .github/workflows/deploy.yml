@@ -388,7 +388,7 @@ jobs:
                       - secretRef:
                           name: $K8S_SECRET_OBJECT_NAME_FINAL
                     env: # This will be populated by the loop above
-$(echo -e "$ENV_PATCH_YAML")
+        $(echo -e "$ENV_PATCH_YAML")
           - |-
             apiVersion: networking.k8s.io/v1
             kind: Ingress
