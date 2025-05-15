@@ -1,3 +1,10 @@
+# [1.15.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.14.0...v1.15.0) (2025-05-15)
+
+
+### Features
+
+* removed gke portion from deploy.yml temporarily to test staging only ([72b7e5a](https://github.com/mahimn01/quirio-backend-express/commit/72b7e5af37dd1fb6665d741487e2a968c08105cc))
+
 # [1.14.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.13.1...v1.14.0) (2025-05-15)
 
 
