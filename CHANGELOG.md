@@ -1,3 +1,10 @@
+## [1.15.1](https://github.com/mahimn01/quirio-backend-express/compare/v1.15.0...v1.15.1) (2025-05-15)
+
+
+### Bug Fixes
+
+* edited deploy.yml to find staging artifact error ([6968a5c](https://github.com/mahimn01/quirio-backend-express/commit/6968a5c6fa897b463a74748c0d2a169433456a47))
+
 # [1.15.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.14.0...v1.15.0) (2025-05-15)
 
 
