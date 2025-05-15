@@ -104,7 +104,7 @@ jobs:
           # Staging GSM Secret Versions
           echo "GSM_DB_USERNAME_VER=${{ secrets.GCP_STAGING_SECRET_DB_USER_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_DB_PASSWORD_VER=${{ secrets.GCP_STAGING_SECRET_DB_PASS_VER }}" >> $GITHUB_OUTPUT
-          echo "GSM_DATABASE_URL_VER=${{ secrets.GCP_STAGING_SECRET_DATABASE_URL_VER }}" >> $GITHUB_OUTPUT
+          # echo "GSM_DATABASE_URL_VER=${{ secrets.GCP_STAGING_SECRET_DATABASE_URL_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_JWT_SECRET_VER=${{ secrets.GCP_STAGING_SECRET_JWT_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_REFRESH_TOKEN_SECRET_VER=${{ secrets.GCP_STAGING_SECRET_REFRESH_TOKEN_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_ENCRYPTION_SECRET_VER=${{ secrets.GCP_STAGING_SECRET_ENCRYPTION_VER }}" >> $GITHUB_OUTPUT
@@ -132,21 +132,21 @@ jobs:
           echo "GSM_DB_USERNAME_VER=${{ secrets.GCP_PROD_SECRET_DB_USER_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_DB_PASSWORD_VER=${{ secrets.GCP_PROD_SECRET_DB_PASS_VER }}" >> $GITHUB_OUTPUT
           # ... (Repeat for ALL secrets using _PROD_ versions from GitHub Secrets) ...
-          echo "GSM_DATABASE_URL_VER=${{ secrets.GCP_PROD_SECRET_DATABASE_URL_VER }}" >> $GITHUB_OUTPUT
+          # echo "GSM_DATABASE_URL_VER=${{ secrets.GCP_PROD_SECRET_DATABASE_URL_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_JWT_SECRET_VER=${{ secrets.GCP_PROD_SECRET_JWT_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_REFRESH_TOKEN_SECRET_VER=${{ secrets.GCP_PROD_SECRET_REFRESH_TOKEN_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_ENCRYPTION_SECRET_VER=${{ secrets.GCP_PROD_SECRET_ENCRYPTION_VER }}" >> $GITHUB_OUTPUT
-          echo "GSM_RIVULET_AI_API_KEY_VER=${{ secrets.GCP_PROD_SECRET_RIVULET_AI_API_KEY_VER }}" >> $GITHUB_OUTPUT
-          echo "GSM_AWS_ACCESS_KEY_ID_VER=${{ secrets.GCP_PROD_SECRET_AWS_ACCESS_KEY_ID_VER }}" >> $GITHUB_OUTPUT
-          echo "GSM_AWS_SECRET_ACCESS_KEY_VER=${{ secrets.GCP_PROD_SECRET_AWS_SECRET_ACCESS_KEY_VER }}" >> $GITHUB_OUTPUT
+          # echo "GSM_RIVULET_AI_API_KEY_VER=${{ secrets.GCP_PROD_SECRET_RIVULET_AI_API_KEY_VER }}" >> $GITHUB_OUTPUT
+          # echo "GSM_AWS_ACCESS_KEY_ID_VER=${{ secrets.GCP_PROD_SECRET_AWS_ACCESS_KEY_ID_VER }}" >> $GITHUB_OUTPUT
+          # echo "GSM_AWS_SECRET_ACCESS_KEY_VER=${{ secrets.GCP_PROD_SECRET_AWS_SECRET_ACCESS_KEY_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_EMAIL_PASS_VER=${{ secrets.GCP_PROD_SECRET_EMAIL_PASS_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_OPENAI_API_KEY_VER=${{ secrets.GCP_PROD_SECRET_OPENAI_API_KEY_VER }}" >> $GITHUB_OUTPUT
-          echo "GSM_OPENAI_ASSISTANT_ID_VER=${{ secrets.GCP_PROD_SECRET_OPENAI_ASSISTANT_ID_VER }}" >> $GITHUB_OUTPUT
+          # echo "GSM_OPENAI_ASSISTANT_ID_VER=${{ secrets.GCP_PROD_SECRET_OPENAI_ASSISTANT_ID_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_PROPERTY_API_TOKEN_VER=${{ secrets.GCP_PROD_SECRET_PROPERTY_API_TOKEN_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_QDRANT_API_KEY_VER=${{ secrets.GCP_PROD_SECRET_QDRANT_API_KEY_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_QDRANT_URL_VER=${{ secrets.GCP_PROD_SECRET_QDRANT_URL_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_GITHUB_TOKEN_VER=${{ secrets.GCP_PROD_SECRET_GITHUB_TOKEN_VER }}" >> $GITHUB_OUTPUT
-          echo "GSM_ATTOM_API_KEY_VER=${{ secrets.GCP_PROD_SECRET_ATTOM_API_KEY_VER }}" >> $GITHUB_OUTPUT
+          # echo "GSM_ATTOM_API_KEY_VER=${{ secrets.GCP_PROD_SECRET_ATTOM_API_KEY_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_ANTHROPIC_API_KEY_VER=${{ secrets.GCP_PROD_SECRET_ANTHROPIC_API_KEY_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_UNSTRUCTURED_API_KEY_VER=${{ secrets.GCP_PROD_SECRET_UNSTRUCTURED_API_KEY_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_TAVILY_API_KEY_VER=${{ secrets.GCP_PROD_SECRET_TAVILY_API_KEY_VER }}" >> $GITHUB_OUTPUT
@@ -171,21 +171,21 @@ jobs:
         # Pass ALL GSM_..._VER outputs from set_env_vars
         GSM_DB_USERNAME_VER: ${{ steps.set_env_vars.outputs.GSM_DB_USERNAME_VER }}
         GSM_DB_PASSWORD_VER: ${{ steps.set_env_vars.outputs.GSM_DB_PASSWORD_VER }}
-        GSM_DATABASE_URL_VER: ${{ steps.set_env_vars.outputs.GSM_DATABASE_URL_VER }}
+        # GSM_DATABASE_URL_VER: ${{ steps.set_env_vars.outputs.GSM_DATABASE_URL_VER }}
         GSM_JWT_SECRET_VER: ${{ steps.set_env_vars.outputs.GSM_JWT_SECRET_VER }}
         GSM_REFRESH_TOKEN_SECRET_VER: ${{ steps.set_env_vars.outputs.GSM_REFRESH_TOKEN_SECRET_VER }}
         GSM_ENCRYPTION_SECRET_VER: ${{ steps.set_env_vars.outputs.GSM_ENCRYPTION_SECRET_VER }}
-        GSM_RIVULET_AI_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_RIVULET_AI_API_KEY_VER }}
-        GSM_AWS_ACCESS_KEY_ID_VER: ${{ steps.set_env_vars.outputs.GSM_AWS_ACCESS_KEY_ID_VER }}
-        GSM_AWS_SECRET_ACCESS_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_AWS_SECRET_ACCESS_KEY_VER }}
+        # GSM_RIVULET_AI_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_RIVULET_AI_API_KEY_VER }}
+        # GSM_AWS_ACCESS_KEY_ID_VER: ${{ steps.set_env_vars.outputs.GSM_AWS_ACCESS_KEY_ID_VER }}
+        # GSM_AWS_SECRET_ACCESS_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_AWS_SECRET_ACCESS_KEY_VER }}
         GSM_EMAIL_PASS_VER: ${{ steps.set_env_vars.outputs.GSM_EMAIL_PASS_VER }}
         GSM_OPENAI_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_OPENAI_API_KEY_VER }}
-        GSM_OPENAI_ASSISTANT_ID_VER: ${{ steps.set_env_vars.outputs.GSM_OPENAI_ASSISTANT_ID_VER }}
+        # GSM_OPENAI_ASSISTANT_ID_VER: ${{ steps.set_env_vars.outputs.GSM_OPENAI_ASSISTANT_ID_VER }}
         GSM_PROPERTY_API_TOKEN_VER: ${{ steps.set_env_vars.outputs.GSM_PROPERTY_API_TOKEN_VER }}
         GSM_QDRANT_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_QDRANT_API_KEY_VER }}
         GSM_QDRANT_URL_VER: ${{ steps.set_env_vars.outputs.GSM_QDRANT_URL_VER }}
         GSM_GITHUB_TOKEN_VER: ${{ steps.set_env_vars.outputs.GSM_GITHUB_TOKEN_VER }}
-        GSM_ATTOM_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_ATTOM_API_KEY_VER }}
+        # GSM_ATTOM_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_ATTOM_API_KEY_VER }}
         GSM_ANTHROPIC_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_ANTHROPIC_API_KEY_VER }}
         GSM_UNSTRUCTURED_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_UNSTRUCTURED_API_KEY_VER }}
         GSM_TAVILY_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_TAVILY_API_KEY_VER }}
@@ -245,25 +245,51 @@ jobs:
     #     cluster_name: ${{ (steps.checkout_info.outputs.TARGET_ENV == 'production' && secrets.GKE_PROD_CLUSTER_NAME) || (steps.checkout_info.outputs.TARGET_ENV == 'staging' && secrets.GKE_STAGING_CLUSTER_NAME) || 'your-default-cluster' }}
     #     location: ${{ (steps.checkout_info.outputs.TARGET_ENV == 'production' && secrets.GKE_PROD_CLUSTER_LOCATION) || (steps.checkout_info.outputs.TARGET_ENV == 'staging' && secrets.GKE_STAGING_CLUSTER_LOCATION) || 'your-default-location' }}
 
-    - name: Create/Update Kubernetes Secret Object
+    - name: Create Kubernetes Secret YAML Artifact
+      id: create_k8s_secret_yaml # Kept the ID from previous version
       env:
         TARGET_ENV: ${{ steps.checkout_info.outputs.TARGET_ENV }}
         NAMESPACE: ${{ steps.set_env_vars.outputs.NAMESPACE }}
         K8S_SECRET_NAME_BASE: ${{ steps.set_env_vars.outputs.SECRET_K8S_NAME_BASE }}
-        K8S_SECRET_ARGS: ${{ steps.prepare_k8s_secrets.outputs.k8s_secret_args }}
+        K8S_SECRET_DATA_BLOCK: ${{ steps.prepare_k8s_secrets_data.outputs.k8s_secret_data_block }} # This was the output from the previous step
       run: |
         K8S_SECRET_FULL_NAME="${TARGET_ENV}-${K8S_SECRET_NAME_BASE}"
-        echo "Managing Kubernetes Secret: $K8S_SECRET_FULL_NAME in namespace $NAMESPACE"
-        kubectl create namespace $NAMESPACE --dry-run=client -o yaml | kubectl apply -f -
-        kubectl delete secret $K8S_SECRET_FULL_NAME -n $NAMESPACE --ignore-not-found=true
-        if [[ -z "$K8S_SECRET_ARGS" ]]; then
-          echo "No secret arguments prepared. Skipping K8s secret creation for $K8S_SECRET_FULL_NAME."
+        SECRET_YAML_FILENAME="${TARGET_ENV}-secret-object.yaml" # e.g., staging-secret-object.yaml
+        
+        echo "Preparing K8s Secret YAML: $SECRET_YAML_FILENAME for $K8S_SECRET_FULL_NAME in namespace $NAMESPACE"
+
+        # Check if there's any data to put in the secret
+        if [[ -z "$K8S_SECRET_DATA_BLOCK" || "$K8S_SECRET_DATA_BLOCK" == $'\n' ]]; then
+          echo "No secret data prepared. Skipping K8s Secret YAML file creation for $K8S_SECRET_FULL_NAME."
+          # Set outputs to indicate no artifact
+          echo "artifact_name=" >> $GITHUB_OUTPUT
+          echo "artifact_path=" >> $GITHUB_OUTPUT
         else
-          echo "Creating Kubernetes secret $K8S_SECRET_FULL_NAME with args: $K8S_SECRET_ARGS"
-          eval "kubectl create secret generic $K8S_SECRET_FULL_NAME -n $NAMESPACE $K8S_SECRET_ARGS"
-          echo "Kubernetes secret $K8S_SECRET_FULL_NAME created/updated."
+          echo "Creating Kubernetes Secret YAML file: $SECRET_YAML_FILENAME"
+          # The -e for echo is important to interpret the escaped newlines from K8S_SECRET_DATA_BLOCK
+          cat <<EOF_SECRET > $SECRET_YAML_FILENAME
+        apiVersion: v1
+        kind: Secret
+        metadata:
+          name: $K8S_SECRET_FULL_NAME
+          namespace: $NAMESPACE # The namespace where this secret will be applied
+        type: Opaque
+        data:
+        $(echo -e "$K8S_SECRET_DATA_BLOCK")
+        EOF_SECRET
+          cat $SECRET_YAML_FILENAME # Output the content for verification in logs
+          echo "Kubernetes Secret YAML $SECRET_YAML_FILENAME created."
+          echo "artifact_name=$SECRET_YAML_FILENAME" >> $GITHUB_OUTPUT
+          echo "artifact_path=$SECRET_YAML_FILENAME" >> $GITHUB_OUTPUT
         fi
-        rm -f /tmp/*.txt # Clean up temp files
+
+    - name: Upload K8s Secret YAML Artifact
+      if: steps.create_k8s_secret_yaml.outputs.artifact_name != '' # Only upload if file was created
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.create_k8s_secret_yaml.outputs.artifact_name }}
+        path: ${{ steps.create_k8s_secret_yaml.outputs.artifact_path }}
+        retention-days: 7
 
     - name: Prepare Kustomize Overlay and Build Manifest
       id: kustomize_build
