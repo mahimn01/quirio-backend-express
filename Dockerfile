@@ -65,6 +65,8 @@ RUN addgroup --system --gid ${APP_GROUP_GID} appgroup && \
 
 RUN mkdir -p /app/logs && chown -R appuser:appgroup /app/logs
 RUN mkdir -p /app/uploads && chown -R appuser:appgroup /app/uploads
+RUN mkdir -p /app/data && chown -R appuser:appgroup /app/data
+# RUN mkdir -p /app/tmp && chown -R appuser:appgroup /app/tmp
 
 # Copy package.json and package-lock.json from the builder stage explicitly
 COPY --from=builder --chown=appuser:appgroup /usr/src/app/package.json /app/package.json

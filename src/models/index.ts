@@ -12,13 +12,13 @@ import { Message, MessageStatus, initMessageModel } from './message.model';
 
 const env = process.env.NODE_ENV || 'development';
 console.log('Current NODE_ENV:', env);
-const dbConfig = config[env];
+const appConfig = config[env];
 
-console.log('Using database configuration:', dbConfig);
+console.log('Using database configuration:', appConfig.db);
 
 // Initialize the Sequelize instance
 const sequelize = new Sequelize({
-  ...dbConfig,
+  ...appConfig.db,
   models: [User, Home, Client, Document, ClientSuggestedHomes, Settings], // Only include models that are compatible
 });
 
