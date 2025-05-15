@@ -213,21 +213,21 @@ jobs:
         # Fetch ALL sensitive secrets
         fetch_secret "GSM_DB_USERNAME_VER" "DB_USERNAME"
         fetch_secret "GSM_DB_PASSWORD_VER" "DB_PASSWORD"
-        fetch_secret "GSM_DATABASE_URL_VER" "DATABASE_URL"
+        # fetch_secret "GSM_DATABASE_URL_VER" "DATABASE_URL"
         fetch_secret "GSM_JWT_SECRET_VER" "JWT_SECRET"
         fetch_secret "GSM_REFRESH_TOKEN_SECRET_VER" "REFRESH_TOKEN_SECRET"
         fetch_secret "GSM_ENCRYPTION_SECRET_VER" "ENCRYPTION_SECRET"
-        fetch_secret "GSM_RIVULET_AI_API_KEY_VER" "RIVULET_AI_API_KEY"
-        fetch_secret "GSM_AWS_ACCESS_KEY_ID_VER" "AWS_ACCESS_KEY_ID"
-        fetch_secret "GSM_AWS_SECRET_ACCESS_KEY_VER" "AWS_SECRET_ACCESS_KEY"
+        # fetch_secret "GSM_RIVULET_AI_API_KEY_VER" "RIVULET_AI_API_KEY"
+        # fetch_secret "GSM_AWS_ACCESS_KEY_ID_VER" "AWS_ACCESS_KEY_ID"
+        # fetch_secret "GSM_AWS_SECRET_ACCESS_KEY_VER" "AWS_SECRET_ACCESS_KEY"
         fetch_secret "GSM_EMAIL_PASS_VER" "EMAIL_PASS"
         fetch_secret "GSM_OPENAI_API_KEY_VER" "OPENAI_API_KEY"
-        fetch_secret "GSM_OPENAI_ASSISTANT_ID_VER" "OPENAI_ASSISTANT_ID"
+        # fetch_secret "GSM_OPENAI_ASSISTANT_ID_VER" "OPENAI_ASSISTANT_ID"
         fetch_secret "GSM_PROPERTY_API_TOKEN_VER" "PROPERTY_API_TOKEN"
         fetch_secret "GSM_QDRANT_API_KEY_VER" "QDRANT_API_KEY"
         fetch_secret "GSM_QDRANT_URL_VER" "QDRANT_URL" # If considered sensitive
         fetch_secret "GSM_GITHUB_TOKEN_VER" "GITHUB_TOKEN"
-        fetch_secret "GSM_ATTOM_API_KEY_VER" "ATTOM_API_KEY"
+        # fetch_secret "GSM_ATTOM_API_KEY_VER" "ATTOM_API_KEY"
         fetch_secret "GSM_ANTHROPIC_API_KEY_VER" "ANTHROPIC_API_KEY"
         fetch_secret "GSM_UNSTRUCTURED_API_KEY_VER" "UNSTRUCTURED_API_KEY"
         fetch_secret "GSM_TAVILY_API_KEY_VER" "TAVILY_API_KEY"
@@ -296,94 +296,62 @@ jobs:
       env:
         TARGET_ENV: ${{ steps.checkout_info.outputs.TARGET_ENV }}
         NAMESPACE: ${{ steps.set_env_vars.outputs.NAMESPACE }}
-        K8S_HOST_URL_ENV: ${{ steps.set_env_vars.outputs.K8S_HOST_URL }} # Renamed from K8S_HOST
+        K8S_HOST_URL_ENV: ${{ steps.set_env_vars.outputs.K8S_HOST_URL }}
         IMAGE_TAG: ${{ steps.get_version.outputs.VERSION }}
-        # Base names
         DEPLOYMENT_BASE_NAME: ${{ steps.set_env_vars.outputs.DEPLOYMENT_BASE_NAME }}
         SERVICE_BASE_NAME: ${{ steps.set_env_vars.outputs.SERVICE_BASE_NAME }}
         INGRESS_BASE_NAME: ${{ steps.set_env_vars.outputs.INGRESS_BASE_NAME }}
         CONFIGMAP_BASE_NAME: ${{ steps.set_env_vars.outputs.CONFIGMAP_BASE_NAME }}
         SERVICEACCOUNT_BASE_NAME: ${{ steps.set_env_vars.outputs.SERVICEACCOUNT_BASE_NAME }}
-        # Final K8s Secret object name
         K8S_SECRET_OBJECT_NAME_FINAL: ${{ steps.checkout_info.outputs.TARGET_ENV }}-${{ steps.set_env_vars.outputs.SECRET_K8S_NAME_BASE }}
-        # ConfigMap key suffix (_STAGING or _PRODUCTION)
         CM_KEY_SUFFIX: ${{ steps.set_env_vars.outputs.CM_KEY_SUFFIX }}
       run: |
         OVERLAY_DIR="${{ env.K8S_BASE_DIR }}/overlays/$TARGET_ENV"
         mkdir -p $OVERLAY_DIR
         KUSTOMIZED_CONFIGMAP_NAME="${TARGET_ENV}-${CONFIGMAP_BASE_NAME}"
+        ENV_PATCH_FILENAME="env-patch.yaml" # Name of the separate patch file
 
-        # Define the env vars to map from ConfigMap
-        # This helps keep the Kustomization YAML cleaner
+        # Create the separate environment variable patch file
+        echo "apiVersion: apps/v1" > $OVERLAY_DIR/$ENV_PATCH_FILENAME
+        echo "kind: Deployment" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
+        echo "metadata:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
+        echo "  name: $DEPLOYMENT_BASE_NAME" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME # Kustomize will prefix this
+        echo "spec:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
+        echo "  template:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
+        echo "    spec:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
+        echo "      containers:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
+        echo "      - name: quirio-backend-container" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME # Must match name in base deployment
+        echo "        env:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
+
         CONFIGMAP_ENV_VARS_TO_MAP=(
-          "DB_HOST"
-          "DB_PORT"
-          "DB_NAME"
-          "DB_SSL_REQUIRE"
-          "DB_SSL_REJECT_UNAUTHORIZED"
-          "FILE_STORAGE_PROVIDER"
-          "AWS_S3_BUCKET"
-          "EMAIL_SERVICE"
-          "EMAIL_HOST"
-          "EMAIL_PORT"
-          "EMAIL_USER"
-          "PROPERTY_API_BASE_URL"
-          "ENABLE_PROPERTY_DATA_TOOL"
-          "ENABLE_PROPERTY_DATA_ENRICHMENT"
-          "FRONTEND_URL"
-          "QDRANT_COLLECTION"
-          "ATTOM_API_BASE_URL"
-          "SYSTEM_USER_ID"
-          # Common vars from base configmap (will be prefixed by Kustomize)
-          # these are not suffixed with _STAGING/_PRODUCTION in the k8s/configmap.yaml
-          "NODE_ENV"
-          "PORT"
-          "FORCE_DB_SYNC"
-          "JWT_EXPIRATION"
-          "APPLY_ENCRYPTION"
-          "OPENAI_EMBEDDING_MODEL"
-          "DOCUMENTS_DIRECTORY"
-          "TEMP_DIR"
-          "CLAUDE_MODEL"
-          "CLAUDE_MODEL_FAST"
-          "CLAUDE_MAX_TOKENS"
-          "DEFAULT_DOCUMENTS_ENABLED"
-          "DEFAULT_DOCUMENTS_DIR"
-          "UNSTRUCTURED_API_URL"
-          "ENABLE_METADATA_ENHANCEMENT"
-          "FALLBACK_TO_PDFJS"
-          "FALLBACK_TO_BASIC_PARSING"
+          "DB_HOST" "DB_PORT" "DB_NAME" "DB_SSL_REQUIRE" "DB_SSL_REJECT_UNAUTHORIZED"
+          "FILE_STORAGE_PROVIDER" "AWS_S3_BUCKET" "EMAIL_SERVICE" "EMAIL_HOST" "EMAIL_PORT" "EMAIL_USER"
+          "PROPERTY_API_BASE_URL" "ENABLE_PROPERTY_DATA_TOOL" "ENABLE_PROPERTY_DATA_ENRICHMENT"
+          "FRONTEND_URL" "QDRANT_COLLECTION" "ATTOM_API_BASE_URL" "SYSTEM_USER_ID"
+          "NODE_ENV" "PORT" "FORCE_DB_SYNC" "JWT_EXPIRATION" "APPLY_ENCRYPTION"
+          "OPENAI_EMBEDDING_MODEL" "DOCUMENTS_DIRECTORY" "TEMP_DIR" "CLAUDE_MODEL"
+          "CLAUDE_MODEL_FAST" "CLAUDE_MAX_TOKENS" "DEFAULT_DOCUMENTS_ENABLED"
+          "DEFAULT_DOCUMENTS_DIR" "UNSTRUCTURED_API_URL" "ENABLE_METADATA_ENHANCEMENT"
+          "FALLBACK_TO_PDFJS" "FALLBACK_TO_BASIC_PARSING"
         )
 
-        ENV_PATCH_YAML=""
         for var_name in "\${CONFIGMAP_ENV_VARS_TO_MAP[@]}"; do
-          # For vars that have _STAGING/_PRODUCTION suffix in ConfigMap
-          if [[ "$var_name" == "DB_HOST" || \
-                "$var_name" == "DB_PORT" || \
-                "$var_name" == "DB_NAME" || \
-                "$var_name" == "DB_SSL_REQUIRE" || \
-                "$var_name" == "DB_SSL_REJECT_UNAUTHORIZED" || \
-                "$var_name" == "FILE_STORAGE_PROVIDER" || \
-                "$var_name" == "AWS_S3_BUCKET" || \
-                "$var_name" == "EMAIL_SERVICE" || \
-                "$var_name" == "EMAIL_HOST" || \
-                "$var_name" == "EMAIL_PORT" || \
-                "$var_name" == "EMAIL_USER" || \
-                "$var_name" == "PROPERTY_API_BASE_URL" || \
-                "$var_name" == "ENABLE_PROPERTY_DATA_TOOL" || \
-                "$var_name" == "ENABLE_PROPERTY_DATA_ENRICHMENT" || \
-                "$var_name" == "FRONTEND_URL" || \
-                "$var_name" == "QDRANT_COLLECTION" || \
-                "$var_name" == "ATTOM_API_BASE_URL" || \
-                "$var_name" == "SYSTEM_USER_ID" ]]; then
-            config_map_key="${var_name}${CM_KEY_SUFFIX}" # e.g., DB_HOST_STAGING
-          else # For common vars that don't have the suffix in ConfigMap
+          if [[ "$var_name" == "DB_HOST" || "$var_name" == "DB_PORT" || "$var_name" == "DB_NAME" || "$var_name" == "DB_SSL_REQUIRE" || "$var_name" == "DB_SSL_REJECT_UNAUTHORIZED" || "$var_name" == "FILE_STORAGE_PROVIDER" || "$var_name" == "AWS_S3_BUCKET" || "$var_name" == "EMAIL_SERVICE" || "$var_name" == "EMAIL_HOST" || "$var_name" == "EMAIL_PORT" || "$var_name" == "EMAIL_USER" || "$var_name" == "PROPERTY_API_BASE_URL" || "$var_name" == "ENABLE_PROPERTY_DATA_TOOL" || "$var_name" == "ENABLE_PROPERTY_DATA_ENRICHMENT" || "$var_name" == "FRONTEND_URL" || "$var_name" == "QDRANT_COLLECTION" || "$var_name" == "ATTOM_API_BASE_URL" || "$var_name" == "SYSTEM_USER_ID" ]]; then
+            config_map_key="${var_name}${CM_KEY_SUFFIX}"
+          else
             config_map_key="$var_name"
           fi
-          ENV_PATCH_YAML+="                      - name: $var_name\n"
-          ENV_PATCH_YAML+="                        valueFrom: {configMapKeyRef: {name: $KUSTOMIZED_CONFIGMAP_NAME, key: $config_map_key}}\n"
+          echo "        - name: $var_name" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
+          echo "          valueFrom:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
+          echo "            configMapKeyRef:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
+          echo "              name: $KUSTOMIZED_CONFIGMAP_NAME" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME # Kustomize handles prefixing if base name used
+          echo "              key: $config_map_key" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
         done
+        
+        echo "Generated environment patch file ($OVERLAY_DIR/$ENV_PATCH_FILENAME):"
+        cat $OVERLAY_DIR/$ENV_PATCH_FILENAME
 
+        # Create the kustomization.yaml
         cat <<EOF_KUSTOMIZATION > $OVERLAY_DIR/kustomization.yaml
         apiVersion: kustomize.config.k8s.io/v1beta1
         kind: Kustomization
@@ -396,51 +364,56 @@ jobs:
           - ../../ingress.yaml
           - ../../serviceaccount.yaml
         
-        patchesStrategicMerge:
-          - |-
-            apiVersion: apps/v1
-            kind: Deployment
-            metadata:
-              name: $DEPLOYMENT_BASE_NAME
-            spec:
-              template:
-                metadata:
-                  labels:
-                    version: "$IMAGE_TAG"
-                spec:
-                  serviceAccountName: ${TARGET_ENV}-${SERVICEACCOUNT_BASE_NAME}
-                  containers:
-                  - name: quirio-backend-container
-                    image: "${{ env.DOCKER_IMAGE_NAME }}:$IMAGE_TAG"
-                    envFrom:
-                      - secretRef:
-                          name: $K8S_SECRET_OBJECT_NAME_FINAL
-                    env: # This will be populated by the loop above
-        $(echo -e "$ENV_PATCH_YAML")
-          - |-
-            apiVersion: networking.k8s.io/v1
-            kind: Ingress
-            metadata:
-              name: $INGRESS_BASE_NAME
-              annotations:
-                kubernetes.io/ingress.class: "nginx"
-            spec:
-              rules:
-              - host: $K8S_HOST_URL_ENV
-                http:
-                  paths:
-                  - path: /api
-                    pathType: Prefix
-                    backend:
-                      service:
-                        name: ${TARGET_ENV}-${SERVICE_BASE_NAME}
-                        port:
-                          name: http
+        patches: # Using the newer 'patches' field
+          - path: $ENV_PATCH_FILENAME # Path to the env patch file, relative to this kustomization.yaml
+            target:
+              kind: Deployment
+              name: $DEPLOYMENT_BASE_NAME # Kustomize will resolve the prefixed name
+          - patch: |- # Inline patch for image, labels, serviceAccountName, and secret envFrom
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: $DEPLOYMENT_BASE_NAME
+              spec:
+                template:
+                  metadata:
+                    labels:
+                      version: "$IMAGE_TAG"
+                  spec:
+                    serviceAccountName: ${TARGET_ENV}-${SERVICEACCOUNT_BASE_NAME}
+                    containers:
+                    - name: quirio-backend-container # Must match name in base deployment
+                      image: "${{ env.DOCKER_IMAGE_NAME }}:$IMAGE_TAG"
+                      envFrom: # Mount the K8s secret object
+                        - secretRef:
+                            name: $K8S_SECRET_OBJECT_NAME_FINAL
+          - patch: |- # Inline patch for Ingress
+              apiVersion: networking.k8s.io/v1
+              kind: Ingress
+              metadata:
+                name: $INGRESS_BASE_NAME
+                # annotations: # Add if you have env-specific annotations
+                #   kubernetes.io/ingress.class: "nginx"
+              spec:
+                rules:
+                - host: $K8S_HOST_URL_ENV
+                  http:
+                    paths:
+                    - path: /api # Or /
+                      pathType: Prefix
+                      backend:
+                        service:
+                          name: ${TARGET_ENV}-${SERVICE_BASE_NAME} # Kustomized service name
+                          port:
+                            name: http
         EOF_KUSTOMIZATION
         
+        echo "Generated kustomization.yaml:"
+        cat $OVERLAY_DIR/kustomization.yaml
+
         MANIFEST_FILENAME="${TARGET_ENV}-manifests-$IMAGE_TAG.yaml"
         kustomize build --load-restrictor LoadRestrictionsNone $OVERLAY_DIR -o $MANIFEST_FILENAME
-        echo "Manifests built into $MANIFEST_FILENAME"
+        echo "Main manifests built: $MANIFEST_FILENAME"
         echo "artifact_name=$MANIFEST_FILENAME" >> $GITHUB_OUTPUT
         echo "manifest_path=$MANIFEST_FILENAME" >> $GITHUB_OUTPUT
 
