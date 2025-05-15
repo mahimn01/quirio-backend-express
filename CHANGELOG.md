@@ -1,3 +1,10 @@
+## [1.15.6](https://github.com/mahimn01/quirio-backend-express/compare/v1.15.5...v1.15.6) (2025-05-15)
+
+
+### Bug Fixes
+
+* changed pg pass to be under 100 characters ([94eebd3](https://github.com/mahimn01/quirio-backend-express/commit/94eebd3bf687dcccbc81fa659e2d8cd50e8bb1f9))
+
 ## [1.15.5](https://github.com/mahimn01/quirio-backend-express/compare/v1.15.4...v1.15.5) (2025-05-15)
 
 
