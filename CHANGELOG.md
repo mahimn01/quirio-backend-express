@@ -1,3 +1,10 @@
+## [1.15.3](https://github.com/mahimn01/quirio-backend-express/compare/v1.15.2...v1.15.3) (2025-05-15)
+
+
+### Bug Fixes
+
+* edited deploy.yml changed ([ad5aa85](https://github.com/mahimn01/quirio-backend-express/commit/ad5aa85267c416b2ca768ff73f1201ac33f4d48b))
+
 ## [1.15.2](https://github.com/mahimn01/quirio-backend-express/compare/v1.15.1...v1.15.2) (2025-05-15)
 
 
