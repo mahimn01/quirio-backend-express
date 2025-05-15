@@ -238,12 +238,12 @@ jobs:
         SECRET_CREATE_CMD_ARGS_ESCAPED="${SECRET_CREATE_CMD_ARGS_ESCAPED//$'\r'/'%0D'}"
         echo "::set-output name=k8s_secret_args::$SECRET_CREATE_CMD_ARGS_ESCAPED"
 
-    - name: Configure Kubectl for Target Cluster
-      if: steps.checkout_info.outputs.TARGET_ENV == 'production' || steps.checkout_info.outputs.TARGET_ENV == 'staging'
-      uses: 'google-github-actions/get-gke-credentials@v2'
-      with:
-        cluster_name: ${{ (steps.checkout_info.outputs.TARGET_ENV == 'production' && secrets.GKE_PROD_CLUSTER_NAME) || (steps.checkout_info.outputs.TARGET_ENV == 'staging' && secrets.GKE_STAGING_CLUSTER_NAME) || 'your-default-cluster' }}
-        location: ${{ (steps.checkout_info.outputs.TARGET_ENV == 'production' && secrets.GKE_PROD_CLUSTER_LOCATION) || (steps.checkout_info.outputs.TARGET_ENV == 'staging' && secrets.GKE_STAGING_CLUSTER_LOCATION) || 'your-default-location' }}
+    # - name: Configure Kubectl for Target Cluster
+    #   if: steps.checkout_info.outputs.TARGET_ENV == 'production' || steps.checkout_info.outputs.TARGET_ENV == 'staging'
+    #   uses: 'google-github-actions/get-gke-credentials@v2'
+    #   with:
+    #     cluster_name: ${{ (steps.checkout_info.outputs.TARGET_ENV == 'production' && secrets.GKE_PROD_CLUSTER_NAME) || (steps.checkout_info.outputs.TARGET_ENV == 'staging' && secrets.GKE_STAGING_CLUSTER_NAME) || 'your-default-cluster' }}
+    #     location: ${{ (steps.checkout_info.outputs.TARGET_ENV == 'production' && secrets.GKE_PROD_CLUSTER_LOCATION) || (steps.checkout_info.outputs.TARGET_ENV == 'staging' && secrets.GKE_STAGING_CLUSTER_LOCATION) || 'your-default-location' }}
 
     - name: Create/Update Kubernetes Secret Object
       env:
