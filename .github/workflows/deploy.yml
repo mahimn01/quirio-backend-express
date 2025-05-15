@@ -320,7 +320,7 @@ jobs:
           "DEFAULT_DOCUMENTS_DIR" "UNSTRUCTURED_API_URL" "ENABLE_METADATA_ENHANCEMENT"
           "FALLBACK_TO_PDFJS" "FALLBACK_TO_BASIC_PARSING"
         )
-        for var_name in "\${CONFIGMAP_ENV_VARS_TO_MAP[@]}"; do
+        for var_name in "${CONFIGMAP_ENV_VARS_TO_MAP[@]}"; do
           if [[ "$var_name" == "DB_HOST" || "$var_name" == "DB_PORT" || "$var_name" == "DB_NAME" || "$var_name" == "DB_SSL_REQUIRE" || "$var_name" == "DB_SSL_REJECT_UNAUTHORIZED" || "$var_name" == "FILE_STORAGE_PROVIDER" || "$var_name" == "AWS_S3_BUCKET" || "$var_name" == "EMAIL_SERVICE" || "$var_name" == "EMAIL_HOST" || "$var_name" == "EMAIL_PORT" || "$var_name" == "EMAIL_USER" || "$var_name" == "PROPERTY_API_BASE_URL" || "$var_name" == "ENABLE_PROPERTY_DATA_TOOL" || "$var_name" == "ENABLE_PROPERTY_DATA_ENRICHMENT" || "$var_name" == "FRONTEND_URL" || "$var_name" == "QDRANT_COLLECTION" || "$var_name" == "ATTOM_API_BASE_URL" || "$var_name" == "SYSTEM_USER_ID" ]]; then
             config_map_key="${var_name}${CM_KEY_SUFFIX_KUSTOMIZE}"
           else
