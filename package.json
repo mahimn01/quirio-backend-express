@@ -1,6 +1,6 @@
 {
   "name": "quirion-backend-express",
-  "version": "1.15.3",
+  "version": "1.15.4",
   "description": "This is an express.js backend for Quirio",
   "main": "dist/server.js",
   "scripts": {
