@@ -98,9 +98,10 @@ jobs:
 
         if [[ "$TARGET_ENV" == "staging" ]]; then
           echo "NAMESPACE=quirio-backend-staging" >> $GITHUB_OUTPUT
-          echo "K8S_HOST_URL=localhost" >> $GITHUB_OUTPUT # Or your staging domain
-          echo "GCP_SA_KEY_JSON='${{ secrets.GCP_SA_KEY_STAGING }}'" >> $GITHUB_OUTPUT
-          # Staging GSM Secret Versions (full paths from GitHub Secrets)
+          echo "K8S_HOST_URL=localhost" >> $GITHUB_OUTPUT
+          # DO NOT output the SA key JSON to GITHUB_OUTPUT here.
+          # It will be passed directly to the auth action later.
+          # Staging GSM Secret Versions
           echo "GSM_DB_USERNAME_VER=${{ secrets.GCP_STAGING_SECRET_DB_USER_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_DB_PASSWORD_VER=${{ secrets.GCP_STAGING_SECRET_DB_PASS_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_DATABASE_URL_VER=${{ secrets.GCP_STAGING_SECRET_DATABASE_URL_VER }}" >> $GITHUB_OUTPUT
@@ -126,8 +127,8 @@ jobs:
         elif [[ "$TARGET_ENV" == "production" ]]; then
           echo "NAMESPACE=quirio-backend-production" >> $GITHUB_OUTPUT
           echo "K8S_HOST_URL=api.youractualdomain.com" >> $GITHUB_OUTPUT
-          echo "GCP_SA_KEY_JSON='${{ secrets.GCP_SA_KEY_PRODUCTION }}'" >> $GITHUB_OUTPUT
-          # Production GSM Secret Versions (full paths from GitHub Secrets)
+          # DO NOT output the SA key JSON to GITHUB_OUTPUT here.
+          # Production GSM Secret Versions
           echo "GSM_DB_USERNAME_VER=${{ secrets.GCP_PROD_SECRET_DB_USER_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_DB_PASSWORD_VER=${{ secrets.GCP_PROD_SECRET_DB_PASS_VER }}" >> $GITHUB_OUTPUT
           # ... (Repeat for ALL secrets using _PROD_ versions from GitHub Secrets) ...
@@ -160,7 +161,8 @@ jobs:
       uses: 'google-github-actions/auth@v2'
       with:
         project_id: ${{ secrets.GCP_PROJECT_ID }}
-        credentials_json: ${{ steps.set_env_vars.outputs.GCP_SA_KEY_JSON }}
+        # Pass the correct SA key based on the target environment
+        credentials_json: ${{ (steps.checkout_info.outputs.TARGET_ENV == 'staging' && secrets.GCP_SA_KEY_STAGING) || (steps.checkout_info.outputs.TARGET_ENV == 'production' && secrets.GCP_SA_KEY_PRODUCTION) }}
 
     - name: Fetch Secrets from GSM and Prepare K8s Secret Data
       id: prepare_k8s_secrets
