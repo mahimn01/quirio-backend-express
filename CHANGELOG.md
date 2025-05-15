@@ -1,3 +1,10 @@
+## [1.15.2](https://github.com/mahimn01/quirio-backend-express/compare/v1.15.1...v1.15.2) (2025-05-15)
+
+
+### Bug Fixes
+
+* edited deploy.yml Kustomize Patch Changes ([caa5b20](https://github.com/mahimn01/quirio-backend-express/commit/caa5b2028faa32db4ed360854217c9af1e93ec62))
+
 ## [1.15.1](https://github.com/mahimn01/quirio-backend-express/compare/v1.15.0...v1.15.1) (2025-05-15)
 
 
