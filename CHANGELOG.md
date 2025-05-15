@@ -1,3 +1,10 @@
+## [1.15.5](https://github.com/mahimn01/quirio-backend-express/compare/v1.15.4...v1.15.5) (2025-05-15)
+
+
+### Bug Fixes
+
+* edited deployment.yaml k8 setting for name mismatch ([435a9ea](https://github.com/mahimn01/quirio-backend-express/commit/435a9eaa619dafbdaa1e92ed7c192eee1469c797))
+
 ## [1.15.4](https://github.com/mahimn01/quirio-backend-express/compare/v1.15.3...v1.15.4) (2025-05-15)
 
 
