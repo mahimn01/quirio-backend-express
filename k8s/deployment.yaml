@@ -66,8 +66,8 @@ spec:
             cpu: "750m"
         readinessProbe:
           httpGet:
-            path: /api/health
-            port: http
+            path: /v1/system/health # <--- UPDATED PATH
+            port: http # This refers to the containerPort named 'http' (8080)
           initialDelaySeconds: 30
           periodSeconds: 15
           timeoutSeconds: 5
@@ -75,12 +75,12 @@ spec:
           successThreshold: 1
         livenessProbe:
           httpGet:
-            path: /api/health
+            path: /v1/system/health # <--- UPDATED PATH
             port: http
           initialDelaySeconds: 60
           periodSeconds: 30
           timeoutSeconds: 5
-          failureThreshold: 5 # Increased from 3 for more tolerance
+          failureThreshold: 5 # More tolerant for liveness
         volumeMounts:
         - name: tmpfs-uploads
           mountPath: /app/uploads
