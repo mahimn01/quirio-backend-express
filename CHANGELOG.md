@@ -1,3 +1,10 @@
+## [1.16.1](https://github.com/mahimn01/quirio-backend-express/compare/v1.16.0...v1.16.1) (2025-05-15)
+
+
+### Bug Fixes
+
+* changed claude model in configmap.yaml ([9ed2c95](https://github.com/mahimn01/quirio-backend-express/commit/9ed2c95a0365e218d89c1842312fe32cbaaa9bd1))
+
 # [1.16.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.15.6...v1.16.0) (2025-05-15)
 
 
