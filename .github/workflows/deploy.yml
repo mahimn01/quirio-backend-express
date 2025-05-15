@@ -1,5 +1,5 @@
 # .github/workflows/deploy.yml
-name: Deploy Backend to Kubernetes
+name: Build & Deploy Backend K8s Resources
 
 on:
   push:
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to build and deploy (e.g., v1.1.0 or v1.0.0-dev.8).'
+        description: 'Tag to build resources for (e.g., v1.1.0 or v1.0.0-dev.8).'
         required: true
         type: string
       environment:
@@ -24,20 +24,22 @@ on:
         - production
 
 env:
-  DOCKER_IMAGE_NAME: mahimn/quirio-backend-express
+  DOCKER_IMAGE_NAME: mahimn/quirio-backend-express # Ensure this is correct
   K8S_BASE_DIR: k8s
 
 jobs:
-  build_and_deploy_manifests:
-    name: Build & Deploy to ${{ github.event.inputs.environment || 'auto-detected env' }}
+  build_and_deploy_k8s_resources: # Renamed job for clarity
+    name: Build K8s Resources for ${{ github.event.inputs.environment || 'auto-detected env' }} & Deploy to Production
     runs-on: ubuntu-latest
     environment:
       name: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.environment) || (contains(github.ref, '-dev') && 'staging') || (contains(github.ref, '-alpha') && 'staging') || (contains(github.ref, '-beta') && 'staging') || (contains(github.ref, '-rc') && 'staging') || (startsWith(github.ref, 'refs/tags/v') && 'production') || 'staging' }}
-      url: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'production' && 'https://api.yourdomain.com') || (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'staging' && 'https://staging-api.yourdomain.com') || '' }}
 
     outputs:
-      deployed_version: ${{ steps.get_version.outputs.VERSION }}
+      target_env: ${{ steps.checkout_info.outputs.TARGET_ENV }}
       k8s_namespace: ${{ steps.set_env_vars.outputs.NAMESPACE }}
+      # Artifacts will be produced for both staging and production
+      manifest_artifact_name: ${{ steps.kustomize_build.outputs.artifact_name }}
+      secret_artifact_name: ${{ steps.create_k8s_secret_yaml.outputs.artifact_name }}
 
     steps:
     - name: Determine Ref to Checkout and Environment
@@ -84,10 +86,14 @@ jobs:
 
     - name: Set Environment Specific Variables & Secret Paths
       id: set_env_vars
+      # Pass TARGET_ENV from the previous step's output to this step's env context
       env:
-        TARGET_ENV: ${{ steps.checkout_info.outputs.TARGET_ENV }}
+        TARGET_ENV_FROM_CHECKOUT: ${{ steps.checkout_info.outputs.TARGET_ENV }}
       run: |
-        echo "TARGET_ENV is $TARGET_ENV"
+        # Use the env var passed to this step
+        CURRENT_TARGET_ENV="$TARGET_ENV_FROM_CHECKOUT"
+        echo "Current Target Env for this step: $CURRENT_TARGET_ENV"
+
         # Common base names
         echo "SECRET_K8S_NAME_BASE=quirio-backend-secrets" >> $GITHUB_OUTPUT
         echo "DEPLOYMENT_BASE_NAME=quirio-backend-app" >> $GITHUB_OUTPUT
@@ -96,12 +102,10 @@ jobs:
         echo "CONFIGMAP_BASE_NAME=quirio-backend-config" >> $GITHUB_OUTPUT
         echo "SERVICEACCOUNT_BASE_NAME=quirio-backend-sa" >> $GITHUB_OUTPUT
 
-        if [[ "$TARGET_ENV" == "staging" ]]; then
+        if [[ "$CURRENT_TARGET_ENV" == "staging" ]]; then
           echo "NAMESPACE=quirio-backend-staging" >> $GITHUB_OUTPUT
           echo "K8S_HOST_URL=localhost" >> $GITHUB_OUTPUT
-          # DO NOT output the SA key JSON to GITHUB_OUTPUT here.
-          # It will be passed directly to the auth action later.
-          # Staging GSM Secret Versions
+          # Staging GSM Secret Versions (full paths from GitHub Secrets)
           echo "GSM_DB_USERNAME_VER=${{ secrets.GCP_STAGING_SECRET_DB_USER_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_DB_PASSWORD_VER=${{ secrets.GCP_STAGING_SECRET_DB_PASS_VER }}" >> $GITHUB_OUTPUT
           # echo "GSM_DATABASE_URL_VER=${{ secrets.GCP_STAGING_SECRET_DATABASE_URL_VER }}" >> $GITHUB_OUTPUT
@@ -122,16 +126,12 @@ jobs:
           echo "GSM_ANTHROPIC_API_KEY_VER=${{ secrets.GCP_STAGING_SECRET_ANTHROPIC_API_KEY_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_UNSTRUCTURED_API_KEY_VER=${{ secrets.GCP_STAGING_SECRET_UNSTRUCTURED_API_KEY_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_TAVILY_API_KEY_VER=${{ secrets.GCP_STAGING_SECRET_TAVILY_API_KEY_VER }}" >> $GITHUB_OUTPUT
-          # ConfigMap Keys for Staging
           echo "CM_KEY_SUFFIX=_STAGING" >> $GITHUB_OUTPUT
-        elif [[ "$TARGET_ENV" == "production" ]]; then
+        elif [[ "$CURRENT_TARGET_ENV" == "production" ]]; then
           echo "NAMESPACE=quirio-backend-production" >> $GITHUB_OUTPUT
           echo "K8S_HOST_URL=api.youractualdomain.com" >> $GITHUB_OUTPUT
-          # DO NOT output the SA key JSON to GITHUB_OUTPUT here.
-          # Production GSM Secret Versions
           echo "GSM_DB_USERNAME_VER=${{ secrets.GCP_PROD_SECRET_DB_USER_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_DB_PASSWORD_VER=${{ secrets.GCP_PROD_SECRET_DB_PASS_VER }}" >> $GITHUB_OUTPUT
-          # ... (Repeat for ALL secrets using _PROD_ versions from GitHub Secrets) ...
           # echo "GSM_DATABASE_URL_VER=${{ secrets.GCP_PROD_SECRET_DATABASE_URL_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_JWT_SECRET_VER=${{ secrets.GCP_PROD_SECRET_JWT_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_REFRESH_TOKEN_SECRET_VER=${{ secrets.GCP_PROD_SECRET_REFRESH_TOKEN_VER }}" >> $GITHUB_OUTPUT
@@ -150,10 +150,9 @@ jobs:
           echo "GSM_ANTHROPIC_API_KEY_VER=${{ secrets.GCP_PROD_SECRET_ANTHROPIC_API_KEY_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_UNSTRUCTURED_API_KEY_VER=${{ secrets.GCP_PROD_SECRET_UNSTRUCTURED_API_KEY_VER }}" >> $GITHUB_OUTPUT
           echo "GSM_TAVILY_API_KEY_VER=${{ secrets.GCP_PROD_SECRET_TAVILY_API_KEY_VER }}" >> $GITHUB_OUTPUT
-          # ConfigMap Keys for Production
           echo "CM_KEY_SUFFIX=_PRODUCTION" >> $GITHUB_OUTPUT
         else
-          echo "Error: Unknown target environment: $TARGET_ENV"
+          echo "Error: Unknown target environment: $CURRENT_TARGET_ENV"
           exit 1
         fi
 
@@ -161,130 +160,117 @@ jobs:
       uses: 'google-github-actions/auth@v2'
       with:
         project_id: ${{ secrets.GCP_PROJECT_ID }}
-        # Pass the correct SA key based on the target environment
         credentials_json: ${{ (steps.checkout_info.outputs.TARGET_ENV == 'staging' && secrets.GCP_SA_KEY_STAGING) || (steps.checkout_info.outputs.TARGET_ENV == 'production' && secrets.GCP_SA_KEY_PRODUCTION) }}
 
-    - name: Fetch Secrets from GSM and Prepare K8s Secret Data
-      id: prepare_k8s_secrets
+    - name: Fetch Secrets from GSM and Prepare K8s Secret Data String
+      id: prepare_k8s_secrets_data
       env:
-        GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
-        # Pass ALL GSM_..._VER outputs from set_env_vars
-        GSM_DB_USERNAME_VER: ${{ steps.set_env_vars.outputs.GSM_DB_USERNAME_VER }}
-        GSM_DB_PASSWORD_VER: ${{ steps.set_env_vars.outputs.GSM_DB_PASSWORD_VER }}
-        # GSM_DATABASE_URL_VER: ${{ steps.set_env_vars.outputs.GSM_DATABASE_URL_VER }}
-        GSM_JWT_SECRET_VER: ${{ steps.set_env_vars.outputs.GSM_JWT_SECRET_VER }}
-        GSM_REFRESH_TOKEN_SECRET_VER: ${{ steps.set_env_vars.outputs.GSM_REFRESH_TOKEN_SECRET_VER }}
-        GSM_ENCRYPTION_SECRET_VER: ${{ steps.set_env_vars.outputs.GSM_ENCRYPTION_SECRET_VER }}
-        # GSM_RIVULET_AI_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_RIVULET_AI_API_KEY_VER }}
-        # GSM_AWS_ACCESS_KEY_ID_VER: ${{ steps.set_env_vars.outputs.GSM_AWS_ACCESS_KEY_ID_VER }}
-        # GSM_AWS_SECRET_ACCESS_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_AWS_SECRET_ACCESS_KEY_VER }}
-        GSM_EMAIL_PASS_VER: ${{ steps.set_env_vars.outputs.GSM_EMAIL_PASS_VER }}
-        GSM_OPENAI_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_OPENAI_API_KEY_VER }}
-        # GSM_OPENAI_ASSISTANT_ID_VER: ${{ steps.set_env_vars.outputs.GSM_OPENAI_ASSISTANT_ID_VER }}
-        GSM_PROPERTY_API_TOKEN_VER: ${{ steps.set_env_vars.outputs.GSM_PROPERTY_API_TOKEN_VER }}
-        GSM_QDRANT_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_QDRANT_API_KEY_VER }}
-        GSM_QDRANT_URL_VER: ${{ steps.set_env_vars.outputs.GSM_QDRANT_URL_VER }}
-        GSM_GITHUB_TOKEN_VER: ${{ steps.set_env_vars.outputs.GSM_GITHUB_TOKEN_VER }}
-        # GSM_ATTOM_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_ATTOM_API_KEY_VER }}
-        GSM_ANTHROPIC_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_ANTHROPIC_API_KEY_VER }}
-        GSM_UNSTRUCTURED_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_UNSTRUCTURED_API_KEY_VER }}
-        GSM_TAVILY_API_KEY_VER: ${{ steps.set_env_vars.outputs.GSM_TAVILY_API_KEY_VER }}
+        GCP_PROJECT_ID_ENV: ${{ secrets.GCP_PROJECT_ID }}
+        # Pass ALL GSM_..._VER outputs from set_env_vars, using the _ENV suffix for clarity
+        GSM_DB_USERNAME_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_DB_USERNAME_VER }}
+        GSM_DB_PASSWORD_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_DB_PASSWORD_VER }}
+        # GSM_DATABASE_URL_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_DATABASE_URL_VER }}
+        GSM_JWT_SECRET_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_JWT_SECRET_VER }}
+        GSM_REFRESH_TOKEN_SECRET_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_REFRESH_TOKEN_SECRET_VER }}
+        GSM_ENCRYPTION_SECRET_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_ENCRYPTION_SECRET_VER }}
+        # GSM_RIVULET_AI_API_KEY_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_RIVULET_AI_API_KEY_VER }}
+        # GSM_AWS_ACCESS_KEY_ID_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_AWS_ACCESS_KEY_ID_VER }}
+        # GSM_AWS_SECRET_ACCESS_KEY_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_AWS_SECRET_ACCESS_KEY_VER }}
+        GSM_EMAIL_PASS_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_EMAIL_PASS_VER }}
+        GSM_OPENAI_API_KEY_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_OPENAI_API_KEY_VER }}
+        # GSM_OPENAI_ASSISTANT_ID_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_OPENAI_ASSISTANT_ID_VER }}
+        GSM_PROPERTY_API_TOKEN_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_PROPERTY_API_TOKEN_VER }}
+        GSM_QDRANT_API_KEY_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_QDRANT_API_KEY_VER }}
+        GSM_QDRANT_URL_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_QDRANT_URL_VER }}
+        GSM_GITHUB_TOKEN_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_GITHUB_TOKEN_VER }}
+        # GSM_ATTOM_API_KEY_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_ATTOM_API_KEY_VER }}
+        GSM_ANTHROPIC_API_KEY_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_ANTHROPIC_API_KEY_VER }}
+        GSM_UNSTRUCTURED_API_KEY_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_UNSTRUCTURED_API_KEY_VER }}
+        GSM_TAVILY_API_KEY_VER_ENV: ${{ steps.set_env_vars.outputs.GSM_TAVILY_API_KEY_VER }}
       run: |
-        SECRET_CREATE_CMD_ARGS=""
-        fetch_secret() {
-          local secret_env_var_name="$1" # e.g., GSM_DB_USERNAME_VER
-          local k8s_secret_key="$2"    # e.g., DB_USERNAME
-          local secret_version_path="${!secret_env_var_name}"
+        K8S_SECRET_DATA_STRING=""
+        fetch_and_format_secret() {
+          local gsm_env_var_name="$1" 
+          local k8s_secret_key="$2"   
+          local secret_version_path="${!gsm_env_var_name}" # Indirect expansion
 
           if [[ -z "$secret_version_path" || "$secret_version_path" == "null" || "$secret_version_path" == "''" || "$secret_version_path" == *"undefined"* ]]; then
-            echo "Skipping $k8s_secret_key as its GSM version path ($secret_env_var_name) is not set or invalid: [$secret_version_path]"
+            echo "Skipping $k8s_secret_key for K8s Secret YAML as its GSM version path ($gsm_env_var_name) is not set or invalid: [$secret_version_path]"
             return
           fi
-          echo "Fetching $k8s_secret_key from $secret_version_path..."
-          value=$(gcloud secrets versions access "$secret_version_path" --project=$GCP_PROJECT_ID --format='get(payload.data)' | base64 -d | tr -d '\n')
-          if [[ -n "$value" ]]; then
-            echo -n "$value" > "/tmp/$k8s_secret_key.txt" # Use temp file for safety
-            SECRET_CREATE_CMD_ARGS+=" --from-file=$k8s_secret_key=/tmp/$k8s_secret_key.txt"
+          echo "Fetching $k8s_secret_key from $secret_version_path for K8s Secret YAML..."
+          raw_value=$(gcloud secrets versions access "$secret_version_path" --project=$GCP_PROJECT_ID_ENV --format='get(payload.data)' | base64 -d | tr -d '\n')
+          if [[ -n "$raw_value" ]]; then
+            base64_value=$(echo -n "$raw_value" | base64 -w0)
+            K8S_SECRET_DATA_STRING+="  $k8s_secret_key: $base64_value\n"
           else
-            echo "Warning: Fetched empty value for $k8s_secret_key from $secret_version_path. K8s secret key will not be created for this."
+            echo "Warning: Fetched empty raw value for $k8s_secret_key from $secret_version_path. Not adding to K8s Secret YAML."
           fi
         }
         
-        # Fetch ALL sensitive secrets
-        fetch_secret "GSM_DB_USERNAME_VER" "DB_USERNAME"
-        fetch_secret "GSM_DB_PASSWORD_VER" "DB_PASSWORD"
-        # fetch_secret "GSM_DATABASE_URL_VER" "DATABASE_URL"
-        fetch_secret "GSM_JWT_SECRET_VER" "JWT_SECRET"
-        fetch_secret "GSM_REFRESH_TOKEN_SECRET_VER" "REFRESH_TOKEN_SECRET"
-        fetch_secret "GSM_ENCRYPTION_SECRET_VER" "ENCRYPTION_SECRET"
-        # fetch_secret "GSM_RIVULET_AI_API_KEY_VER" "RIVULET_AI_API_KEY"
-        # fetch_secret "GSM_AWS_ACCESS_KEY_ID_VER" "AWS_ACCESS_KEY_ID"
-        # fetch_secret "GSM_AWS_SECRET_ACCESS_KEY_VER" "AWS_SECRET_ACCESS_KEY"
-        fetch_secret "GSM_EMAIL_PASS_VER" "EMAIL_PASS"
-        fetch_secret "GSM_OPENAI_API_KEY_VER" "OPENAI_API_KEY"
-        # fetch_secret "GSM_OPENAI_ASSISTANT_ID_VER" "OPENAI_ASSISTANT_ID"
-        fetch_secret "GSM_PROPERTY_API_TOKEN_VER" "PROPERTY_API_TOKEN"
-        fetch_secret "GSM_QDRANT_API_KEY_VER" "QDRANT_API_KEY"
-        fetch_secret "GSM_QDRANT_URL_VER" "QDRANT_URL" # If considered sensitive
-        fetch_secret "GSM_GITHUB_TOKEN_VER" "GITHUB_TOKEN"
-        # fetch_secret "GSM_ATTOM_API_KEY_VER" "ATTOM_API_KEY"
-        fetch_secret "GSM_ANTHROPIC_API_KEY_VER" "ANTHROPIC_API_KEY"
-        fetch_secret "GSM_UNSTRUCTURED_API_KEY_VER" "UNSTRUCTURED_API_KEY"
-        fetch_secret "GSM_TAVILY_API_KEY_VER" "TAVILY_API_KEY"
+        fetch_and_format_secret "GSM_DB_USERNAME_VER_ENV" "DB_USERNAME"
+        fetch_and_format_secret "GSM_DB_PASSWORD_VER_ENV" "DB_PASSWORD"
+        # fetch_and_format_secret "GSM_DATABASE_URL_VER_ENV" "DATABASE_URL"
+        fetch_and_format_secret "GSM_JWT_SECRET_VER_ENV" "JWT_SECRET"
+        fetch_and_format_secret "GSM_REFRESH_TOKEN_SECRET_VER_ENV" "REFRESH_TOKEN_SECRET"
+        fetch_and_format_secret "GSM_ENCRYPTION_SECRET_VER_ENV" "ENCRYPTION_SECRET"
+        # fetch_and_format_secret "GSM_RIVULET_AI_API_KEY_VER_ENV" "RIVULET_AI_API_KEY"
+        # fetch_and_format_secret "GSM_AWS_ACCESS_KEY_ID_VER_ENV" "AWS_ACCESS_KEY_ID"
+        # fetch_and_format_secret "GSM_AWS_SECRET_ACCESS_KEY_VER_ENV" "AWS_SECRET_ACCESS_KEY"
+        fetch_and_format_secret "GSM_EMAIL_PASS_VER_ENV" "EMAIL_PASS"
+        fetch_and_format_secret "GSM_OPENAI_API_KEY_VER_ENV" "OPENAI_API_KEY"
+        # fetch_and_format_secret "GSM_OPENAI_ASSISTANT_ID_VER_ENV" "OPENAI_ASSISTANT_ID"
+        fetch_and_format_secret "GSM_PROPERTY_API_TOKEN_VER_ENV" "PROPERTY_API_TOKEN"
+        fetch_and_format_secret "GSM_QDRANT_API_KEY_VER_ENV" "QDRANT_API_KEY"
+        fetch_and_format_secret "GSM_QDRANT_URL_VER_ENV" "QDRANT_URL"
+        fetch_and_format_secret "GSM_GITHUB_TOKEN_VER_ENV" "GITHUB_TOKEN"
+        # fetch_and_format_secret "GSM_ATTOM_API_KEY_VER_ENV" "ATTOM_API_KEY"
+        fetch_and_format_secret "GSM_ANTHROPIC_API_KEY_VER_ENV" "ANTHROPIC_API_KEY"
+        fetch_and_format_secret "GSM_UNSTRUCTURED_API_KEY_VER_ENV" "UNSTRUCTURED_API_KEY"
+        fetch_and_format_secret "GSM_TAVILY_API_KEY_VER_ENV" "TAVILY_API_KEY"
 
-        # Escape for multiline output
-        SECRET_CREATE_CMD_ARGS_ESCAPED="${SECRET_CREATE_CMD_ARGS//'%'/'%25'}"
-        SECRET_CREATE_CMD_ARGS_ESCAPED="${SECRET_CREATE_CMD_ARGS_ESCAPED//$'\n'/'%0A'}"
-        SECRET_CREATE_CMD_ARGS_ESCAPED="${SECRET_CREATE_CMD_ARGS_ESCAPED//$'\r'/'%0D'}"
-        echo "::set-output name=k8s_secret_args::$SECRET_CREATE_CMD_ARGS_ESCAPED"
-
-    # - name: Configure Kubectl for Target Cluster
-    #   if: steps.checkout_info.outputs.TARGET_ENV == 'production' || steps.checkout_info.outputs.TARGET_ENV == 'staging'
-    #   uses: 'google-github-actions/get-gke-credentials@v2'
-    #   with:
-    #     cluster_name: ${{ (steps.checkout_info.outputs.TARGET_ENV == 'production' && secrets.GKE_PROD_CLUSTER_NAME) || (steps.checkout_info.outputs.TARGET_ENV == 'staging' && secrets.GKE_STAGING_CLUSTER_NAME) || 'your-default-cluster' }}
-    #     location: ${{ (steps.checkout_info.outputs.TARGET_ENV == 'production' && secrets.GKE_PROD_CLUSTER_LOCATION) || (steps.checkout_info.outputs.TARGET_ENV == 'staging' && secrets.GKE_STAGING_CLUSTER_LOCATION) || 'your-default-location' }}
+        K8S_SECRET_DATA_STRING_ESCAPED="${K8S_SECRET_DATA_STRING//'%'/'%25'}"
+        K8S_SECRET_DATA_STRING_ESCAPED="${K8S_SECRET_DATA_STRING_ESCAPED//$'\n'/'%0A'}"
+        K8S_SECRET_DATA_STRING_ESCAPED="${K8S_SECRET_DATA_STRING_ESCAPED//$'\r'/'%0D'}"
+        echo "::set-output name=k8s_secret_data_block::$K8S_SECRET_DATA_STRING_ESCAPED"
 
     - name: Create Kubernetes Secret YAML Artifact
-      id: create_k8s_secret_yaml # Kept the ID from previous version
+      id: create_k8s_secret_yaml
       env:
-        TARGET_ENV: ${{ steps.checkout_info.outputs.TARGET_ENV }}
-        NAMESPACE: ${{ steps.set_env_vars.outputs.NAMESPACE }}
-        K8S_SECRET_NAME_BASE: ${{ steps.set_env_vars.outputs.SECRET_K8S_NAME_BASE }}
-        K8S_SECRET_DATA_BLOCK: ${{ steps.prepare_k8s_secrets_data.outputs.k8s_secret_data_block }} # This was the output from the previous step
+        TARGET_ENV_FOR_YAML: ${{ steps.checkout_info.outputs.TARGET_ENV }} # Use a distinct env var name
+        NAMESPACE_FOR_YAML: ${{ steps.set_env_vars.outputs.NAMESPACE }}
+        K8S_SECRET_NAME_BASE_FOR_YAML: ${{ steps.set_env_vars.outputs.SECRET_K8S_NAME_BASE }}
+        K8S_SECRET_DATA_BLOCK_FOR_YAML: ${{ steps.prepare_k8s_secrets_data.outputs.k8s_secret_data_block }}
       run: |
-        K8S_SECRET_FULL_NAME="${TARGET_ENV}-${K8S_SECRET_NAME_BASE}"
-        SECRET_YAML_FILENAME="${TARGET_ENV}-secret-object.yaml" # e.g., staging-secret-object.yaml
+        K8S_SECRET_FULL_NAME="${TARGET_ENV_FOR_YAML}-${K8S_SECRET_NAME_BASE_FOR_YAML}"
+        SECRET_YAML_FILENAME="${TARGET_ENV_FOR_YAML}-secret-object.yaml"
         
-        echo "Preparing K8s Secret YAML: $SECRET_YAML_FILENAME for $K8S_SECRET_FULL_NAME in namespace $NAMESPACE"
+        echo "Preparing K8s Secret YAML: $SECRET_YAML_FILENAME for $K8S_SECRET_FULL_NAME in namespace $NAMESPACE_FOR_YAML"
 
-        # Check if there's any data to put in the secret
-        if [[ -z "$K8S_SECRET_DATA_BLOCK" || "$K8S_SECRET_DATA_BLOCK" == $'\n' ]]; then
+        if [[ -z "$K8S_SECRET_DATA_BLOCK_FOR_YAML" || "$K8S_SECRET_DATA_BLOCK_FOR_YAML" == $'\n' ]]; then
           echo "No secret data prepared. Skipping K8s Secret YAML file creation for $K8S_SECRET_FULL_NAME."
-          # Set outputs to indicate no artifact
           echo "artifact_name=" >> $GITHUB_OUTPUT
           echo "artifact_path=" >> $GITHUB_OUTPUT
         else
           echo "Creating Kubernetes Secret YAML file: $SECRET_YAML_FILENAME"
-          # The -e for echo is important to interpret the escaped newlines from K8S_SECRET_DATA_BLOCK
           cat <<EOF_SECRET > $SECRET_YAML_FILENAME
         apiVersion: v1
         kind: Secret
         metadata:
           name: $K8S_SECRET_FULL_NAME
-          namespace: $NAMESPACE # The namespace where this secret will be applied
+          namespace: $NAMESPACE_FOR_YAML
         type: Opaque
         data:
-        $(echo -e "$K8S_SECRET_DATA_BLOCK")
+        $(echo -e "$K8S_SECRET_DATA_BLOCK_FOR_YAML")
         EOF_SECRET
-          cat $SECRET_YAML_FILENAME # Output the content for verification in logs
+          cat $SECRET_YAML_FILENAME
           echo "Kubernetes Secret YAML $SECRET_YAML_FILENAME created."
           echo "artifact_name=$SECRET_YAML_FILENAME" >> $GITHUB_OUTPUT
           echo "artifact_path=$SECRET_YAML_FILENAME" >> $GITHUB_OUTPUT
         fi
 
     - name: Upload K8s Secret YAML Artifact
-      if: steps.create_k8s_secret_yaml.outputs.artifact_name != '' # Only upload if file was created
+      if: steps.create_k8s_secret_yaml.outputs.artifact_name != ''
       uses: actions/upload-artifact@v4
       with:
         name: ${{ steps.create_k8s_secret_yaml.outputs.artifact_name }}
@@ -294,33 +280,33 @@ jobs:
     - name: Prepare Kustomize Overlay and Build Manifest
       id: kustomize_build
       env:
-        TARGET_ENV: ${{ steps.checkout_info.outputs.TARGET_ENV }}
-        NAMESPACE: ${{ steps.set_env_vars.outputs.NAMESPACE }}
-        K8S_HOST_URL_ENV: ${{ steps.set_env_vars.outputs.K8S_HOST_URL }}
-        IMAGE_TAG: ${{ steps.get_version.outputs.VERSION }}
-        DEPLOYMENT_BASE_NAME: ${{ steps.set_env_vars.outputs.DEPLOYMENT_BASE_NAME }}
-        SERVICE_BASE_NAME: ${{ steps.set_env_vars.outputs.SERVICE_BASE_NAME }}
-        INGRESS_BASE_NAME: ${{ steps.set_env_vars.outputs.INGRESS_BASE_NAME }}
-        CONFIGMAP_BASE_NAME: ${{ steps.set_env_vars.outputs.CONFIGMAP_BASE_NAME }}
-        SERVICEACCOUNT_BASE_NAME: ${{ steps.set_env_vars.outputs.SERVICEACCOUNT_BASE_NAME }}
-        K8S_SECRET_OBJECT_NAME_FINAL: ${{ steps.checkout_info.outputs.TARGET_ENV }}-${{ steps.set_env_vars.outputs.SECRET_K8S_NAME_BASE }}
-        CM_KEY_SUFFIX: ${{ steps.set_env_vars.outputs.CM_KEY_SUFFIX }}
+        # Use distinct names for env vars in this step to avoid conflicts with global env
+        TARGET_ENV_KUSTOMIZE: ${{ steps.checkout_info.outputs.TARGET_ENV }}
+        NAMESPACE_KUSTOMIZE: ${{ steps.set_env_vars.outputs.NAMESPACE }}
+        K8S_HOST_URL_KUSTOMIZE: ${{ steps.set_env_vars.outputs.K8S_HOST_URL }}
+        IMAGE_TAG_KUSTOMIZE: ${{ steps.get_version.outputs.VERSION }}
+        DEPLOYMENT_BASE_NAME_KUSTOMIZE: ${{ steps.set_env_vars.outputs.DEPLOYMENT_BASE_NAME }}
+        SERVICE_BASE_NAME_KUSTOMIZE: ${{ steps.set_env_vars.outputs.SERVICE_BASE_NAME }}
+        INGRESS_BASE_NAME_KUSTOMIZE: ${{ steps.set_env_vars.outputs.INGRESS_BASE_NAME }}
+        CONFIGMAP_BASE_NAME_KUSTOMIZE: ${{ steps.set_env_vars.outputs.CONFIGMAP_BASE_NAME }}
+        SERVICEACCOUNT_BASE_NAME_KUSTOMIZE: ${{ steps.set_env_vars.outputs.SERVICEACCOUNT_BASE_NAME }}
+        K8S_SECRET_OBJECT_NAME_FINAL_KUSTOMIZE: ${{ steps.checkout_info.outputs.TARGET_ENV }}-${{ steps.set_env_vars.outputs.SECRET_K8S_NAME_BASE }}
+        CM_KEY_SUFFIX_KUSTOMIZE: ${{ steps.set_env_vars.outputs.CM_KEY_SUFFIX }}
       run: |
-        OVERLAY_DIR="${{ env.K8S_BASE_DIR }}/overlays/$TARGET_ENV"
+        OVERLAY_DIR="${{ env.K8S_BASE_DIR }}/overlays/$TARGET_ENV_KUSTOMIZE"
         mkdir -p $OVERLAY_DIR
-        KUSTOMIZED_CONFIGMAP_NAME="${TARGET_ENV}-${CONFIGMAP_BASE_NAME}"
-        ENV_PATCH_FILENAME="env-patch.yaml" # Name of the separate patch file
+        KUSTOMIZED_CONFIGMAP_NAME="${TARGET_ENV_KUSTOMIZE}-${CONFIGMAP_BASE_NAME_KUSTOMIZE}"
+        ENV_PATCH_FILENAME="env-patch.yaml"
 
-        # Create the separate environment variable patch file
         echo "apiVersion: apps/v1" > $OVERLAY_DIR/$ENV_PATCH_FILENAME
         echo "kind: Deployment" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
         echo "metadata:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
-        echo "  name: $DEPLOYMENT_BASE_NAME" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME # Kustomize will prefix this
+        echo "  name: $DEPLOYMENT_BASE_NAME_KUSTOMIZE" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
         echo "spec:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
         echo "  template:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
         echo "    spec:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
         echo "      containers:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
-        echo "      - name: quirio-backend-container" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME # Must match name in base deployment
+        echo "      - name: quirio-backend-container" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
         echo "        env:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
 
         CONFIGMAP_ENV_VARS_TO_MAP=(
@@ -334,29 +320,27 @@ jobs:
           "DEFAULT_DOCUMENTS_DIR" "UNSTRUCTURED_API_URL" "ENABLE_METADATA_ENHANCEMENT"
           "FALLBACK_TO_PDFJS" "FALLBACK_TO_BASIC_PARSING"
         )
-
         for var_name in "\${CONFIGMAP_ENV_VARS_TO_MAP[@]}"; do
           if [[ "$var_name" == "DB_HOST" || "$var_name" == "DB_PORT" || "$var_name" == "DB_NAME" || "$var_name" == "DB_SSL_REQUIRE" || "$var_name" == "DB_SSL_REJECT_UNAUTHORIZED" || "$var_name" == "FILE_STORAGE_PROVIDER" || "$var_name" == "AWS_S3_BUCKET" || "$var_name" == "EMAIL_SERVICE" || "$var_name" == "EMAIL_HOST" || "$var_name" == "EMAIL_PORT" || "$var_name" == "EMAIL_USER" || "$var_name" == "PROPERTY_API_BASE_URL" || "$var_name" == "ENABLE_PROPERTY_DATA_TOOL" || "$var_name" == "ENABLE_PROPERTY_DATA_ENRICHMENT" || "$var_name" == "FRONTEND_URL" || "$var_name" == "QDRANT_COLLECTION" || "$var_name" == "ATTOM_API_BASE_URL" || "$var_name" == "SYSTEM_USER_ID" ]]; then
-            config_map_key="${var_name}${CM_KEY_SUFFIX}"
+            config_map_key="${var_name}${CM_KEY_SUFFIX_KUSTOMIZE}"
           else
             config_map_key="$var_name"
           fi
           echo "        - name: $var_name" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
           echo "          valueFrom:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
           echo "            configMapKeyRef:" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
-          echo "              name: $KUSTOMIZED_CONFIGMAP_NAME" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME # Kustomize handles prefixing if base name used
+          echo "              name: $KUSTOMIZED_CONFIGMAP_NAME" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
           echo "              key: $config_map_key" >> $OVERLAY_DIR/$ENV_PATCH_FILENAME
         done
         
         echo "Generated environment patch file ($OVERLAY_DIR/$ENV_PATCH_FILENAME):"
         cat $OVERLAY_DIR/$ENV_PATCH_FILENAME
 
-        # Create the kustomization.yaml
         cat <<EOF_KUSTOMIZATION > $OVERLAY_DIR/kustomization.yaml
         apiVersion: kustomize.config.k8s.io/v1beta1
         kind: Kustomization
-        namespace: $NAMESPACE
-        namePrefix: ${TARGET_ENV}-
+        namespace: $NAMESPACE_KUSTOMIZE
+        namePrefix: ${TARGET_ENV_KUSTOMIZE}-
         resources:
           - ../../configmap.yaml
           - ../../deployment.yaml
@@ -364,46 +348,44 @@ jobs:
           - ../../ingress.yaml
           - ../../serviceaccount.yaml
         
-        patches: # Using the newer 'patches' field
-          - path: $ENV_PATCH_FILENAME # Path to the env patch file, relative to this kustomization.yaml
+        patches: 
+          - path: $ENV_PATCH_FILENAME 
             target:
               kind: Deployment
-              name: $DEPLOYMENT_BASE_NAME # Kustomize will resolve the prefixed name
-          - patch: |- # Inline patch for image, labels, serviceAccountName, and secret envFrom
+              name: $DEPLOYMENT_BASE_NAME_KUSTOMIZE 
+          - patch: |- 
               apiVersion: apps/v1
               kind: Deployment
               metadata:
-                name: $DEPLOYMENT_BASE_NAME
+                name: $DEPLOYMENT_BASE_NAME_KUSTOMIZE
               spec:
                 template:
                   metadata:
                     labels:
-                      version: "$IMAGE_TAG"
+                      version: "$IMAGE_TAG_KUSTOMIZE"
                   spec:
-                    serviceAccountName: ${TARGET_ENV}-${SERVICEACCOUNT_BASE_NAME}
+                    serviceAccountName: ${TARGET_ENV_KUSTOMIZE}-${SERVICEACCOUNT_BASE_NAME_KUSTOMIZE}
                     containers:
-                    - name: quirio-backend-container # Must match name in base deployment
-                      image: "${{ env.DOCKER_IMAGE_NAME }}:$IMAGE_TAG"
-                      envFrom: # Mount the K8s secret object
+                    - name: quirio-backend-container 
+                      image: "${{ env.DOCKER_IMAGE_NAME }}:$IMAGE_TAG_KUSTOMIZE"
+                      envFrom: 
                         - secretRef:
-                            name: $K8S_SECRET_OBJECT_NAME_FINAL
-          - patch: |- # Inline patch for Ingress
+                            name: $K8S_SECRET_OBJECT_NAME_FINAL_KUSTOMIZE
+          - patch: |- 
               apiVersion: networking.k8s.io/v1
               kind: Ingress
               metadata:
-                name: $INGRESS_BASE_NAME
-                # annotations: # Add if you have env-specific annotations
-                #   kubernetes.io/ingress.class: "nginx"
+                name: $INGRESS_BASE_NAME_KUSTOMIZE
               spec:
                 rules:
-                - host: $K8S_HOST_URL_ENV
+                - host: $K8S_HOST_URL_KUSTOMIZE
                   http:
                     paths:
-                    - path: /api # Or /
+                    - path: /api 
                       pathType: Prefix
                       backend:
                         service:
-                          name: ${TARGET_ENV}-${SERVICE_BASE_NAME} # Kustomized service name
+                          name: ${TARGET_ENV_KUSTOMIZE}-${SERVICE_BASE_NAME_KUSTOMIZE} 
                           port:
                             name: http
         EOF_KUSTOMIZATION
@@ -411,32 +393,60 @@ jobs:
         echo "Generated kustomization.yaml:"
         cat $OVERLAY_DIR/kustomization.yaml
 
-        MANIFEST_FILENAME="${TARGET_ENV}-manifests-$IMAGE_TAG.yaml"
+        MANIFEST_FILENAME="${TARGET_ENV_KUSTOMIZE}-manifests-$IMAGE_TAG_KUSTOMIZE.yaml"
         kustomize build --load-restrictor LoadRestrictionsNone $OVERLAY_DIR -o $MANIFEST_FILENAME
         echo "Main manifests built: $MANIFEST_FILENAME"
         echo "artifact_name=$MANIFEST_FILENAME" >> $GITHUB_OUTPUT
         echo "manifest_path=$MANIFEST_FILENAME" >> $GITHUB_OUTPUT
 
-    - name: Upload Manifest Artifact
+    - name: Upload Main Manifest Artifact
       uses: actions/upload-artifact@v4
       with:
         name: ${{ steps.kustomize_build.outputs.artifact_name }}
         path: ${{ steps.kustomize_build.outputs.manifest_path }}
         retention-days: 7
 
-    - name: Apply Manifests to Kubernetes Cluster
-      env:
-        MANIFEST_PATH: ${{ steps.kustomize_build.outputs.manifest_path }}
-      run: |
-        echo "Applying manifests from $MANIFEST_PATH"
-        kubectl apply -f $MANIFEST_PATH
-        echo "Manifests applied."
+    # --- Steps for actual deployment to a Kubernetes Cluster (Conditional) ---
+    - name: Configure Kubectl for Target Cluster
+      # This step will only run if deploying to production (GKE)
+      # For staging, kubectl is not configured in the runner for your local Kind.
+      if: steps.checkout_info.outputs.TARGET_ENV == 'production'
+      uses: 'google-github-actions/get-gke-credentials@v2'
+      with:
+        cluster_name: ${{ secrets.GKE_PROD_CLUSTER_NAME }} # Assumes GKE_PROD_... secrets are set
+        location: ${{ secrets.GKE_PROD_CLUSTER_LOCATION }}
 
-    - name: Verify Deployment Rollout
+    - name: Apply K8s Secret and Manifests to Cluster
+      # This step will only run if deploying to production (GKE)
+      if: steps.checkout_info.outputs.TARGET_ENV == 'production'
       env:
-        NAMESPACE: ${{ steps.set_env_vars.outputs.NAMESPACE }}
-        DEPLOYMENT_NAME_FINAL: ${{ steps.checkout_info.outputs.TARGET_ENV }}-${{ steps.set_env_vars.outputs.DEPLOYMENT_BASE_NAME }}
+        NAMESPACE_FOR_APPLY: ${{ steps.set_env_vars.outputs.NAMESPACE }}
+        SECRET_YAML_PATH_FOR_APPLY: ${{ steps.create_k8s_secret_yaml.outputs.artifact_path }} # Path to downloaded secret artifact if needed, or use the generated one
+        MANIFEST_PATH_FOR_APPLY: ${{ steps.kustomize_build.outputs.manifest_path }}
       run: |
-        echo "Verifying rollout status for deployment $DEPLOYMENT_NAME_FINAL in $NAMESPACE..."
-        kubectl rollout status deployment/$DEPLOYMENT_NAME_FINAL -n $NAMESPACE --timeout=5m
-        echo "Deployment $DEPLOYMENT_NAME_FINAL rollout verified."
+        echo "TARGET_ENV is production. Applying resources to cluster..."
+        
+        # Ensure namespace exists in production cluster
+        kubectl create namespace $NAMESPACE_FOR_APPLY --dry-run=client -o yaml | kubectl apply -f -
+        
+        # Apply the Secret YAML first (download if necessary, or assume it's available if generated in this job)
+        # For simplicity, assuming the SECRET_YAML_PATH_FOR_APPLY is the path to the file generated earlier in the job.
+        # If you were downloading from an artifact from a previous job, you'd use actions/download-artifact here.
+        if [[ -f "$SECRET_YAML_PATH_FOR_APPLY" ]]; then
+          echo "Applying K8s Secret from $SECRET_YAML_PATH_FOR_APPLY to Production namespace $NAMESPACE_FOR_APPLY..."
+          kubectl apply -f $SECRET_YAML_PATH_FOR_APPLY -n $NAMESPACE_FOR_APPLY
+        else
+          echo "Warning: Secret YAML file not found at $SECRET_YAML_PATH_FOR_APPLY. Skipping secret apply."
+        fi
+        
+        echo "Applying main manifests from $MANIFEST_PATH_FOR_APPLY to Production namespace $NAMESPACE_FOR_APPLY..."
+        kubectl apply -f $MANIFEST_PATH_FOR_APPLY -n $NAMESPACE_FOR_APPLY
+
+    - name: Verify Production Deployment Rollout
+      if: steps.checkout_info.outputs.TARGET_ENV == 'production'
+      env:
+        NAMESPACE_FOR_VERIFY: ${{ steps.set_env_vars.outputs.NAMESPACE }}
+        DEPLOYMENT_NAME_FINAL_FOR_VERIFY: ${{ steps.checkout_info.outputs.TARGET_ENV }}-${{ steps.set_env_vars.outputs.DEPLOYMENT_BASE_NAME }}
+      run: |
+        echo "Verifying Production rollout for $DEPLOYMENT_NAME_FINAL_FOR_VERIFY in $NAMESPACE_FOR_VERIFY..."
+        kubectl rollout status deployment/$DEPLOYMENT_NAME_FINAL_FOR_VERIFY -n $NAMESPACE_FOR_VERIFY --timeout=5m
