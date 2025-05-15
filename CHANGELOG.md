@@ -1,3 +1,10 @@
+# [1.13.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.12.1...v1.13.0) (2025-05-15)
+
+
+### Features
+
+* Changed config.ts and database.ts to be more robust and started using google secrets and changed multiple other files to handle envs better. ([a8f6916](https://github.com/mahimn01/quirio-backend-express/commit/a8f6916d781f342a3abd1b89d0b8feb8051a1144))
+
 ## [1.12.1](https://github.com/mahimn01/quirio-backend-express/compare/v1.12.0...v1.12.1) (2025-05-15)
 
 
