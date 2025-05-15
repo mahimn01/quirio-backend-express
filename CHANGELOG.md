@@ -1,3 +1,10 @@
+# [1.14.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.13.1...v1.14.0) (2025-05-15)
+
+
+### Features
+
+* added change to deploy.yml to fix error ([a2f074c](https://github.com/mahimn01/quirio-backend-express/commit/a2f074c8b27ddca19a8eed7af890af8e42e255a5))
+
 ## [1.13.1](https://github.com/mahimn01/quirio-backend-express/compare/v1.13.0...v1.13.1) (2025-05-15)
 
 
