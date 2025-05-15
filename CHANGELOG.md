@@ -1,3 +1,10 @@
+## [1.13.1](https://github.com/mahimn01/quirio-backend-express/compare/v1.13.0...v1.13.1) (2025-05-15)
+
+
+### Bug Fixes
+
+* fix syntax error in deploy.yml ([ee98bbb](https://github.com/mahimn01/quirio-backend-express/commit/ee98bbb517d609b855dc3af6c29dc61115f00e88))
+
 # [1.13.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.12.1...v1.13.0) (2025-05-15)
 
 
