@@ -1,3 +1,10 @@
+## [1.12.1](https://github.com/mahimn01/quirio-backend-express/compare/v1.12.0...v1.12.1) (2025-05-15)
+
+
+### Bug Fixes
+
+* Move glob to production dependencies ([03fdb75](https://github.com/mahimn01/quirio-backend-express/commit/03fdb757983cccae1da505b29cd1d9b89d66b814))
+
 # [1.12.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.11.0...v1.12.0) (2025-05-14)
 
 
