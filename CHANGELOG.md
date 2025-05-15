@@ -1,3 +1,10 @@
+# [1.16.0](https://github.com/mahimn01/quirio-backend-express/compare/v1.15.6...v1.16.0) (2025-05-15)
+
+
+### Features
+
+* added system health check at v1/system/health for kubernetes, currently not a robust and complete implementation, but enough for alpha version. And fixed health check URL in k8s/deployment ([104b372](https://github.com/mahimn01/quirio-backend-express/commit/104b3724880f3fb168e4f16a1fa2fe2b1e3af1df))
+
 ## [1.15.6](https://github.com/mahimn01/quirio-backend-express/compare/v1.15.5...v1.15.6) (2025-05-15)
 
 
