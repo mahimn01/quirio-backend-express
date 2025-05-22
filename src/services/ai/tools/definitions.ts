@@ -347,16 +347,16 @@ export const PROPERTY_DATA_TOOL = {
         // Remaining parameters kept the same as in the OpenAI version
         quicklist: {
           type: "string",
-          description: "Name of the quicklist to search for. IMPORTANT: Use hyphens not underscores (e.g., 'not-vacant' not 'not_vacant')."
+          description: "Name of the quicklist to search for. IMPORTANT: Use hyphens not underscores (e.g., 'not-vacant' not 'not_vacant'). Must be one of: absentee-owner, in-state-absentee-owner, out-of-state-absentee-owner, for-sale-by-owner, active-auction, active-listing, canceled-listing, cash-buyer, corporate-owned, expired-listing, failed-listing, fix-and-flip, free-and-clear, has-hoa, has-hoa-fees, high-equity, inherited, listed-below-market-price, low-equity, mailing-address-vacant, notice-of-default, notice-of-lis-pendens, notice-of-sale, on-market, out-of-state-owner, owner-occupied, pending-listing, preforeclosure, recently-sold, same-property-and-mailing-address, tax-default, tired-landlord, unknown-equity, vacant, vacant-lot, senior-owner, not-vacant, not-owner-occupied, not-on-market"
         },
         quicklists: {
           type: "array",
-          description: "Array of quicklist names to search for (AND logic - properties matching ALL quicklists).",
+          description: "Array of quicklist names to search for (AND logic - properties matching ALL quicklists). Must be one of: absentee-owner, in-state-absentee-owner, out-of-state-absentee-owner, for-sale-by-owner, active-auction, active-listing, canceled-listing, cash-buyer, corporate-owned, expired-listing, failed-listing, fix-and-flip, free-and-clear, has-hoa, has-hoa-fees, high-equity, inherited, listed-below-market-price, low-equity, mailing-address-vacant, notice-of-default, notice-of-lis-pendens, notice-of-sale, on-market, out-of-state-owner, owner-occupied, pending-listing, preforeclosure, recently-sold, same-property-and-mailing-address, tax-default, tired-landlord, unknown-equity, vacant, vacant-lot, senior-owner, not-vacant, not-owner-occupied, not-on-market",
           items: { type: "string" }
         },
         orQuicklists: {
           type: "array",
-          description: "Array of quicklist names to search for (OR logic - properties matching ANY quicklist).",
+          description: "Array of quicklist names to search for (OR logic - properties matching ANY quicklist). Must be one of: absentee-owner, in-state-absentee-owner, out-of-state-absentee-owner, for-sale-by-owner, active-auction, active-listing, canceled-listing, cash-buyer, corporate-owned, expired-listing, failed-listing, fix-and-flip, free-and-clear, has-hoa, has-hoa-fees, high-equity, inherited, listed-below-market-price, low-equity, mailing-address-vacant, notice-of-default, notice-of-lis-pendens, notice-of-sale, on-market, out-of-state-owner, owner-occupied, pending-listing, preforeclosure, recently-sold, same-property-and-mailing-address, tax-default, tired-landlord, unknown-equity, vacant, vacant-lot, senior-owner, not-vacant, not-owner-occupied, not-on-market",
           items: { type: "string" }
         },
         
@@ -574,6 +574,37 @@ export const CLIENT_INFO_TOOL = {
   }
 };
 
+/**
+ * Tool definition for the "think" tool
+ * Allows Claude to externalize its reasoning process during complex tasks
+ */
+export const THINK_TOOL = {
+  type: "function" as const,
+  toolType: "reasoning", // New category: internal process tool
+  function: {
+    name: "think",
+    description: "Use this tool to think about complex problems, formulate plans, or work through reasoning steps. This tool does not retrieve external information or make any changes - it only helps you organize your thoughts and reasoning process. Use it when faced with multi-step problems, ambiguous scenarios, or when you need to plan a sequence of tool calls.",
+    parameters: {
+      type: "object",
+      properties: {
+        thought: {
+          type: "string",
+          description: "Your detailed thinking process about the current problem or task. Be thorough and methodical in your reasoning."
+        }
+      },
+      required: ["thought"]
+    }
+  },
+  Examples: [
+    {
+      thought: "To properly analyze this property investment opportunity, I need to consider multiple factors: 1) Current market conditions in the area, 2) Comparable property values, 3) Potential rental income, 4) Estimated expenses including taxes and maintenance, and 5) Projected appreciation. Let me think through each of these systematically..."
+    },
+    {
+      thought: "To help the client find the right mortgage option, I should first determine their financial situation (income, credit score, debt-to-income ratio), then identify their preferences (fixed vs. adjustable rate, loan term), and finally calculate what they can afford based on current interest rates and their down payment amount."
+    }
+  ]
+};
+
 
 /**
  * Get all available tools
@@ -588,7 +619,8 @@ export const getAllTools = (toolType?: string) => {
     CLIENT_INFO_TOOL,
     retrieveRealEstateKnowledgeTool,
     batchRetrieveRealEstateKnowledgeTool,
-    TAVILY_SEARCH_TOOL
+    TAVILY_SEARCH_TOOL,
+    // THINK_TOOL
   ];
   
   if (toolType) {
@@ -598,8 +630,11 @@ export const getAllTools = (toolType?: string) => {
   return tools;
 };
 
+
+
 export const getKnowledgeTools = () => getAllTools('knowledge');
 export const getActionTools = () => getAllTools('action');
+export const getReasoningTools = () => getAllTools('reasoning');
 
 /**
  * Get property-related tools only
@@ -639,6 +674,14 @@ export const getClientTools = () => [
  */
 export const getTavilySearchTools = () => [
   TAVILY_SEARCH_TOOL
+];
+
+/**
+ * Get think tool only
+ * @returns Array of reasoning tool definitions
+ */
+export const getThinkTool = () => [
+  THINK_TOOL
 ];
 
 export { retrieveRealEstateKnowledgeTool, batchRetrieveRealEstateKnowledgeTool };

@@ -728,6 +728,22 @@ export class assistantService {
 		}
 	}
 
+	private isClaudeModel4(modelName: string): boolean {
+		return modelName.includes('claude-sonnet-4') || modelName.includes('claude-opus-4');
+	}
+	
+	public shouldUseInterleavedThinking(
+		intentData: IntentClassification,
+		hasTools: boolean,
+		enabledThinking: boolean,
+	): boolean {
+		// Use interleaved thinking when we have both tools and complex thinking needs
+		return enabledThinking && 
+			   hasTools && 
+			   this.isClaudeModel4(process.env.CLAUDE_MODEL || '') &&
+			   process.env.CLAUDE_4_INTERLEAVED_THINKING === 'true';
+	}
+	
 	/**
 	 * Determine if knowledge gathering should be used *strictly* based on intent classification flag.
 	 */

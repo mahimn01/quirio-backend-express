@@ -194,6 +194,14 @@ export class Message extends Model {
 	public homeDataResults?: PropertyDetail[]; // Array of properties found (JSONB)
 	public homeProgress?: number; // 0-100 progress (optional)
 
+	public hasEncryptedThinking?: boolean;
+	public encryptedThinking?: string;
+	public thinkingSummary?: string;
+	public interleavedThinking?: boolean;
+	public parallelToolsUsed?: boolean;
+	public parallelToolCount?: number;
+	public maxOutputTokens?: number;
+
 	// Web Search Fields (JSONB for arrays/objects)
 	public webSearchResults?: WebSearchBatchResult[] | null; // Array of search results (JSONB, Nullable)
 
@@ -345,6 +353,22 @@ export function initMessageModel(sequelize: Sequelize): void {
 			thinkingSignature: {
 				type: DataTypes.STRING,
 				allowNull: true,
+			},
+			hasEncryptedThinking: {
+				type: DataTypes.BOOLEAN,
+				defaultValue: false,
+			},
+			encryptedThinking: {
+				type: DataTypes.TEXT,
+				allowNull: true,
+			},
+			thinkingSummary: {
+				type: DataTypes.TEXT,
+				allowNull: true,
+			},
+			interleavedThinking: {
+				type: DataTypes.BOOLEAN,
+				defaultValue: false,
 			},
 			thinkingStartedAt: {
 				type: DataTypes.DATE,

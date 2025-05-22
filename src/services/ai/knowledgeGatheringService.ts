@@ -141,7 +141,7 @@ export class KnowledgeGatheringService {
 		let synthesizedKnowledge = ''; // Will hold the final synthesized text
 		let currentPhase = MessagePhase.KNOWLEDGE;
 		let knowledgeProgress = 0;
-		const MAX_TOOL_CHAIN_ITERATIONS = 6; // Adjusted max iterations for gathering
+		const MAX_TOOL_CHAIN_ITERATIONS = 10; // Adjusted max iterations for gathering
 
 		try {
 			// Initial progress update

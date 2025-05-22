@@ -32,8 +32,8 @@ import { PropertyDetail } from './property';
  */
 interface ActiveStream {
 	messageId: string;
-	sequence: number; // Sequence within the CURRENT iteration
-	text: string; // Text buffer for the CURRENT iteration
+	sequence: number;
+	text: string;
 	toolCalls: ClaudeToolCall[];
 	toolCallPositions: ToolCallPosition[];
 	status: MessageStatus;
@@ -45,27 +45,41 @@ interface ActiveStream {
 	knowledgeComplete?: boolean;
 	lastDbUpdate: number;
 	thinkingProgress?: number;
-	thinkingContent?: string; // Full accumulated thinking content
+	thinkingContent?: string;
 	thinkingStatus?: string;
 	thinkingStartTime?: number;
-	thinkingCompletedAt?: number; // Use number (Date.now()) for consistency
+	thinkingCompletedAt?: number;
 	thinkingSignature?: string;
 	contentBlocks?: Map<string, any>;
 	parallelToolsDetected?: boolean;
 	parallelToolCount?: number;
 	activeToolCalls?: Map<string, ClaudeToolCall>;
 	currentPosition?: number;
-	iterationHistory: string[]; // Stores text from PREVIOUS iterations
+	iterationHistory: string[];
 	currentIteration: number;
-	accumulatedText: string; // Text accumulated across ALL iterations
+	accumulatedText: string;
 	lastToolPosition?: number;
 	iterationToolPositions: Map<string, number>;
 	firstChunkReceived: boolean;
-	currentRequestId: string; // Tracks the ID of the current API call
+	currentRequestId: string;
 	metadata: any;
+	thinkingSummary?: string;
+	encryptedThinking?: string;
 	lastActionWasToolComplete?: boolean;
 	homeDataResults: PropertyDetail[];
 	webSearchResults: WebSearchBatchResult[];
+	hasEncryptedThinking?: boolean;
+
+	// NEW: Interleaved thinking support
+	isInterleavedThinking?: boolean;
+	interleavedThinkingActive?: boolean;
+	thinkingDuringTools?: boolean;
+	interleavedSegments?: {
+		type: 'thinking' | 'tool_call' | 'tool_result' | 'text';
+		content: string;
+		timestamp: number;
+		sequence: number;
+	}[];
 }
 
 /**
@@ -158,50 +172,26 @@ class StreamingService extends EventEmitter {
 		chatId: string,
 		phase: MessagePhase = MessagePhase.RESPONSE,
 		initialContextPhase: MessagePhase = MessagePhase.RESPONSE,
-		requestId: string = '', // Add requestId here
+		requestId: string = '',
+		isInterleavedThinking: boolean = false, // NEW PARAMETER
 	): StreamingOptions {
-		logger.info(`[STREAM] Creating streaming callbacks for ${messageId} (Initial Context Phase: ${initialContextPhase}). Request ID: ${requestId}`);
-
-		this.streamingPhases.set(messageId, phase);
-
-		// ... (isKnowledgePhase, isThinkingPhase, isSynthesisPhase logic) ...
-		const isKnowledgePhase = [
-			MessagePhase.KNOWLEDGE,
-			MessagePhase.KNOWLEDGE_DEEP,
-			MessagePhase.SYNTHESIZING,
-		].includes(phase);
-		const isThinkingPhase = phase === MessagePhase.THINKING;
-		const isSynthesisPhase = phase === MessagePhase.SYNTHESIZING;
-
 		logger.info(
-			`[STREAM] Creating streaming callbacks for ${messageId} in ${phase} phase. Request ID: ${requestId}`,
+			`[STREAM] Creating streaming callbacks for ${messageId} (Phase: ${phase}, Interleaved: ${isInterleavedThinking}). Request ID: ${requestId}`,
 		);
 
-		// Get or initialize stream state
+		// Initialize or update stream with interleaved thinking support
 		let stream = this.activeStreams.get(messageId);
 		if (!stream) {
-			// ... (Initialization logic - ensure currentRequestId is set) ...
-			logger.warn(
-				`[STREAM] Initializing stream state within createStreamingCallbacks for ${messageId} (Phase: ${phase}). This might indicate recovery or unexpected order.`,
-			);
-			const initialStatus =
-				phase === MessagePhase.KNOWLEDGE
-					? MessageStatus.GATHERING
-					: phase === MessagePhase.KNOWLEDGE_DEEP
-						? MessageStatus.GATHERING_DEEP
-						: phase === MessagePhase.SYNTHESIZING
-							? MessageStatus.SYNTHESIZING
-							: phase === MessagePhase.THINKING
-								? MessageStatus.THINKING
-								: MessageStatus.STREAMING;
-
 			stream = {
 				messageId,
 				sequence: 0,
 				text: '',
 				toolCalls: [],
 				toolCallPositions: [],
-				status: initialStatus,
+				status:
+					phase === MessagePhase.THINKING
+						? MessageStatus.THINKING
+						: MessageStatus.STREAMING,
 				phase: phase,
 				lastDbUpdate: Date.now(),
 				iterationHistory: [],
@@ -209,30 +199,35 @@ class StreamingService extends EventEmitter {
 				accumulatedText: '',
 				iterationToolPositions: new Map(),
 				firstChunkReceived: false,
-				currentRequestId: requestId, // Set initial request ID
+				currentRequestId: requestId,
 				metadata: {},
 				activeToolCalls: new Map(),
 				contentBlocks: new Map(),
 				homeDataResults: [],
 				webSearchResults: [],
+
+				// NEW: Initialize interleaved thinking state
+				isInterleavedThinking: isInterleavedThinking,
+				interleavedThinkingActive: isInterleavedThinking,
+				thinkingDuringTools: false,
+				interleavedSegments: [],
 			};
 			this.activeStreams.set(messageId, stream);
 		} else {
-			// Update phase and potentially reset request ID if needed (though usually set on first chunk)
-			stream.phase = phase;
-			stream.status = // Calculate status based on phase like above
-				phase === MessagePhase.KNOWLEDGE
-					? MessageStatus.GATHERING
-					: phase === MessagePhase.KNOWLEDGE_DEEP
-						? MessageStatus.GATHERING_DEEP
-						: phase === MessagePhase.SYNTHESIZING
-							? MessageStatus.SYNTHESIZING
-							: phase === MessagePhase.THINKING
-								? MessageStatus.THINKING
-								: MessageStatus.STREAMING;
-			// Don't reset requestId here, handleTextChunk does it
+			// Update existing stream with interleaved thinking state
+			stream.isInterleavedThinking = isInterleavedThinking;
+			stream.interleavedThinkingActive = isInterleavedThinking;
 			this.activeStreams.set(messageId, stream);
 		}
+
+		// Phase detection logic
+		const isKnowledgePhase = [
+			MessagePhase.KNOWLEDGE,
+			MessagePhase.KNOWLEDGE_DEEP,
+			MessagePhase.SYNTHESIZING,
+		].includes(phase);
+		const isThinkingPhase = phase === MessagePhase.THINKING;
+		const isSynthesisPhase = phase === MessagePhase.SYNTHESIZING;
 
 		return {
 			onStart: () => {
@@ -275,18 +270,45 @@ class StreamingService extends EventEmitter {
 			},
 
 			onThinkingProgress: (progress: ThinkingProgress) => {
-				// Directly call the handler. It will check and correct the *current* phase internally.
 				const currentStream = this.activeStreams.get(messageId);
-				this.handleThinkingProgress(messageId, chatId, progress, currentStream?.thinkingSignature);
+				this.handleThinkingProgress(
+					messageId,
+					chatId,
+					progress,
+					currentStream?.thinkingSignature,
+					currentStream?.isInterleavedThinking, // Pass interleaved state
+				);
 			},
 
-			// --- Updated onThinkingChunk call ---
-			onThinkingChunk: (chunk: string, fullThinking: string, signature?: string) => {
-				// Directly call the handler. It will check and correct the *current* phase internally.
-				this.handleThinkingChunk(messageId, chatId, chunk, fullThinking, signature);
+			// CRITICAL FIX: Enhanced thinking chunk handler for interleaved thinking
+			onThinkingChunk: (
+				chunk: string,
+				fullThinking: string,
+				signature?: string,
+			) => {
+				if (signature && signature.includes('encrypted')) {
+					this.handleEncryptedThinking(messageId, chatId, signature);
+				} else {
+					this.handleThinkingChunk(
+						messageId,
+						chatId,
+						chunk,
+						fullThinking,
+						signature,
+						isInterleavedThinking, // Pass interleaved mode
+					);
+				}
 			},
-	
-			// --- onSignatureUpdate call ---
+
+			onThinkingSummary: (summary: string, hasEncrypted: boolean) => {
+				this.handleThinkingSummary(
+					messageId,
+					chatId,
+					summary,
+					hasEncrypted,
+				);
+			},
+
 			onSignatureUpdate: (blockId: string, signature: string) => {
 				this.handleSignatureUpdate(messageId, blockId, signature);
 			},
@@ -296,21 +318,17 @@ class StreamingService extends EventEmitter {
 			},
 
 			onToolCall: (toolCall) => {
-				// Always handle tool calls regardless of phase for status updates/UI
 				this.handleToolCall(messageId, chatId, toolCall, 'starting');
 			},
 
 			onToolCallUpdate: (toolCall) => {
-				// Always handle tool calls regardless of phase
 				this.handleToolCall(messageId, chatId, toolCall, 'update');
 			},
 
 			onToolCallComplete: (toolCall) => {
-				// Always handle tool calls regardless of phase
-				// Mark that the last action was tool completion for potential status updates in onComplete
 				const stream = this.activeStreams.get(messageId);
 				if (stream) {
-					stream.lastActionWasToolComplete = true; // Mark for potential status update in onComplete
+					stream.lastActionWasToolComplete = true;
 					this.activeStreams.set(messageId, stream);
 				}
 				this.handleToolCall(messageId, chatId, toolCall, 'complete');
@@ -373,6 +391,7 @@ class StreamingService extends EventEmitter {
 						thinkingContent = claudeService.extractThinkingContent(
 							fullMessage.content,
 						);
+
 						// Attempt to get the signature from the final message structure
 						const thinkingBlock = fullMessage.content.find(
 							(b: any) =>
@@ -465,6 +484,194 @@ class StreamingService extends EventEmitter {
 			},
 			messageId,
 		};
+	}
+
+	// Add new method to streamingService.ts
+	handleThinkingSummary(
+		messageId: string,
+		chatId: string,
+		summary: string,
+		hasEncrypted: boolean,
+	): void {
+		try {
+			const stream = this.activeStreams.get(messageId);
+			if (!stream) return;
+
+			stream.thinkingSummary = summary;
+			stream.hasEncryptedThinking = hasEncrypted;
+			this.activeStreams.set(messageId, stream);
+
+			// Update database
+			Message.update(
+				{
+					thinkingSummary: summary,
+					hasEncryptedThinking: hasEncrypted,
+					thinkingStatus: 'summary_received',
+				},
+				{ where: { id: messageId } },
+			);
+
+			// Emit to frontend
+			websocketService.emitMessageUpdate(chatId, messageId, {
+				thinkingSummary: summary,
+				hasEncryptedThinking: hasEncrypted,
+				thinkingComplete: true,
+			});
+
+			logger.info(
+				`[STREAM] Received thinking summary for ${messageId}: ${summary.length} chars`,
+			);
+		} catch (error) {
+			logger.error(`[STREAM] Error handling thinking summary: ${error}`);
+		}
+	}
+
+	handleEncryptedThinking(
+		messageId: string,
+		chatId: string,
+		signature: string,
+	): void {
+		try {
+			const stream = this.activeStreams.get(messageId);
+			if (!stream) return;
+
+			stream.hasEncryptedThinking = true;
+			stream.thinkingSignature = signature;
+			this.activeStreams.set(messageId, stream);
+
+			// Emit to frontend that thinking was encrypted
+			websocketService.emitMessageUpdate(chatId, messageId, {
+				hasEncryptedThinking: true,
+				thinkingEncrypted: true,
+				thinkingStatus: 'encrypted_content_detected',
+			});
+
+			logger.info(
+				`[STREAM] Detected encrypted thinking for ${messageId}`,
+			);
+		} catch (error) {
+			logger.error(
+				`[STREAM] Error handling encrypted thinking: ${error}`,
+			);
+		}
+	}
+
+	// NEW: Handle completion for interleaved thinking sessions
+	private async handleInterleavedThinkingComplete(
+		messageId: string,
+		chatId: string,
+		fullMessage: any,
+		requestId: string,
+	): Promise<void> {
+		try {
+			logger.info(
+				`[${requestId}] Handling interleaved thinking completion for ${messageId}`,
+			);
+
+			const stream = this.activeStreams.get(messageId);
+			if (!stream) {
+				logger.warn(
+					`[${requestId}] No stream found for interleaved thinking completion: ${messageId}`,
+				);
+				return;
+			}
+
+			// Extract both thinking content and text from the full message
+			let thinkingContent = '';
+			let thinkingSignature: string | undefined = undefined;
+			let hasEncryptedThinking = false;
+
+			if (fullMessage?.content && Array.isArray(fullMessage.content)) {
+				// Extract thinking content
+				thinkingContent = claudeService.extractThinkingContent(
+					fullMessage.content,
+				);
+
+				// Look for thinking blocks with signatures
+				const thinkingBlocks = fullMessage.content.filter(
+					(b: any) =>
+						b.type === 'thinking' || b.type === 'redacted_thinking',
+				);
+
+				if (thinkingBlocks.length > 0) {
+					const lastThinkingBlock =
+						thinkingBlocks[thinkingBlocks.length - 1];
+					thinkingSignature = lastThinkingBlock.signature;
+					hasEncryptedThinking =
+						lastThinkingBlock.type === 'redacted_thinking';
+				}
+			}
+
+			// Calculate thinking tokens
+			const thinkingTokens = Math.round(
+				(thinkingContent?.length || 0) / 4,
+			);
+
+			// Update the stream with final thinking data
+			stream.thinkingContent = thinkingContent;
+			stream.thinkingSignature = thinkingSignature;
+			stream.hasEncryptedThinking = hasEncryptedThinking;
+			stream.thinkingProgress = thinkingContent
+				? 100
+				: stream.thinkingProgress;
+			stream.thinkingStatus = thinkingContent
+				? 'thinking_complete'
+				: stream.thinkingStatus;
+			stream.thinkingCompletedAt = thinkingContent
+				? Date.now()
+				: stream.thinkingCompletedAt;
+
+			// Mark interleaved thinking as complete but keep stream active for final response
+			stream.interleavedThinkingActive = false;
+
+			this.activeStreams.set(messageId, stream);
+
+			// Update database with thinking completion
+			await Message.update(
+				{
+					thinkingContent: thinkingContent,
+					thinkingProgress: thinkingContent
+						? 100
+						: stream.thinkingProgress,
+					thinkingCompletedAt: thinkingContent ? new Date() : null,
+					thinkingTokens: thinkingTokens,
+					thinkingSignature: thinkingSignature,
+					thinkingStatus: thinkingContent
+						? 'thinking_complete'
+						: stream.thinkingStatus,
+					hasEncryptedThinking: hasEncryptedThinking,
+					// Don't change main status/phase - let the response continue
+					status: MessageStatus.STREAMING,
+					phase: MessagePhase.RESPONSE,
+				},
+				{ where: { id: messageId } },
+			);
+
+			// Emit thinking completion while keeping stream active
+			websocketService.emitMessageUpdate(chatId, messageId, {
+				thinkingProgress: thinkingContent
+					? 100
+					: stream.thinkingProgress,
+				thinkingComplete: !!thinkingContent,
+				hasThinking: !!thinkingContent,
+				hasThinkingData: !!thinkingContent,
+				thinkingTokens: thinkingTokens,
+				thinkingSignature: thinkingSignature,
+				hasEncryptedThinking: hasEncryptedThinking,
+				// Keep the response stream active
+				status: MessageStatus.STREAMING,
+				phase: MessagePhase.RESPONSE,
+				interleavedThinkingComplete: true,
+			});
+
+			logger.info(
+				`[${requestId}] Interleaved thinking completion handled for ${messageId}: ${thinkingTokens} tokens`,
+			);
+		} catch (error) {
+			logger.error(
+				`[${requestId}] Error handling interleaved thinking completion: ${error}`,
+			);
+		}
 	}
 
 	/**
@@ -1598,271 +1805,6 @@ class StreamingService extends EventEmitter {
 	}
 
 	/**
-	 * Transition from knowledge to response phase with enhanced data handling
-	 * Ensures all knowledge is properly preserved during the transition
-	 * And signals knowledge completion for waiting processes
-	 *
-	 * @param messageId - ID of the message being transitioned
-	 * @param chatId - ID of the chat containing the message
-	 * @param knowledgeSummary - Optional summary of the gathered knowledge
-	 */
-	async transitionToResponsePhase(
-		messageId: string,
-		chatId: string,
-		knowledgeSummary?: string,
-		preserveIterationContext: boolean = true,
-	): Promise<void> {
-		try {
-			logger.info(
-				`[STREAM] Transitioning message ${messageId} to response phase with enhanced integration and iteration preservation`,
-			);
-
-			// Get existing message to preserve ALL knowledge, thinking data, and iteration history
-			const existingMessage = await Message.findByPk(messageId);
-			if (!existingMessage) {
-				logger.warn(
-					`[STREAM] Message ${messageId} not found for transition`,
-				);
-				return;
-			}
-
-			// Get the active stream to access iteration data
-			const stream = this.activeStreams.get(messageId);
-			if (!stream) {
-				logger.warn(
-					`[STREAM] No active stream found for message ${messageId} during transition`,
-				);
-			}
-
-			// Preserve existing knowledge and thinking data
-			const existingKnowledge = existingMessage.gatheredKnowledge || '';
-			const existingSources = existingMessage.knowledgeSources || [];
-			const existingSummary = existingMessage.knowledgeSummary || '';
-			const existingToolResults =
-				existingMessage.knowledgeToolResults || [];
-			const existingThinkingContent =
-				existingMessage.thinkingContent || '';
-			const thinkingTokens = existingMessage.thinkingTokens || 0;
-
-			// Preserve iteration data (most important for text continuity)
-			const currentIterationNum = stream?.currentIteration || 1;
-			const currentText = stream?.text || '';
-			const accumulatedText =
-				stream?.accumulatedText || existingMessage.text || '';
-			const toolPositions =
-				stream?.toolCallPositions ||
-				existingMessage.toolCallPositions ||
-				[];
-			const toolCalls =
-				stream?.toolCalls || existingMessage.toolCalls || [];
-
-			// Use provided summary or existing one
-			const finalSummary =
-				knowledgeSummary ||
-				existingSummary ||
-				'Knowledge gathering complete';
-
-			// Ensure we log the current knowledge, thinking, and iteration state
-			logger.info(
-				`[STREAM] Message ${messageId} transition state:` +
-					`\n- Knowledge: ${existingKnowledge.length} chars` +
-					`\n- Sources: ${existingSources.length}` +
-					`\n- Tool results: ${existingToolResults.length}` +
-					`\n- Thinking content: ${existingThinkingContent.length} chars` +
-					`\n- Current iteration: ${currentIterationNum}` +
-					`\n- Current text: ${currentText.length} chars` +
-					`\n- Accumulated text: ${accumulatedText.length} chars` +
-					`\n- Tool positions: ${toolPositions}`,
-			);
-
-			// Update stream status if it exists
-			if (stream) {
-				stream.status = MessageStatus.FORMING;
-				stream.phase = MessagePhase.RESPONSE;
-				stream.knowledgeSummary = finalSummary;
-				stream.knowledgeSources = existingSources;
-				stream.gatheredKnowledge = existingKnowledge;
-				stream.knowledgeComplete = true;
-
-				// Most importantly - preserve the accumulated text
-				if (!stream.accumulatedText && accumulatedText) {
-					stream.accumulatedText = accumulatedText;
-					logger.info(
-						`[STREAM] Restored accumulated text during transition: ${accumulatedText.length} chars`,
-					);
-				}
-
-				this.activeStreams.set(messageId, stream);
-			}
-
-			// Update phase
-			this.streamingPhases.set(messageId, MessagePhase.RESPONSE);
-
-			// Mark knowledge gathering as complete and signal to any waiting processes
-			this.signalKnowledgeCompletion(messageId, true).catch((error) => {
-				logger.error(
-					`[STREAM] Error signaling knowledge completion: ${error}`,
-				);
-			});
-
-			// Update message in database with comprehensive knowledge, thinking, and iteration data
-			await Message.update(
-				{
-					// Knowledge data
-					knowledgeSummary: finalSummary,
-					gatheredKnowledge: existingKnowledge,
-					knowledgeSources: existingSources,
-					knowledgeToolResults: existingToolResults,
-					knowledgeProgress: 100, // Knowledge gathering complete
-
-					// Status transition
-					status: MessageStatus.FORMING,
-					phase: MessagePhase.RESPONSE,
-
-					// Preserve thinking data
-					thinkingContent: existingThinkingContent,
-					thinkingTokens: thinkingTokens,
-					thinkingStatus: existingThinkingContent
-						? 'thinking_complete'
-						: existingMessage.thinkingStatus,
-					thinkingProgress: existingThinkingContent
-						? 100
-						: existingMessage.thinkingProgress,
-
-					// CRITICAL: Preserve text and tool positions across iterations
-					text: accumulatedText,
-					toolCalls: toolCalls,
-					toolCallPositions: toolPositions,
-
-					// Store iteration metadata
-					metadata: {
-						currentIteration: currentIterationNum,
-						toolCallCount: toolCalls.length,
-						transitionPhase: 'tool_to_response',
-						accumulatedTextLength: accumulatedText.length,
-						currentTextLength: currentText.length,
-						preservedIterations: true,
-					},
-				},
-				{ where: { id: messageId } },
-			);
-
-			// Emit comprehensive update with all knowledge, thinking, and iteration data
-			websocketService.emitMessageUpdate(chatId, messageId, {
-				status: MessageStatus.FORMING,
-				phase: MessagePhase.RESPONSE,
-				knowledgeProgress: 100,
-				knowledgeSummary: finalSummary,
-				gatheredKnowledge: existingKnowledge,
-				knowledgeSources: existingSources,
-				knowledgeToolResults: existingToolResults,
-				knowledgePhase: true, // Flag that this contains knowledge data
-				isComplete: true, // Flag that knowledge gathering is complete
-				visibleInDropdown: true, // Flag to ensure it's displayed in dropdown
-				hasKnowledge: existingKnowledge.length > 0, // Explicit flag for frontend
-
-				// Include thinking data
-				thinkingComplete: existingThinkingContent ? true : false,
-				hasThinkingData: existingThinkingContent ? true : false,
-				thinkingTokens: thinkingTokens,
-
-				// Include iteration data
-				text: accumulatedText,
-				currentIteration: currentIterationNum,
-				hasMultipleIterations: currentIterationNum > 1,
-				preservedText: accumulatedText.length > 0,
-				toolCalls: toolCalls,
-				toolCallPositions: toolPositions,
-			});
-
-			// Small delay for UI transition
-			await new Promise((resolve) => setTimeout(resolve, 500));
-
-			// Update to streaming status
-			await Message.update(
-				{
-					status: MessageStatus.STREAMING,
-					phase: MessagePhase.RESPONSE,
-					// Critical: preserve the accumulated text again
-					text: accumulatedText,
-				},
-				{ where: { id: messageId } },
-			);
-
-			// Update the message status for response phase
-			websocketService.emitMessageUpdate(chatId, messageId, {
-				status: MessageStatus.STREAMING,
-				phase: MessagePhase.RESPONSE,
-
-				// Knowledge and thinking data still included
-				knowledgeProgress: 100,
-				knowledgeSummary: finalSummary,
-				gatheredKnowledge: existingKnowledge,
-				knowledgeSources: existingSources,
-				knowledgeToolResults: existingToolResults,
-				knowledgePhase: false, // Changed to false since we're no longer in knowledge phase
-				hasKnowledgeData: true, // Separate flag for presence of knowledge data
-				visibleInDropdown: true,
-				hasKnowledge: true,
-
-				// Thinking data
-				thinkingComplete: existingThinkingContent ? true : false,
-				thinkingTokens: thinkingTokens,
-
-				// Most importantly - include iteration data
-				text: accumulatedText,
-				currentIteration: currentIterationNum,
-				hasMultipleIterations: currentIterationNum > 1,
-				preservedText: accumulatedText.length > 0,
-				toolCalls: toolCalls,
-				toolCallPositions: toolPositions,
-			});
-
-			logger.info(
-				`[STREAM] Transition complete for message ${messageId}:` +
-					`\n- Status: response phase` +
-					`\n- Knowledge sources: ${existingSources.length}` +
-					`\n- Knowledge length: ${existingKnowledge.length} chars` +
-					`\n- Thinking content: ${existingThinkingContent.length} chars` +
-					`\n- Iteration: ${currentIterationNum}` +
-					`\n- Text preserved: ${accumulatedText.length} chars` +
-					`\n- Tool positions: ${toolPositions}`,
-			);
-		} catch (error) {
-			logger.error(
-				`[STREAM] Error transitioning phases for message ${messageId}:`,
-				error instanceof Error ? error.message : 'Unknown error',
-			);
-
-			// Handle error gracefully
-			try {
-				// Still try to update the message status even if an error occurred
-				await Message.update(
-					{
-						status: MessageStatus.STREAMING, // Move to streaming anyway
-						phase: MessagePhase.RESPONSE, // Move to response phase
-						knowledgeProgress: 100, // Mark as complete
-					},
-					{ where: { id: messageId } },
-				);
-
-				// Signal knowledge completion even on error to avoid deadlocks
-				this.signalKnowledgeCompletion(messageId, false).catch(
-					(signalError) => {
-						logger.error(
-							`[STREAM] Error signaling knowledge completion after error: ${signalError}`,
-						);
-					},
-				);
-			} catch (fallbackError) {
-				logger.error(
-					`[STREAM] Error in fallback transition handling: ${fallbackError}`,
-				);
-			}
-		}
-	}
-
-	/**
 	 * Get gathered knowledge for a message with robust error handling
 	 * Used to provide knowledge to the response generation phase
 	 */
@@ -2075,6 +2017,7 @@ class StreamingService extends EventEmitter {
 		chatId: string,
 		progress: ThinkingProgress,
 		signature?: string, // Add signature parameter
+		isInterleavedThinking: boolean = false, // NEW PARAMETER
 	): void {
 		try {
 			// Get stream data
@@ -2140,6 +2083,7 @@ class StreamingService extends EventEmitter {
 					messageId,
 					progress,
 					stream.thinkingSignature,
+					isInterleavedThinking,
 				).catch((error) => {
 					logger.error(
 						`[STREAM] Error updating thinking status in DB: ${error}`,
@@ -2161,6 +2105,7 @@ class StreamingService extends EventEmitter {
 					completedBlocks: progress.completedBlocks || 0,
 				},
 				thinkingSignature: stream.thinkingSignature, // Include signature
+				isInterleavedThinking,
 			});
 
 			logger.info(
@@ -2174,22 +2119,23 @@ class StreamingService extends EventEmitter {
 	/**
 	 * Handle thinking content chunks from Claude's extended thinking
 	 */
+	// CRITICAL FIX: Updated handleThinkingChunk for interleaved thinking
 	handleThinkingChunk(
 		messageId: string,
 		chatId: string,
 		chunk: string,
-		fullThinkingForBlock: string, // Accumulated for the current block
+		fullThinkingForBlock: string,
 		signature?: string,
+		isInterleavedMode: boolean = false, // NEW PARAMETER
 	): void {
-        logger.info(`>>> handleThinkingChunk RECEIVED for ${messageId} { chunkLength: ${chunk?.length} }`);
+		logger.info(
+			`>>> handleThinkingChunk RECEIVED for ${messageId} { chunkLength: ${chunk?.length}, interleaved: ${isInterleavedMode} }`,
+		);
 
 		try {
 			let stream = this.activeStreams.get(messageId);
 			if (!stream) {
-				/* ... initialize stream ... */
-				logger.warn(
-					`[STREAM] Creating new stream instance during handleThinkingChunk for ${messageId}`,
-				);
+				// Initialize stream if missing
 				stream = {
 					messageId,
 					sequence: 0,
@@ -2197,7 +2143,9 @@ class StreamingService extends EventEmitter {
 					toolCalls: [],
 					toolCallPositions: [],
 					status: MessageStatus.THINKING,
-					phase: MessagePhase.THINKING,
+					phase: isInterleavedMode
+						? MessagePhase.RESPONSE
+						: MessagePhase.THINKING,
 					lastDbUpdate: Date.now(),
 					iterationHistory: [],
 					currentIteration: 1,
@@ -2211,88 +2159,104 @@ class StreamingService extends EventEmitter {
 					contentBlocks: new Map(),
 					homeDataResults: [],
 					webSearchResults: [],
+					isInterleavedThinking: isInterleavedMode,
+					interleavedThinkingActive: isInterleavedMode,
+					interleavedSegments: [],
 				};
 				this.activeStreams.set(messageId, stream);
 			}
 
-			// *** FIX 3b (Keep this reactive check) ***
-			if (stream.phase !== MessagePhase.THINKING) {
-				logger.warn(
-					`[STREAM] Correcting phase from ${stream.phase} to THINKING in handleThinkingChunk for ${messageId}`,
-				);
-				stream.phase = MessagePhase.THINKING;
-				stream.status = MessageStatus.THINKING; // Ensure status matches
-				// Initialize thinking status if it wasn't started correctly
+			// CRITICAL FIX: Don't change phase during interleaved thinking
+			if (isInterleavedMode) {
+				// For interleaved thinking, preserve the current phase
+				// Thinking can happen during RESPONSE phase with tools
 				if (
-					stream.thinkingStatus !== 'thinking_started' &&
-					stream.thinkingStatus !== 'thinking_in_progress'
+					!stream.thinkingStatus ||
+					stream.thinkingStatus === 'not_started'
 				) {
 					stream.thinkingStatus = 'thinking_in_progress';
-					stream.thinkingProgress = 5; // Start at 5%
+					stream.thinkingProgress = 5;
 					stream.thinkingStartTime =
 						stream.thinkingStartTime || Date.now();
 					logger.info(
-						`[STREAM] Initialized thinking status reactively in handleThinkingChunk.`,
+						`[STREAM] Initialized interleaved thinking for ${messageId} in ${stream.phase} phase`,
 					);
 				}
-				// Emit corrected state immediately? Optional, but could help UI sync.
-				websocketService.emitMessageUpdate(chatId, messageId, {
-					status: stream.status,
-					phase: stream.phase,
-					hasThinking: true,
-					thinkingProgress: stream.thinkingProgress,
-					thinkingStatus: stream.thinkingStatus,
-				});
-			}
-			// *** END FIX 3b ***
 
-			// 1. Append chunk to FULL thinking content cache
+				// Track that thinking is happening during tools
+				if (stream.toolCalls && stream.toolCalls.length > 0) {
+					stream.thinkingDuringTools = true;
+				}
+			} else {
+				// Original logic for non-interleaved thinking
+				if (stream.phase !== MessagePhase.THINKING) {
+					logger.warn(
+						`[STREAM] Correcting phase from ${stream.phase} to THINKING for non-interleaved thinking`,
+					);
+					stream.phase = MessagePhase.THINKING;
+					stream.status = MessageStatus.THINKING;
+				}
+			}
+
+			// Update thinking content
 			stream.thinkingContent = (stream.thinkingContent || '') + chunk;
 
-			// 2. Update signature if provided
-			if (signature) stream.thinkingSignature = signature;
+			if (signature) {
+				stream.thinkingSignature = signature;
+			}
 
-			// 3. Increment thinking sequence (use main sequence or a separate one if needed)
-			stream.sequence++; // Using main sequence for simplicity here
+			stream.sequence++;
 
-			// 4. Emit the *granular* chunk via WebSocket
+			// Track interleaved segment
+			if (isInterleavedMode && stream.interleavedSegments) {
+				stream.interleavedSegments.push({
+					type: 'thinking',
+					content: chunk,
+					timestamp: Date.now(),
+					sequence: stream.sequence,
+				});
+			}
+
+			// Emit thinking chunk
 			if (chunk && chunk.length > 0) {
-				// logger.debug(`[STREAM WS Emit] Sending thinking chunk Seq=${stream.sequence}, Size=${chunk.length} for ${messageId}`);
 				websocketService.emitThinkingTextChunk(
 					chatId,
 					messageId,
 					chunk,
-					stream.sequence, // Pass sequence
+					stream.sequence,
+					isInterleavedMode, // Pass interleaved flag to frontend
 				);
-				logger.info(`[STREAM WS Emit FOR THINKING] Sending thinking chunk Seq=${stream.sequence}, Size=${chunk.length} for ${messageId}`);
+
+				logger.info(
+					`[STREAM WS Emit FOR ${isInterleavedMode ? 'INTERLEAVED' : 'REGULAR'} THINKING] Chunk Seq=${stream.sequence}, Size=${chunk.length} for ${messageId}`,
+				);
 			}
 
-			// 5. Update DB periodically (less frequently than WS)
+			// Update database periodically
 			const now = Date.now();
 			if (now - (stream.lastDbUpdate || 0) > 2000) {
-				// logger.debug(`[STREAM DB Update] Saving thinking content (${stream.thinkingContent?.length} chars) for ${messageId}`);
 				this.updateThinkingContentInDB(
 					messageId,
 					stream.thinkingContent,
 				).catch((error) => {
 					logger.error(
-						`[STREAM] Failed DB update for thinking content on ${messageId}: ${error}`,
+						`[STREAM] Failed DB update for thinking content: ${error}`,
 					);
 				});
+
 				if (stream.thinkingSignature) {
 					this.updateThinkingSignatureInDB(
 						messageId,
 						stream.thinkingSignature,
 					).catch((error) => {
 						logger.error(
-							`[STREAM] Failed DB update for thinking signature on ${messageId}: ${error}`,
+							`[STREAM] Failed DB update for thinking signature: ${error}`,
 						);
 					});
 				}
 				stream.lastDbUpdate = now;
 			}
 
-			// 6. Save updated stream state
 			this.activeStreams.set(messageId, stream);
 		} catch (error) {
 			logger.error(
@@ -2826,13 +2790,12 @@ class StreamingService extends EventEmitter {
 		}
 	}
 
-	/**
-	 * Update message with thinking status
-	 */
+	// UPDATED: _updateThinkingStatus with interleaved support
 	private async _updateThinkingStatus(
 		messageId: string,
 		progress: ThinkingProgress,
-		signature?: string, // Add signature parameter
+		signature?: string,
+		isInterleavedMode: boolean = false,
 	): Promise<void> {
 		try {
 			const updateData: any = {
@@ -2841,22 +2804,30 @@ class StreamingService extends EventEmitter {
 				thinkingUpdatedAt: new Date(),
 			};
 
-			// Add signature if provided
 			if (signature) {
 				updateData.thinkingSignature = signature;
 			}
 
-			// Add completion date if complete
+			// Handle status updates differently for interleaved thinking
 			if (progress.status === 'thinking_complete') {
 				updateData.thinkingCompletedAt = new Date();
-				updateData.status = MessageStatus.THINKING_COMPLETE;
-			} else {
+
+				if (isInterleavedMode) {
+					// For interleaved thinking, don't change main status
+					// Keep it as STREAMING to allow response to continue
+					updateData.status = MessageStatus.STREAMING;
+				} else {
+					// For regular thinking, change to thinking complete
+					updateData.status = MessageStatus.THINKING_COMPLETE;
+				}
+			} else if (!isInterleavedMode) {
 				updateData.status = MessageStatus.THINKING;
 			}
 
 			await Message.update(updateData, { where: { id: messageId } });
+
 			logger.debug(
-				`[STREAM] Updated thinking status in DB for ${messageId}: ${progress.status} at ${progress.progress}%${signature ? ' with signature' : ''}`,
+				`[STREAM] Updated ${isInterleavedMode ? 'interleaved ' : ''}thinking status in DB for ${messageId}: ${progress.status} at ${progress.progress}%`,
 			);
 		} catch (error) {
 			logger.error(`[STREAM] Error updating thinking status: ${error}`);

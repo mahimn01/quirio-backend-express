@@ -13,6 +13,7 @@ import handlePropertyDataToolCall from './propertyToolHandler';
 import handleDocumentToolCall from './documentToolHandler';
 import handleUIControlToolCall from './uiControlToolHandler';
 import handleClientInfoToolCall from './clientToolHandler';
+import handleThinkToolCall from './thinkToolHandler';
 import {
 	handleBatchRetrieveRealEstateKnowledgeTool,
 	handleRetrieveRealEstateKnowledgeTool,
@@ -31,6 +32,7 @@ import {
 	DOCUMENT_TOOL,
 	UI_CONTROL_TOOL,
 	TAVILY_SEARCH_TOOL,
+	THINK_TOOL,
 } from './definitions'; // Adjust path
 import {
 	retrieveRealEstateKnowledgeTool,
@@ -53,6 +55,7 @@ const toolDefinitionsMap: Record<string, any> = {
 		retrieveRealEstateKnowledgeTool,
 	[batchRetrieveRealEstateKnowledgeTool.function.name]:
 		batchRetrieveRealEstateKnowledgeTool,
+	[THINK_TOOL.function.name]: THINK_TOOL,
 	// Add other tools here if needed
 };
 
@@ -275,9 +278,15 @@ async function handleToolCalls(
 				logger.error(
 					`[TOOL HANDLER:${toolRequestId}] Validation failed: Tool definition not found for '${toolCall.name}'.`,
 				);
-				const toolNotFoundErrorOutput = JSON.stringify({ success: false, error_type: 'VALIDATION_ERROR', error: `Tool '${toolCall.name}' is not defined.` });
-                return { tool_call_id: toolCall.id, output: toolNotFoundErrorOutput }; // Return error structure
-
+				const toolNotFoundErrorOutput = JSON.stringify({
+					success: false,
+					error_type: 'VALIDATION_ERROR',
+					error: `Tool '${toolCall.name}' is not defined.`,
+				});
+				return {
+					tool_call_id: toolCall.id,
+					output: toolNotFoundErrorOutput,
+				}; // Return error structure
 			}
 
 			const requiredParams = toolDefinition.parameters?.required || [];
@@ -337,12 +346,16 @@ async function handleToolCalls(
 			}
 
 			// --- 2b. Execution ---
-			logger.info(`[TOOL HANDLER:${toolRequestId}] Validation passed. Executing: ${toolCall.name}`);
+			logger.info(
+				`[TOOL HANDLER:${toolRequestId}] Validation passed. Executing: ${toolCall.name}`,
+			);
 			streamingCallbacks.onToolCall?.(toolCall);
 
 			try {
-				let handlerResult: ExtendedToolResult = { tool_call_id: toolCall.id, output: '' }; // Initialize
-
+				let handlerResult: ExtendedToolResult = {
+					tool_call_id: toolCall.id,
+					output: '',
+				}; // Initialize
 
 				switch (toolCall.name) {
 					case PROPERTY_DATA_TOOL.function.name:
@@ -416,6 +429,17 @@ async function handleToolCalls(
 							),
 						};
 						break;
+					case THINK_TOOL.function.name: {
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: (await handleThinkToolCall(
+								toolCall.id,
+								input,
+							)).output,
+						};
+						break;
+					}
+
 					default:
 						throw new Error(
 							`Handler not implemented for tool: ${toolCall.name}`,

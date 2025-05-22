@@ -89,9 +89,8 @@ export class ClaudeService {
 			this.anthropic = new Anthropic({ apiKey });
 
 			// Configuration with production-ready defaults
-			this.model =
-				process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219';
-			this.maxTokens = this.parseEnvInt('CLAUDE_MAX_TOKENS', 4096);
+			this.model = process.env.CLAUDE_MODEL || 'claude-sonnet-4-20250514'; // Updated model name
+			this.maxTokens = this.parseEnvInt('CLAUDE_MAX_TOKENS', 64000); // Increased max tokens
 			this.maxRetries = this.parseEnvInt('MAX_RETRIES', 3);
 			this.initialRetryDelay = this.parseEnvInt(
 				'INITIAL_RETRY_DELAY',
@@ -195,7 +194,7 @@ export class ClaudeService {
 	public getThinkingBudget(
 		query: string,
 		intentData?: any,
-		maxBudget = 32000,
+		maxBudget = 64000, // Increased from 32000 for Claude 4
 	): number {
 		// Base budget - minimum required by Anthropic API
 		const baseBudget = 1024;
@@ -482,13 +481,18 @@ export class ClaudeService {
 		// Set beta headers for additional features
 		const betaHeaders: Record<string, string> = {};
 
-		// Enable long output capability if needed for extended tokens
-		if (params.max_tokens > 8192) {
-			betaHeaders['anthropic-beta'] = 'output-128k-2025-02-19';
-			logger.info(
-				`Enabling extended output capability for response tokens, BETA: output-128k-2025-02-19`,
-			);
-		}
+		    // Enable interleaved thinking (tools + thinking together)
+			if (enableExtendedThinking && params.tools && params.tools.length > 0) {
+				betaHeaders['anthropic-beta'] = 'interleaved-thinking-2025-05-14';
+				logger.info(`Enabling interleaved thinking for Claude 4 with tools`);
+			}
+			
+			// Enable long output for Claude 4 (64K tokens)
+			if (params.max_tokens > 8192) {
+				// Note: Claude 4 natively supports up to 64K, no special header needed
+				logger.info(`Claude 4 supports up to 64K output tokens natively`);
+			}
+		
 
 		while (retries <= this.maxRetries) {
 			try {

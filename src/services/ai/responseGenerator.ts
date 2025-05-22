@@ -23,7 +23,6 @@ import streamingService from '../streamingService';
 import handleToolCalls from './tools/handlers'; // Central handler for parallel tool calls
 import { WebSearchBatchResult } from '../../models/message.model'; // Import the specific type
 
-
 // Import types
 import {
 	MessageAttachment,
@@ -52,12 +51,11 @@ interface HomeResult {
 }
 
 interface StructuredResults {
-    properties?: PropertyDetail[];
-    webSearches?: WebSearchBatchResult[];
-    marketStats?: { location: Location; stats: any }[]; // Add if marketStats structure is defined and returned
-    // Add other structured types as needed
+	properties?: PropertyDetail[];
+	webSearches?: WebSearchBatchResult[];
+	marketStats?: { location: Location; stats: any }[]; // Add if marketStats structure is defined and returned
+	// Add other structured types as needed
 }
-
 
 /**
  * Enhanced response generation with extended thinking, knowledge integration, and parallel tool calls
@@ -161,31 +159,40 @@ export class responseGeneratorService {
 			);
 			let thinkingUsed = shouldUseThinking;
 			let thinkingBudget = 0;
-			
-			    // *** Determine Initial Phase ***
-				const initialApiPhase = thinkingUsed ? MessagePhase.THINKING : MessagePhase.RESPONSE;
-				logger.info(`[${requestId}] Setting initial API phase for callbacks: ${initialApiPhase}`);
-			
-				// *** Create Callbacks with Correct Initial Phase ***
-				// Note: The callbacks created here might be overridden by iterationStreamingOptions later,
-				// but setting the initial phase correctly might help context.
-				// It might be better to pass the phase directly to streamMessage if possible.
-				// Let's assume claudeService doesn't use a phase from StreamingOptions directly,
-				// but relies on streamingService's internal state.
-				// So, let's update streamingService's state *before* the first call.
-				if (messageId) {
-					 const stream = streamingService.activeStreams.get(messageId);
-					 if (stream) {
-						  stream.phase = initialApiPhase;
-						  stream.status = thinkingUsed ? MessageStatus.THINKING : MessageStatus.STREAMING; // Set appropriate initial status
-						  streamingService.activeStreams.set(messageId, stream);
-						  logger.info(`[${requestId}] Updated stream cache phase to ${initialApiPhase} before first API call.`);
-					 } else {
-						  logger.warn(`[${requestId}] Could not find stream cache for ${messageId} to set initial phase.`);
-					 }
+
+			// *** Determine Initial Phase ***
+			const initialApiPhase = thinkingUsed
+				? MessagePhase.THINKING
+				: MessagePhase.RESPONSE;
+			logger.info(
+				`[${requestId}] Setting initial API phase for callbacks: ${initialApiPhase}`,
+			);
+
+			// *** Create Callbacks with Correct Initial Phase ***
+			// Note: The callbacks created here might be overridden by iterationStreamingOptions later,
+			// but setting the initial phase correctly might help context.
+			// It might be better to pass the phase directly to streamMessage if possible.
+			// Let's assume claudeService doesn't use a phase from StreamingOptions directly,
+			// but relies on streamingService's internal state.
+			// So, let's update streamingService's state *before* the first call.
+			if (messageId) {
+				const stream = streamingService.activeStreams.get(messageId);
+				if (stream) {
+					stream.phase = initialApiPhase;
+					stream.status = thinkingUsed
+						? MessageStatus.THINKING
+						: MessageStatus.STREAMING; // Set appropriate initial status
+					streamingService.activeStreams.set(messageId, stream);
+					logger.info(
+						`[${requestId}] Updated stream cache phase to ${initialApiPhase} before first API call.`,
+					);
+				} else {
+					logger.warn(
+						`[${requestId}] Could not find stream cache for ${messageId} to set initial phase.`,
+					);
 				}
-			
-			
+			}
+
 			let thinkingContentBuffer = ''; // Initialize buffer
 			let thinkingSignatureBuffer: string | null = null; // Buffer for the signature
 
@@ -204,7 +211,7 @@ export class responseGeneratorService {
 
 			// PHASE 3: Enhance system message with knowledge and thinking guidance
 			const staticSystemPrompt = LIORA_SYSTEM_PROMPT;
-            logger.debug(`[${requestId}] Using static system prompt.`);
+			logger.debug(`[${requestId}] Using static system prompt.`);
 
 			// const enhancedSystemMessage = this.enhanceSystemMessageWithContext(
 			// 	baseSystemPrompt, // Start with a base prompt
@@ -218,50 +225,65 @@ export class responseGeneratorService {
 			// );
 
 			let currentMessagesCopy = [...messages]; // Work on a copy
-            const lastUserMessageIndex = currentMessagesCopy.length - 1;
+			const lastUserMessageIndex = currentMessagesCopy.length - 1;
 
-            if (lastUserMessageIndex >= 0 && currentMessagesCopy[lastUserMessageIndex].role === 'user') {
-                const originalUserContent = currentMessagesCopy[lastUserMessageIndex].content;
+			if (
+				lastUserMessageIndex >= 0 &&
+				currentMessagesCopy[lastUserMessageIndex].role === 'user'
+			) {
+				const originalUserContent =
+					currentMessagesCopy[lastUserMessageIndex].content;
 
-                // Ensure original content is an array (Anthropic prefers array format)
-                let originalContentBlocks: any[] = [];
-                if (typeof originalUserContent === 'string') {
-                    if (originalUserContent.trim()) {
-                        originalContentBlocks.push({ type: 'text', text: originalUserContent });
-                    }
-                } else if (Array.isArray(originalUserContent)) {
-                    originalContentBlocks = originalUserContent;
-                }
+				// Ensure original content is an array (Anthropic prefers array format)
+				let originalContentBlocks: any[] = [];
+				if (typeof originalUserContent === 'string') {
+					if (originalUserContent.trim()) {
+						originalContentBlocks.push({
+							type: 'text',
+							text: originalUserContent,
+						});
+					}
+				} else if (Array.isArray(originalUserContent)) {
+					originalContentBlocks = originalUserContent;
+				}
 
-                // Create the new content array for the last user message
-                const newUserContentBlocks: any[] = [
-                    // a) Prepend the expert prompt as the first text block
-                    { type: 'text', text: expertPrompt },
-                    // b) Append the original user text/attachment blocks
-                    ...originalContentBlocks,
-                ];
+				// Create the new content array for the last user message
+				const newUserContentBlocks: any[] = [
+					// a) Prepend the expert prompt as the first text block
+					{ type: 'text', text: expertPrompt },
+					// b) Append the original user text/attachment blocks
+					...originalContentBlocks,
+				];
 
-                // Update the last message's content
-                currentMessagesCopy[lastUserMessageIndex].content = newUserContentBlocks;
-                logger.info(`[${requestId}] Prepended expert prompt to the last user message content.`);
+				// Update the last message's content
+				currentMessagesCopy[lastUserMessageIndex].content =
+					newUserContentBlocks;
+				logger.info(
+					`[${requestId}] Prepended expert prompt to the last user message content.`,
+				);
 
-                // Log structure for verification
-                const contentStructure = Array.isArray(newUserContentBlocks)
-                    ? newUserContentBlocks.map((c: any) => c.type).join(', ')
-                    : typeof newUserContentBlocks;
-                logger.debug(`[${requestId}] Updated last message content structure: [${contentStructure}]`);
-
-            } else {
-                logger.error(`[${requestId}] CRITICAL: Could not find the last user message in the provided history to inject expert prompt. History length: ${messages.length}. Last message role: ${messages[lastUserMessageIndex]?.role}. Aborting.`);
-                throw new Error("Internal error: Invalid message structure for response generation.");
-            }
+				// Log structure for verification
+				const contentStructure = Array.isArray(newUserContentBlocks)
+					? newUserContentBlocks.map((c: any) => c.type).join(', ')
+					: typeof newUserContentBlocks;
+				logger.debug(
+					`[${requestId}] Updated last message content structure: [${contentStructure}]`,
+				);
+			} else {
+				logger.error(
+					`[${requestId}] CRITICAL: Could not find the last user message in the provided history to inject expert prompt. History length: ${messages.length}. Last message role: ${messages[lastUserMessageIndex]?.role}. Aborting.`,
+				);
+				throw new Error(
+					'Internal error: Invalid message structure for response generation.',
+				);
+			}
 
 			// log the updated messages
-			logger.info(`[${requestId}] UPDATED messages: ${JSON.stringify(currentMessagesCopy, null, 2)}`);
+			logger.info(
+				`[${requestId}] UPDATED messages: ${JSON.stringify(currentMessagesCopy, null, 2)}`,
+			);
 			// Expert Prompt
 			logger.info(`[${requestId}] EXPERT Prompt: ${expertPrompt}`);
-
-
 
 			// PHASE 4: Prepare tools for response generation
 			// const actionTools = getActionTools();
@@ -273,13 +295,11 @@ export class responseGeneratorService {
 			);
 
 			// PHASE 5: Setup API parameters for response with appropriate thinking configuration
+			// In responseGenerator.ts
 			const apiParams: any = {
-				model: process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219',
-				max_tokens: parseInt(
-					process.env.CLAUDE_MAX_TOKENS || '50000',
-					10,
-				),
-				messages: currentMessagesCopy, // Use our copy that will be updated during the loop
+				model: process.env.CLAUDE_MODEL || 'claude-sonnet-4-20250514', // Updated
+				max_tokens: parseInt(process.env.CLAUDE_MAX_TOKENS || '64000', 10), // Increased from 50000
+				messages: currentMessagesCopy,
 				system: staticSystemPrompt,
 				temperature: thinkingUsed ? 1 : 0.7,
 				tools: claudeTools.length > 0 ? claudeTools : undefined,
@@ -309,16 +329,15 @@ export class responseGeneratorService {
 
 			let currentMessagesForTools = [...messages]; // Use a mutable copy for the loop
 			let toolChainIteration = 0;
-			const MAX_TOOL_CHAIN_ITERATIONS = 7; // Safety limit
+			const MAX_TOOL_CHAIN_ITERATIONS = 10; // Safety limit
 			let shouldContinueToolChain = true;
 			let lastResponseText = ''; // Stores the text from the latest iteration
 			const allToolResults: ToolResult[] = [];
 			let finalUiControlCommands: any[] | null = null;
 
 			let aggregatedProperties: PropertyDetail[] = [];
-            let aggregatedWebSearches: WebSearchBatchResult[] = [];
-            // Add others if needed
-
+			let aggregatedWebSearches: WebSearchBatchResult[] = [];
+			// Add others if needed
 
 			while (
 				shouldContinueToolChain &&
@@ -345,6 +364,8 @@ export class responseGeneratorService {
 							// *** ADD THESE LINES ***
 							enableExtendedThinking: thinkingUsed, // Explicitly pass the flag
 							thinkingBudget: thinkingBudget, // Pass the calculated budget
+							// enableInterleavedThinking: shouldUseInterleavedThinking, // Add this flag
+							enableInterleavedThinking: thinkingUsed, // for now enable always when thinking is used.
 
 							// --- CRITICAL OVERRIDE: onComplete ---
 							onComplete: (fullMsg) => {
@@ -538,31 +559,49 @@ export class responseGeneratorService {
 					}
 
 					// Execute tools using the central handler
-					const { toolResults, uiControlCommands, structuredResults } =
-						await handleToolCalls(
-							currentIterationToolCalls,
-							attachments, // Pass necessary context
-							userQuery,
-							streamingCallbacks, // Pass base callbacks for potential tool-specific streaming
-						);
+					const {
+						toolResults,
+						uiControlCommands,
+						structuredResults,
+					} = await handleToolCalls(
+						currentIterationToolCalls,
+						attachments, // Pass necessary context
+						userQuery,
+						streamingCallbacks, // Pass base callbacks for potential tool-specific streaming
+					);
 
 					// Accumulate results
 					allToolResults.push(...toolResults);
 					if (uiControlCommands?.length)
 						finalUiControlCommands = uiControlCommands;
 
-					if (structuredResults) { // Check if structuredResults object exists
-                        if (structuredResults.properties && Array.isArray(structuredResults.properties)) {
-                            aggregatedProperties.push(...structuredResults.properties);
-                            logger.debug(`[${requestId}] Aggregated ${structuredResults.properties.length} properties.`);
-                        }
-                        if (structuredResults.webSearches && Array.isArray(structuredResults.webSearches)) {
-                            aggregatedWebSearches.push(...structuredResults.webSearches);
-                            logger.debug(`[${requestId}] Aggregated ${structuredResults.webSearches.length} web search results.`);
-                        }
-                        // Add aggregation for other types (e.g., marketStats) if needed
-                        // if (structuredResults.marketStats && Array.isArray(structuredResults.marketStats)) { ... }
-                    }
+					if (structuredResults) {
+						// Check if structuredResults object exists
+						if (
+							structuredResults.properties &&
+							Array.isArray(structuredResults.properties)
+						) {
+							aggregatedProperties.push(
+								...structuredResults.properties,
+							);
+							logger.debug(
+								`[${requestId}] Aggregated ${structuredResults.properties.length} properties.`,
+							);
+						}
+						if (
+							structuredResults.webSearches &&
+							Array.isArray(structuredResults.webSearches)
+						) {
+							aggregatedWebSearches.push(
+								...structuredResults.webSearches,
+							);
+							logger.debug(
+								`[${requestId}] Aggregated ${structuredResults.webSearches.length} web search results.`,
+							);
+						}
+						// Add aggregation for other types (e.g., marketStats) if needed
+						// if (structuredResults.marketStats && Array.isArray(structuredResults.marketStats)) { ... }
+					}
 
 					// --- Prepare messages for the *next* iteration ---
 
@@ -572,7 +611,7 @@ export class responseGeneratorService {
 					logger.debug(
 						`[${requestId}] Current thinking signature status before iteration ${toolChainIteration + 1}: ${signature ? 'Available' : 'Missing'}`,
 					);
-					
+
 					// 1. Add the Assistant's message (text + tool_calls)
 					const assistantMessageContent: any[] = [];
 
@@ -749,6 +788,28 @@ export class responseGeneratorService {
 				)}`,
 			);
 
+			// Save final tool results accumulated during the loop
+			if (messageId && allToolResults.length > 0) {
+				// allToolResults is accumulated in the loop
+				logger.info(
+					`[${requestId}] Attempting to save ${allToolResults.length} final tool results for message ${messageId}.`,
+				);
+				try {
+					await MessageModel.update(
+						{ toolResults: allToolResults },
+						{ where: { id: messageId } },
+					);
+					logger.info(
+						`[${requestId}] Successfully saved final tool results for message ${messageId}.`,
+					);
+				} catch (saveError) {
+					logger.error(
+						`[${requestId}] Failed to save final tool results for message ${messageId}:`,
+						saveError,
+					);
+				}
+			}
+
 			// **CRITICAL**: Call completeStream ONCE, AFTER the loop is finished.
 			// This ensures the stream state (accumulated text, final tool calls etc.) is finalized correctly.
 			if (messageId) {
@@ -766,7 +827,7 @@ export class responseGeneratorService {
 					false, // IMPORTANT: Set preserveStream to false to allow cleanup now
 					// *** Pass aggregated structured data ***
 					aggregatedProperties,
-					aggregatedWebSearches
+					aggregatedWebSearches,
 				);
 			} else {
 				// Handle case where no messageId was provided (e.g., direct API call without DB persistence)
@@ -797,7 +858,6 @@ export class responseGeneratorService {
 				// Add counts for clarity if needed by caller
 				propertyResultsCount: aggregatedProperties.length,
 				webSearchResultsCount: aggregatedWebSearches.length,
-					
 			};
 		} catch (error) {
 			logger.error(
@@ -987,7 +1047,7 @@ Think carefully about what combination of tool calls would most efficiently addr
 		homeProperties?: PropertyDetail[], // Add properties
 	): number {
 		const baseBudget = 4000; // Min budget
-		const maxBudget = 32000; // Max allowed budget
+		const maxBudget = 48000; // Increased for Claude 4 (leaving room for response)
 
 		const intentFactors: Record<string, number> = {
 			investment_analysis: 1.0,
@@ -1024,14 +1084,10 @@ Think carefully about what combination of tool calls would most efficiently addr
 		);
 
 		// Ensure budget is within valid range [1024, max_tokens - safety_margin]
-		budget = Math.max(1024, budget); // Ensure minimum
-		// Assuming apiParams.max_tokens is available or use a default like 4096
-		const effectiveMaxTokens = parseInt(
-			process.env.CLAUDE_MAX_TOKENS || '4096',
-			10,
-		);
-		budget = Math.min(budget, effectiveMaxTokens - 512); // Ensure it's less than max_tokens with a buffer
-
+		budget = Math.max(1024, budget);
+		const effectiveMaxTokens = parseInt(process.env.CLAUDE_MAX_TOKENS || '64000', 10);
+		budget = Math.min(budget, effectiveMaxTokens - 16000); // Leave room for response
+	
 		logger.info(
 			`[ResponseGenerator] Calculated thinking budget: ${budget} tokens (Factors: Intent=${intentFactor.toFixed(2)}, Len=${lengthFactor.toFixed(2)}, KG=${knowledgeFactor.toFixed(2)}, Props=${propertyFactor.toFixed(2)})`,
 		);
