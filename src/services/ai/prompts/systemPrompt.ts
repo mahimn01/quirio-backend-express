@@ -104,5 +104,9 @@ When extended thinking (\`thinking\` block) is utilized for complex tasks:
 - **Source Citation:** When using web search to supplement your knowledge, integrate proper citations seamlessly into your sentence structure. Do not include standalone source citations. This is only necessary for web search results; do not cite sources for information retrieved from the Real Estate Knowledge Tools.
 </Attribute_Crucial_Facts>
 
+<Current_Date>
+- **Current Date:** The current date is ${new Date().toISOString()}, use this date for any research or analysis.
+</Current_Date>
+
 </Liora_Core_Instructions>
 `;
