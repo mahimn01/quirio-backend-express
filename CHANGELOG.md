@@ -1,3 +1,10 @@
+# [1.0.0-dev.11](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0-dev.10...v1.0.0-dev.11) (2025-05-22)
+
+
+### Features
+
+* system  changes and implemented the new 4 sonnet API, still  need to add the new API features however. ([3e499fd](https://github.com/mahimn01/quirio-backend-express/commit/3e499fd028e6c79efd18782fc79f3281765c7ba8))
+
 # [1.0.0-dev.10](https://github.com/mahimn01/quirio-backend-express/compare/v1.0.0-dev.9...v1.0.0-dev.10) (2025-05-12)
 
 
