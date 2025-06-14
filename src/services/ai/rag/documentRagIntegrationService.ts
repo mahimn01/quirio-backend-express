@@ -10,7 +10,18 @@ import documentManagementService, {
 import documentProcessingService from './documentProcessingService';
 import { Document } from '../../../models/document.model';
 import fileStorage from '../../../lib/fileStorage';
-import { DocumentMetadata } from './vectorDatabaseService';
+import vectorDatabaseService, {
+	DocumentMetadata,
+} from './vectorDatabaseService';
+import { SystemDocument } from '../../../models/systemDocument.model';
+
+interface RagProcessingQueue {
+	documentId: string;
+	documentType: 'regular' | 'system';
+	operation: 'process' | 'remove';
+	retryCount: number;
+	createdAt: Date;
+}
 
 // Simple in-memory queue implementation
 class ProcessingQueue {
@@ -46,7 +57,9 @@ class ProcessingQueue {
 			if (processor) {
 				await processor();
 			} else {
-				logger.warn('Processor was unexpectedly undefined in ProcessingQueue');
+				logger.warn(
+					'Processor was unexpectedly undefined in ProcessingQueue',
+				);
 			}
 		} catch (error) {
 			logger.error('Error processing queue item:', error);
@@ -62,84 +75,438 @@ class ProcessingQueue {
  * Service to handle integration between the Document system and RAG system
  */
 class DocumentRagIntegrationService {
-	private processingQueue = new ProcessingQueue();
+	private processingQueue: RagProcessingQueue[] = [];
+	private isProcessing = false;
+	private readonly maxRetries = 3;
+	private readonly processingInterval = 5000; // 5 seconds
+
+	constructor() {
+		// Start processing queue
+		this.startQueueProcessor();
+		logger.info('DocumentRagIntegrationService initialized');
+	}
 
 	/**
 	 * Queue a document for RAG processing
-	 * @param documentId The ID of the document to process
 	 */
-	// Update the queueDocumentForRagProcessing method to use the fallback-capable processor
 	async queueDocumentForRagProcessing(documentId: string): Promise<void> {
-		logger.info(`Queuing document ${documentId} for RAG processing`);
+		try {
+			// Check if it's a regular document or system document
+			const regularDoc = await Document.findByPk(documentId);
+			const systemDoc = await SystemDocument.findByPk(documentId);
 
-		await this.processingQueue.add(async () => {
-			try {
-				// Fetch the document to ensure we have the latest data
-				const document = await Document.findOne({
-					where: { id: documentId },
-				});
-
-				if (!document) {
-					logger.warn(
-						`Document ${documentId} not found, skipping RAG processing`,
-					);
-					return;
-				}
-
-				// Use the fallback-capable method
-				await this.processDocumentForRagWithFallback(document);
-			} catch (error) {
-				logger.error(
-					`Error processing queued document ${documentId} for RAG:`,
-					error,
-				);
+			if (!regularDoc && !systemDoc) {
+				throw new Error(`Document not found: ${documentId}`);
 			}
-		});
+
+			const documentType = regularDoc ? 'regular' : 'system';
+
+			// Add to queue
+			this.addToQueue({
+				documentId,
+				documentType,
+				operation: 'process',
+				retryCount: 0,
+				createdAt: new Date()
+			});
+
+			logger.info(`Queued ${documentType} document ${documentId} for RAG processing`);
+
+		} catch (error) {
+			logger.error(`Error queuing document ${documentId} for RAG processing:`, error);
+			throw error;
+		}
 	}
 
 	/**
 	 * Queue a document for RAG removal
-	 * @param documentId The ID of the document to remove
 	 */
 	async queueDocumentForRagRemoval(documentId: string): Promise<void> {
-		logger.info(`Queuing document ${documentId} for RAG removal`);
+		try {
+			// Check document type
+			const regularDoc = await Document.findByPk(documentId);
+			const systemDoc = await SystemDocument.findByPk(documentId);
 
-		await this.processingQueue.add(async () => {
-			try {
-				// Fetch the document to ensure we have the latest data
-				const document = await Document.findOne({
-					where: { id: documentId },
-				});
-
-				if (!document) {
-					logger.warn(
-						`Document ${documentId} not found for RAG removal`,
-					);
-					// Try to remove by ID anyway
-					try {
-						await documentManagementService.deleteDocument(
-							documentId.toString(),
-						);
-						logger.info(
-							`Removed document ${documentId} from RAG by ID`,
-						);
-					} catch (ragError) {
-						logger.warn(
-							`Error removing document ${documentId} from RAG by ID:`,
-							ragError,
-						);
-					}
-					return;
-				}
-
-				await this.removeDocumentFromRag(document);
-			} catch (error) {
-				logger.error(
-					`Error processing queued document ${documentId} for RAG removal:`,
-					error,
-				);
+			if (!regularDoc && !systemDoc) {
+				throw new Error(`Document not found: ${documentId}`);
 			}
-		});
+
+			const documentType = regularDoc ? 'regular' : 'system';
+
+			this.addToQueue({
+				documentId,
+				documentType,
+				operation: 'remove',
+				retryCount: 0,
+				createdAt: new Date()
+			});
+
+			logger.info(`Queued ${documentType} document ${documentId} for RAG removal`);
+
+		} catch (error) {
+			logger.error(`Error queuing document ${documentId} for RAG removal:`, error);
+			throw error;
+		}
+	}
+
+	/**
+	 * Remove a document from RAG system (works for both regular and system docs)
+	 */
+	async removeDocumentFromRag(document: Document | SystemDocument): Promise<void> {
+		try {
+			const documentId = document.id;
+			const isSystemDoc = document instanceof SystemDocument;
+
+			logger.info(`Removing ${isSystemDoc ? 'system' : 'regular'} document ${documentId} from RAG`);
+
+			// FIXED: Use the correct method name
+			await vectorDatabaseService.deleteDocumentVectors(documentId);
+
+			logger.info(`Successfully removed document ${documentId} from RAG`);
+
+		} catch (error) {
+			logger.error(`Error removing document from RAG:`, error);
+			throw error;
+		}
+	}
+
+	/**
+	 * Process a regular document for RAG
+	 */
+	async processRegularDocumentForRag(document: Document): Promise<void> {
+		try {
+			logger.info(`Processing regular document ${document.id} for RAG`);
+
+			// Get file path using the correct FileStorage method
+			const uploadDir = await fileStorage.getUploadDirectory();
+			const filePath = path.join(uploadDir, document.fileReference);
+
+			// Create metadata for RAG
+			const metadata: DocumentMetadata = {
+				documentId: document.id,
+				title: document.name,
+				source: 'user_upload',
+				documentType: document.documentType,
+				lastUpdated: document.lastModifiedDate.toISOString(),
+				accessPermissions: {
+					read: document.accessPermissions.read,
+				},
+				isSystemDocument: false,
+				// Include user-specific context
+				realtorId: document.realtorId,
+			};
+
+			// Add enhanced metadata if available
+			if (document.ragMetadata) {
+				metadata.enhanced = {
+					documentSummary: document.ragMetadata.documentSummary || '',
+					keyTopics: document.ragMetadata.keyTopics || [],
+					contentTags: document.ragMetadata.contentTags || [],
+					complexityLevel: document.ragMetadata.complexityLevel || 'intermediate',
+					contentFormat: document.ragMetadata.contentFormat || 'document',
+					toneAndStyle: document.ragMetadata.toneAndStyle || 'professional',
+					targetAudience: document.ragMetadata.targetAudience || ['general'],
+					primaryKeywords: document.ragMetadata.primaryKeywords || [],
+					secondaryKeywords: document.ragMetadata.secondaryKeywords || [],
+					synonymsAndRelatedTerms: document.ragMetadata.synonymsAndRelatedTerms || [],
+					industryTerminology: document.ragMetadata.industryTerminology || [],
+					enhancementModel: document.ragMetadata.enhancementModel || 'default',
+					lastEnhanced: new Date().toISOString(),
+                    
+					// Optional properties with defaults
+					propertyFeatures: document.ragMetadata.propertyFeatures,
+					locationCharacteristics: document.ragMetadata.locationCharacteristics,
+					marketInsights: document.ragMetadata.marketInsights,
+					financialDetails: document.ragMetadata.financialDetails,
+					legalConsiderations: document.ragMetadata.legalConsiderations,
+					transactionType: document.ragMetadata.transactionType,
+					peopleReferenced: document.ragMetadata.peopleReferenced,
+					organizationsReferenced: document.ragMetadata.organizationsReferenced,
+					locationsReferenced: document.ragMetadata.locationsReferenced,
+					timeReferences: document.ragMetadata.timeReferences,
+					numericalData: document.ragMetadata.numericalData,
+					sentimentAndTone: document.ragMetadata.sentimentAndTone,
+					relevanceScore: document.ragMetadata.relevanceScore,
+					confidenceLevel: document.ragMetadata.confidenceLevel
+				};
+			}
+
+			// Process the file
+			await documentProcessingService.processFile(filePath, metadata);
+
+			logger.info(`Successfully processed regular document ${document.id} for RAG`);
+
+		} catch (error) {
+			logger.error(`Error processing regular document ${document.id} for RAG:`, error);
+			throw error;
+		}
+	}
+
+	/**
+	 * Process a system document for RAG
+	 */
+	async processSystemDocumentForRag(document: SystemDocument): Promise<void> {
+		try {
+			logger.info(`Processing system document ${document.id} for RAG`);
+
+			// Get file path using the correct FileStorage method
+			const uploadDir = await fileStorage.getUploadDirectory();
+			const filePath = path.join(uploadDir, document.fileReference);
+
+			// Create metadata for RAG
+			const metadata: DocumentMetadata = {
+				documentId: document.id,
+				title: document.title,
+				source: 'system',
+				documentType: document.documentType,
+				lastUpdated: document.lastModifiedDate.toISOString(),
+				accessPermissions: {
+					read: ['*'], // System documents are readable by all
+				},
+				isSystemDocument: true,
+			};
+
+			// Add enhanced metadata
+			if (document.metadata.tags) {
+				metadata.enhanced = {
+					keyTopics: document.metadata.tags,
+					contentTags: document.metadata.tags,
+					primaryKeywords: document.metadata.tags,
+					documentSummary: document.description || `System document: ${document.title}`,
+					complexityLevel: 'intermediate',
+					contentFormat: document.documentType,
+					targetAudience: ['real estate professionals'],
+					lastEnhanced: new Date().toISOString(),
+					enhancementModel: 'system',
+					toneAndStyle: 'professional',
+					secondaryKeywords: document.metadata.tags || [],
+					synonymsAndRelatedTerms: document.metadata.tags || [],
+					industryTerminology: document.metadata.tags || []				
+				};
+			}
+
+			// Process the file
+			await documentProcessingService.processFile(filePath, metadata);
+
+			// Update system document status
+			await document.update({
+				ragProcessingStatus: 'completed'
+			});
+
+			logger.info(`Successfully processed system document ${document.id} for RAG`);
+
+		} catch (error) {
+			// Update system document status on failure
+			if (document instanceof SystemDocument) {
+				await document.update({
+					ragProcessingStatus: 'failed'
+				});
+			}
+
+			logger.error(`Error processing system document ${document.id} for RAG:`, error);
+			throw error;
+		}
+	}
+
+	/**
+	 * Get RAG processing status
+	 */
+	async getRagProcessingStatus(): Promise<{
+		queueLength: number;
+		isProcessing: boolean;
+		recentProcessed: number;
+		recentFailed: number;
+	}> {
+		return {
+			queueLength: this.processingQueue.length,
+			isProcessing: this.isProcessing,
+			recentProcessed: 0, // Would be tracked in a database
+			recentFailed: 0,    // Would be tracked in a database
+		};
+	}
+
+	/**
+	 * Reprocess all system documents for RAG
+	 */
+	async reprocessAllSystemDocuments(): Promise<void> {
+		try {
+			logger.info('Starting reprocessing of all system documents for RAG');
+
+			const systemDocuments = await SystemDocument.findAll({
+				where: { 
+					isRagEnabled: true,
+					isSystemDocument: true 
+				}
+			});
+
+			for (const doc of systemDocuments) {
+				await this.queueDocumentForRagProcessing(doc.id);
+			}
+
+			logger.info(`Queued ${systemDocuments.length} system documents for RAG reprocessing`);
+
+		} catch (error) {
+			logger.error('Error reprocessing all system documents:', error);
+			throw error;
+		}
+	}
+
+	/**
+	 * Private methods for queue management
+	 */
+
+	private addToQueue(item: RagProcessingQueue): void {
+		// Check if item already exists in queue
+		const existingIndex = this.processingQueue.findIndex(
+			queueItem => queueItem.documentId === item.documentId && 
+			queueItem.operation === item.operation
+		);
+
+		if (existingIndex !== -1) {
+			// Update existing item
+			this.processingQueue[existingIndex] = item;
+		} else {
+			// Add new item
+			this.processingQueue.push(item);
+		}
+	}
+
+	private startQueueProcessor(): void {
+		setInterval(async () => {
+			if (!this.isProcessing && this.processingQueue.length > 0) {
+				await this.processQueue();
+			}
+		}, this.processingInterval);
+	}
+
+	private async processQueue(): Promise<void> {
+		if (this.isProcessing || this.processingQueue.length === 0) {
+			return;
+		}
+
+		this.isProcessing = true;
+
+		try {
+			const item = this.processingQueue.shift();
+			if (!item) return;
+
+			logger.info(`Processing RAG queue item: ${item.documentType} document ${item.documentId} - ${item.operation}`);
+
+			if (item.operation === 'process') {
+				await this.processDocumentFromQueue(item);
+			} else if (item.operation === 'remove') {
+				await this.removeDocumentFromQueue(item);
+			}
+
+			logger.info(`Successfully processed RAG queue item: ${item.documentId}`);
+
+		} catch (error) {
+			logger.error('Error processing RAG queue item:', error);
+
+			// Handle retry logic
+			const item = this.processingQueue[0]; // The item we just tried to process
+			if (item && item.retryCount < this.maxRetries) {
+				item.retryCount++;
+				this.addToQueue(item);
+				logger.info(`Retrying RAG processing for ${item.documentId} (attempt ${item.retryCount})`);
+			} else if (item) {
+				logger.error(`Max retries reached for RAG processing of ${item.documentId}`);
+			}
+
+		} finally {
+			this.isProcessing = false;
+		}
+	}
+
+	private async processDocumentFromQueue(item: RagProcessingQueue): Promise<void> {
+		if (item.documentType === 'regular') {
+			const document = await Document.findByPk(item.documentId);
+			if (document && document.isRagEnabled) {
+				await this.processRegularDocumentForRag(document);
+			}
+		} else if (item.documentType === 'system') {
+			const document = await SystemDocument.findByPk(item.documentId);
+			if (document && document.isRagEnabled) {
+				await this.processSystemDocumentForRag(document);
+			}
+		}
+	}
+
+	private async removeDocumentFromQueue(item: RagProcessingQueue): Promise<void> {
+		// FIXED: Use the correct method name
+		await vectorDatabaseService.deleteDocumentVectors(item.documentId);
+		
+		// Update document status if it's a system document
+		if (item.documentType === 'system') {
+			const document = await SystemDocument.findByPk(item.documentId);
+			if (document) {
+				await document.update({
+					ragProcessingStatus: undefined
+				});
+			}
+		}
+	}
+
+	/**
+	 * Utility method to check if a document is processed in RAG
+	 */
+	async isDocumentInRag(documentId: string): Promise<boolean> {
+		try {
+			// FIXED: Use the correct method with proper parameters
+			const result = await vectorDatabaseService.search(
+				new Array(1536).fill(0), // Dummy vector for filter-only search
+				{
+					must: [{
+						key: 'metadata.documentId',
+						match: { value: documentId }
+					}]
+				},
+				1
+			);
+
+			return result.length > 0;
+
+		} catch (error) {
+			logger.error(`Error checking if document ${documentId} is in RAG:`, error);
+			return false;
+		}
+	}
+
+	/**
+	 * Get documents that are in RAG but not in database (cleanup utility)
+	 */
+	async getOrphanedRagDocuments(): Promise<string[]> {
+		try {
+			// This would be implemented based on your vector database structure
+			// For now, return empty array as this requires specific vector DB queries
+			logger.info('Checking for orphaned RAG documents...');
+			return [];
+
+		} catch (error) {
+			logger.error('Error checking for orphaned RAG documents:', error);
+			return [];
+		}
+	}
+
+	/**
+	 * Clean up orphaned documents from RAG system
+	 */
+	async cleanupOrphanedRagDocuments(): Promise<number> {
+		try {
+			const orphanedIds = await this.getOrphanedRagDocuments();
+			
+			for (const documentId of orphanedIds) {
+				// FIXED: Use the correct method name
+				await vectorDatabaseService.deleteDocumentVectors(documentId);
+			}
+
+			logger.info(`Cleaned up ${orphanedIds.length} orphaned documents from RAG`);
+			return orphanedIds.length;
+
+		} catch (error) {
+			logger.error('Error cleaning up orphaned RAG documents:', error);
+			throw error;
+		}
 	}
 
 	/**
@@ -201,25 +568,26 @@ class DocumentRagIntegrationService {
 			}
 
 			// Prepare metadata for RAG - IMPORTANT: Now include access permissions
-            const ragMetadata: DocumentMetadata = {
-                documentId: document.id.toString(),
-                title: document.name,
-                source: 'file',
-                documentType: this.mapDocumentType(document.documentType),
-                lastUpdated: document.lastModifiedDate.toISOString(),
-                // Include client and home information if available
-                ...(document.clientId ? { clientId: document.clientId } : {}),
-                ...(document.homeId ? { homeId: document.homeId } : {}),
-                // Add realtorId who owns the document
-                realtorId: document.realtorId,
-                // Add access permissions to metadata
-                accessPermissions: {
-                    read: document.accessPermissions.read || [],
-                    // No need to include write/delete permissions for RAG
-                },
-                // Add a flag to indicate if this is a system document (accessible to all)
-                isSystemDocument: document.ragMetadata?.isSystemDocument === true,
-            };
+			const ragMetadata: DocumentMetadata = {
+				documentId: document.id.toString(),
+				title: document.name,
+				source: 'file',
+				documentType: this.mapDocumentType(document.documentType),
+				lastUpdated: document.lastModifiedDate.toISOString(),
+				// Include client and home information if available
+				...(document.clientId ? { clientId: document.clientId } : {}),
+				...(document.homeId ? { homeId: document.homeId } : {}),
+				// Add realtorId who owns the document
+				realtorId: document.realtorId,
+				// Add access permissions to metadata
+				accessPermissions: {
+					read: document.accessPermissions.read || [],
+					// No need to include write/delete permissions for RAG
+				},
+				// Add a flag to indicate if this is a system document (accessible to all)
+				isSystemDocument:
+					document.ragMetadata?.isSystemDocument === true,
+			};
 
 			// Add any custom metadata from the document
 			if (
@@ -373,88 +741,6 @@ class DocumentRagIntegrationService {
 				);
 			}
 
-			return false;
-		}
-	}
-
-	/**
-	 * Remove a document from RAG when it's no longer RAG-enabled or deleted
-	 * @param document The document to remove from RAG
-	 */
-	async removeDocumentFromRag(document: Document): Promise<boolean> {
-		try {
-			logger.info(`Removing document ${document.id} from RAG`);
-
-			// Check if document has RAG metadata with a RAG document ID
-			const ragDocumentId = document.ragMetadata?.ragDocumentId;
-			let removed = false;
-
-			if (ragDocumentId) {
-				// Try to delete by RAG document ID
-				try {
-					removed =
-						await documentManagementService.deleteDocument(
-							ragDocumentId,
-						);
-					logger.info(
-						`${removed ? 'Successfully' : 'Failed to'} remove document ${document.id} from RAG by RAG document ID ${ragDocumentId}`,
-					);
-				} catch (error) {
-					logger.error(
-						`Error removing document ${document.id} from RAG by RAG document ID ${ragDocumentId}:`,
-						error,
-					);
-				}
-			}
-
-			// If removal by RAG document ID failed or there was no RAG document ID, try by document ID
-			if (!removed) {
-				try {
-					removed = await documentManagementService.deleteDocument(
-						document.id.toString(),
-					);
-					logger.info(
-						`${removed ? 'Successfully' : 'Failed to'} remove document ${document.id} from RAG by document ID`,
-					);
-				} catch (error) {
-					logger.error(
-						`Error removing document ${document.id} from RAG by document ID:`,
-						error,
-					);
-				}
-			}
-
-			// If the document still exists (not being deleted), update its metadata
-			if (document) {
-				try {
-					const updatedMetadata = {
-						...(document.ragMetadata || {}),
-						ragDocumentId: null,
-						ragProcessingStatus: null,
-						ragRemovedAt: new Date().toISOString(),
-					};
-
-					await document.update({
-						ragMetadata: updatedMetadata,
-					});
-
-					logger.info(
-						`Updated document ${document.id} to clear RAG metadata`,
-					);
-				} catch (updateError) {
-					logger.error(
-						`Error updating document ${document.id} to clear RAG metadata:`,
-						updateError,
-					);
-				}
-			}
-
-			return removed;
-		} catch (error) {
-			logger.error(
-				`Error removing document ${document.id} from RAG:`,
-				error,
-			);
 			return false;
 		}
 	}

@@ -1,3 +1,5 @@
+// app.ts - Updated initialization with automatic status checker
+
 import cors from 'cors';
 import express from 'express';
 import http from 'http';
@@ -8,12 +10,6 @@ import swaggerDocument from '../swagger.json';
 import registerRoutes from './routes';
 import addErrorHandler from './middleware/error-handler';
 import { connectDB } from './config/database';
-// import User from './models/user.model'; // Adjust this import path as needed
-// import Client from './models/client.model'; // Adjust this import path as needed
-// import Home from './models/home.model'; // Adjust this import path as needed
-// import Document from './models/document.model';
-// import Settings from './models/settings.model';
-// import { ClientSuggestedHomes } from './models/clientSuggestedHomes.model';
 import { apiLimiter } from './middleware/rateLimiter';
 import db, { DbType } from './models';
 import { Model } from 'sequelize-typescript';
@@ -22,7 +18,8 @@ import environment from './config/environment';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import logger from './config/logger';
 import websocketService from './services/websocketService';
-import defaultDocumentsService from './services/defaultDocumentsService';
+import SystemDocumentsService from './services/systemDocumentService';
+import SystemDocumentStatusChecker from './services/systemDocumentStatusChecker';
 
 export default class App {
 	public express!: express.Application;
@@ -37,55 +34,48 @@ export default class App {
 	public async init(): Promise<void> {
 		const { NODE_ENV } = process.env;
 
-		// connect to postgres database
-		await connectDB();
+		try {
+			// Connect to postgres database
+			await connectDB();
 
-		this.express = express();
-		this.httpServer = http.createServer(this.express);
+			this.express = express();
+			this.httpServer = http.createServer(this.express);
 
-		// add all global middleware like cors
-		this.middleware();
+			// Add all global middleware like cors
+			this.middleware();
 
-		// this.setupWebSocket(); // Add WebSocket setup
-		websocketService.initialize(this.httpServer);
+			// Initialize WebSocket
+			websocketService.initialize(this.httpServer);
 
-		// register the all routes
-		this.routes();
+			// Register all routes
+			this.routes();
 
-		// add the middleware to handle error, make sure to add if after registering routes method
-		this.express.use(addErrorHandler);
-		this.express.use(apiLimiter); // Apply rate limiting to all routes
+			// Add error handling middleware
+			this.express.use(addErrorHandler);
+			this.express.use(apiLimiter);
 
-		// In a development/test environment, Swagger will be enabled.
-		if (NODE_ENV && NODE_ENV !== 'prod') {
-			this.setupSwaggerDocs();
+			// Setup Swagger in development/test
+			if (NODE_ENV && NODE_ENV !== 'prod') {
+				this.setupSwaggerDocs();
+			}
+
+			// Sync database models
+			await this.syncAllModels();
+
+			// Initialize system documents
+			await this.initializeSystemDocuments();
+
+			// Start automatic status checker
+			await this.startAutomaticServices();
+
+			// Setup graceful shutdown
+			this.setupGracefulShutdown();
+
+			logger.info('Application initialization completed successfully');
+		} catch (error) {
+			logger.error('Application initialization failed:', error);
+			throw error;
 		}
-
-		// Sync the models with the database
-		await this.syncAllModels();
-
-		// Check if we're in development/test mode
-		const isDevelopment = ['development', 'test', 'dev'].includes(
-			environment.NODE_ENV || '',
-		);
-		const shouldForceInit = process.env.FORCE_DEFAULT_DOCS_INIT === 'true';
-
-		// Initialize default documents for RAG system
-		// In production, only run if specifically enabled and forced
-		if (!isDevelopment && !shouldForceInit) {
-			logger.info(
-				'Default documents initialization skipped in production (without FORCE_DEFAULT_DOCS_INIT=true)',
-			);
-			return;
-		}
-
-		const startTime = Date.now();
-		await defaultDocumentsService.initializeDefaultDocuments();
-		const duration = Date.now() - startTime;
-
-		logger.info(
-			`Default documents initialization completed in ${duration}ms`,
-		);
 	}
 
 	async syncAllModels() {
@@ -94,7 +84,7 @@ export default class App {
 			const shouldResetDB =
 				environment.FORCE_DB_SYNC === 'true' && !isProduction;
 
-			console.log(`Starting database sync. Reset mode: ${shouldResetDB}`);
+			logger.info(`Starting database sync. Reset mode: ${shouldResetDB}`);
 
 			type ModelKey = Exclude<keyof DbType, 'sequelize' | 'Sequelize'>;
 			type ModelValue = DbType[ModelKey];
@@ -112,40 +102,36 @@ export default class App {
 			);
 
 			const modelNames = modelEntries.map(([name]) => name);
-			console.log('Models to synchronize:', modelNames);
+			logger.info('Models to synchronize:', modelNames);
 
 			if (shouldResetDB) {
-				// Only use force: true when explicitly resetting the database
 				await db.sequelize.sync({ force: true });
-				console.log('Database reset and synchronized.');
+				logger.info('Database reset and synchronized.');
 			} else {
-				// First, sync without strict validation to allow column addition
+				// Initial sync with alter to allow schema changes
 				await db.sequelize.sync({ alter: true, hooks: false });
-				console.log('Initial database sync complete.');
+				logger.info('Initial database sync complete.');
 
-				// If needed, you can run a migration to fill missing values here
+				// Apply any necessary data migrations
 				try {
-					// Example: Update any null userId values to a default user
+					// Example migration for new columns
 					await db.sequelize.query(
 						'UPDATE chats SET "userId" = \'default-user-id\' WHERE "userId" IS NULL',
 					);
-					console.log('Applied data fixes for new columns');
+					logger.info('Applied data fixes for new columns');
 				} catch (migrationError) {
-					console.error('Migration error:', migrationError);
+					logger.warn(
+						'Migration error (may be expected):',
+						migrationError,
+					);
 				}
 
-				// Finally, sync again with validation
+				// Final sync with validation
 				await db.sequelize.sync({ alter: true });
-				console.log(
-					'Final database synchronization with validation complete.',
-				);
+				logger.info('Final database synchronization complete.');
 			}
 
-			console.log('Synchronized models:');
-			modelNames.forEach((modelName) => {
-				console.log(`- ${modelName} synchronized`);
-			});
-
+			// Verify tables were created
 			const results = await db.sequelize.query<{ table_name: string }>(
 				"SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE';",
 				{
@@ -154,49 +140,57 @@ export default class App {
 				},
 			);
 
-			console.log(
-				'Tables in database after sync:',
-				results.map((r: { table_name: string }) => r.table_name),
+			const tableNames = results.map(
+				(r: { table_name: string }) => r.table_name,
 			);
+			logger.info('Tables in database after sync:', tableNames);
+
+			// Verify SystemDocument table was created
+			if (tableNames.includes('system_documents')) {
+				logger.info('✓ SystemDocument table created successfully');
+			} else {
+				logger.warn(
+					'⚠ SystemDocument table not found - check model registration',
+				);
+			}
 		} catch (error: any) {
-			console.error('Error synchronizing models:', error);
+			logger.error('Error synchronizing models:', error);
 			if (error.parent) {
-				console.error('Database error details:', {
+				logger.error('Database error details:', {
 					code: error.parent.code,
 					sql: error.sql,
 					table: error.parent.table,
 					column: error.parent.column,
 				});
 			}
+			throw error;
 		}
 	}
 
-	private async initializeDefaultDocuments(): Promise<void> {
+	private async initializeSystemDocuments(): Promise<void> {
 		try {
-			logger.info('Initializing default documents for RAG system');
+			logger.info('Initializing system documents');
 
-			// Check environment variables for configuration
-			const defaultDocsEnabled =
-				process.env.DEFAULT_DOCUMENTS_ENABLED === 'true';
-
-			if (!defaultDocsEnabled) {
-				logger.info(
-					'Default documents initialization skipped (DEFAULT_DOCUMENTS_ENABLED is not true)',
-				);
-				return;
-			}
-
-			// Check if we're in development/test mode
+			// Check environment configuration
+			const systemDocsEnabled =
+				process.env.SYSTEM_DOCUMENTS_ENABLED !== 'false'; // Default to true
 			const isDevelopment = ['development', 'test', 'dev'].includes(
 				environment.NODE_ENV || '',
 			);
 			const shouldForceInit =
-				process.env.FORCE_DEFAULT_DOCS_INIT === 'true';
+				process.env.FORCE_SYSTEM_DOCS_INIT === 'true';
 
-			// In production, only run if specifically enabled and forced
+			if (!systemDocsEnabled) {
+				logger.info(
+					'System documents initialization disabled (SYSTEM_DOCUMENTS_ENABLED=false)',
+				);
+				return;
+			}
+
+			// In production, only run if forced
 			if (!isDevelopment && !shouldForceInit) {
 				logger.info(
-					'Default documents initialization skipped in production (without FORCE_DEFAULT_DOCS_INIT=true)',
+					'System documents initialization skipped in production (set FORCE_SYSTEM_DOCS_INIT=true to enable)',
 				);
 				return;
 			}
@@ -204,36 +198,136 @@ export default class App {
 			const startTime = Date.now();
 
 			try {
-				await defaultDocumentsService.initializeDefaultDocuments();
+				const result =
+					await SystemDocumentsService.initializeSystemDocuments();
 				const duration = Date.now() - startTime;
+
+				logger.info('System documents initialization completed:', {
+					duration: `${duration}ms`,
+					total: result.total,
+					processed: result.processed,
+					skipped: result.skipped,
+					failed: result.failed,
+				});
+
+				// Log any failures for attention
+				if (result.failed > 0) {
+					logger.warn(
+						`${result.failed} system documents failed to process`,
+					);
+					result.details
+						.filter((d) => d.status === 'failed')
+						.forEach((d) =>
+							logger.warn(`Failed: ${d.filePath} - ${d.error}`),
+						);
+				}
+
+				// Perform initial health check
 				logger.info(
-					`Default documents initialization completed in ${duration}ms`,
+					'Performing initial health check on system documents...',
 				);
+				const healthStats =
+					await SystemDocumentsService.performBulkHealthCheck();
+				logger.info('Health check completed:', {
+					total: healthStats.total,
+					healthy: healthStats.healthy,
+					unhealthy: healthStats.unhealthy,
+				});
 			} catch (serviceError) {
-				logger.error(
-					`Default documents service error: ${serviceError instanceof Error ? serviceError.message : String(serviceError)}`,
-				);
-				logger.error(
-					`Stack trace: ${serviceError instanceof Error ? serviceError.stack : 'No stack trace available'}`,
-				);
+				logger.error('System documents service error:', serviceError);
 				logger.info(
-					'Application will continue despite default documents initialization failure',
+					'Application will continue despite system documents initialization failure',
 				);
 			}
 		} catch (error) {
-			logger.error('Error in initializeDefaultDocuments method:', error);
-			logger.error(
-				`Stack trace: ${error instanceof Error ? error.stack : 'No stack trace available'}`,
-			);
-			// Allow application to continue even with errors
+			logger.error('Error in initializeSystemDocuments method:', error);
 			logger.info(
-				'Application will continue despite default documents initialization failure',
+				'Application will continue despite system documents initialization failure',
 			);
 		}
 	}
 
 	/**
-	 * here register your all routes
+	 * Start automatic services like status checker
+	 */
+	private async startAutomaticServices(): Promise<void> {
+		try {
+			logger.info('Starting automatic services...');
+
+			// Start the system document status checker
+			const statusCheckerEnabled = process.env.STATUS_CHECKER_ENABLED !== 'false';
+			
+			if (statusCheckerEnabled) {
+				SystemDocumentStatusChecker.start();
+				logger.info('✓ System document status checker started');
+			} else {
+				logger.info('System document status checker disabled');
+			}
+
+			// You can add other automatic services here
+			// Example: email notifications, backup services, etc.
+
+		} catch (error) {
+			logger.error('Error starting automatic services:', error);
+			// Don't throw here - let the app continue
+		}
+	}
+
+	/**
+	 * Setup graceful shutdown handlers
+	 */
+	private setupGracefulShutdown(): void {
+		const gracefulShutdown = (signal: string) => {
+			logger.info(`${signal} received. Starting graceful shutdown...`);
+
+			// Stop automatic services
+			try {
+				SystemDocumentStatusChecker.stop();
+				logger.info('✓ Status checker stopped');
+			} catch (error) {
+				logger.error('Error stopping status checker:', error);
+			}
+
+			// Close database connections
+			try {
+				db.sequelize.close();
+				logger.info('✓ Database connections closed');
+			} catch (error) {
+				logger.error('Error closing database:', error);
+			}
+
+			// Close HTTP server
+			this.httpServer.close(() => {
+				logger.info('✓ HTTP server closed');
+				process.exit(0);
+			});
+
+			// Force exit after 10 seconds
+			setTimeout(() => {
+				logger.error('Could not close connections in time, forcefully shutting down');
+				process.exit(1);
+			}, 10000);
+		};
+
+		// Handle different shutdown signals
+		process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+		process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+		process.on('SIGUSR2', () => gracefulShutdown('SIGUSR2')); // nodemon restart
+
+		// Handle uncaught exceptions
+		process.on('uncaughtException', (error) => {
+			logger.error('Uncaught exception:', error);
+			gracefulShutdown('UNCAUGHT_EXCEPTION');
+		});
+
+		process.on('unhandledRejection', (reason, promise) => {
+			logger.error('Unhandled rejection at:', promise, 'reason:', reason);
+			gracefulShutdown('UNHANDLED_REJECTION');
+		});
+	}
+
+	/**
+	 * Register all routes
 	 */
 	private routes(): void {
 		this.express.get('/', this.basePathRoute);
@@ -242,18 +336,15 @@ export default class App {
 	}
 
 	/**
-	 * here you can apply your middlewares
+	 * Apply middleware
 	 */
 	private middleware(): void {
-		// support application/json type post data
-		// support application/x-www-form-urlencoded post data
-		// Helmet can help protect your app from some well-known web vulnerabilities by setting HTTP headers appropriately.
 		this.express.use(helmet({ contentSecurityPolicy: false }));
 		this.express.use(express.json({ limit: '100mb' }));
 		this.express.use(
 			express.urlencoded({ limit: '100mb', extended: true }),
 		);
-		// add multiple cors options as per your use
+
 		const corsOptions = {
 			origin: [
 				'http://localhost:3000',
@@ -270,8 +361,6 @@ export default class App {
 		res: express.Response,
 		next: () => void,
 	): void {
-		// parse request header
-		// console.log(req.headers.access_token);
 		next();
 	}
 

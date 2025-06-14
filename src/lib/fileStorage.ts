@@ -1,98 +1,576 @@
+// lib/fileStorage.ts - Enhanced File Storage Service with Database Integration
 import multer, { StorageEngine, Multer } from 'multer';
 import { RequestHandler } from 'express';
 import path from 'path';
-import fs from 'fs';
+import fs from 'fs/promises';
+import fsSync from 'fs';
 import environment from '../config/environment';
+import logger from './logger';
+import * as crypto from 'crypto';
+import SystemDocument from '../models/systemDocument.model';
+import * as mime from 'mime-types';
 
 interface FileInfo {
   filename: string;
   path: string;
   mimetype: string;
   size: number;
+  checksum?: string;
+  originalName?: string;
 }
 
-class FileStorageService {
+interface StorageStats {
+  totalFiles: number;
+  totalSize: number;
+  systemDocuments: number;
+  userUploads: number;
+  orphanedFiles: number;
+}
+
+interface FileValidationResult {
+  isValid: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
+/**
+ * Enhanced File Storage Service with Database Integration
+ * Handles both user uploads and system documents with proper tracking
+ */
+class EnhancedFileStorageService {
   private storageProvider: string;
   private uploadPath: string;
-  private storage: StorageEngine;
-  public upload: Multer;
+  private systemDocumentsPath: string;
+  private storage: StorageEngine | undefined;
+  public upload: Multer | undefined;
+  private readonly maxFileSize: number;
+  private readonly allowedMimeTypes: string[];
 
   constructor() {
-    this.storageProvider = environment.FILE_STORAGE_PROVIDER;
+    this.storageProvider = environment.FILE_STORAGE_PROVIDER || 'local';
     this.uploadPath = path.join(__dirname, '../../uploads');
+    this.systemDocumentsPath = process.env.SYSTEM_DOCUMENTS_DIR || 
+      path.join(process.cwd(), 'assets', 'system-documents');
+    
+    // Configuration
+    this.maxFileSize = parseInt(process.env.MAX_FILE_SIZE || '100') * 1024 * 1024; // Default 100MB
+    this.allowedMimeTypes = [
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'text/plain',
+      'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'image/jpeg',
+      'image/png',
+      'image/gif'
+    ];
 
-    if (!fs.existsSync(this.uploadPath)) {
-      fs.mkdirSync(this.uploadPath, { recursive: true });
-    }
+    this.initializeDirectories();
+    this.setupMulterStorage();
+  }
 
+  /**
+   * Initialize required directories
+   */
+  private initializeDirectories(): void {
+    const directories = [this.uploadPath, this.systemDocumentsPath];
+    
+    directories.forEach(dir => {
+      if (!fsSync.existsSync(dir)) {
+        fsSync.mkdirSync(dir, { recursive: true });
+        logger.info(`Created directory: ${dir}`);
+      }
+    });
+  }
+
+  /**
+   * Setup Multer storage configuration
+   */
+  private setupMulterStorage(): void {
     this.storage = multer.diskStorage({
       destination: (req, file, cb) => {
         cb(null, this.uploadPath);
       },
       filename: (req, file, cb) => {
-        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-        cb(
-          null,
-          file.fieldname +
-            '-' +
-            uniqueSuffix +
-            path.extname(file.originalname),
-        );
+        const timestamp = Date.now();
+        const randomSuffix = Math.round(Math.random() * 1e9);
+        const extension = path.extname(file.originalname);
+        const filename = `${file.fieldname}-${timestamp}-${randomSuffix}${extension}`;
+        cb(null, filename);
       },
     });
 
-    this.upload = multer({ storage: this.storage });
-  }
-
-  getUploadMiddleware(fieldName: string): RequestHandler {
-    return this.upload.single(fieldName);
-  }
-
-  async saveFile(file: Express.Multer.File): Promise<FileInfo> {
-    // In this local implementation, the file is already saved by multer
-    // In a cloud storage implementation, you would upload the file here
-    return {
-      filename: file.filename,
-      path: file.path,
-      mimetype: file.mimetype,
-      size: file.size,
-    };
-  }
-
-  async getFileUrl(filename: string): Promise<string> {
-    // In a local implementation, you might serve files through your application
-    // In a cloud storage implementation, this would return a public URL
-    return `/uploads/${filename}`;
-  }
-
-  async deleteFile(filename: string): Promise<void> {
-    const filePath = path.join(this.uploadPath, filename);
-    return new Promise((resolve, reject) => {
-      fs.unlink(filePath, (err) => {
-        if (err) {
-          reject(err);
+    this.upload = multer({ 
+      storage: this.storage,
+      limits: {
+        fileSize: this.maxFileSize
+      },
+      fileFilter: (req, file, cb) => {
+        const validation = this.validateFile(file);
+        if (validation.isValid) {
+          cb(null, true);
         } else {
-          resolve();
+          cb(new Error(validation.errors.join(', ')));
         }
-      });
+      }
     });
   }
 
-  // New method to safely get the upload directory
-  async getUploadDirectory(): Promise<string> {
-    return this.uploadPath;
+  /**
+   * Validate uploaded file
+   */
+  private validateFile(file: Express.Multer.File): FileValidationResult {
+    const errors: string[] = [];
+    const warnings: string[] = [];
+
+    // Check file size
+    if (file.size > this.maxFileSize) {
+      errors.push(`File size (${this.formatFileSize(file.size)}) exceeds maximum allowed size (${this.formatFileSize(this.maxFileSize)})`);
+    }
+
+    // Check MIME type
+    if (!this.allowedMimeTypes.includes(file.mimetype)) {
+      errors.push(`File type ${file.mimetype} is not allowed`);
+    }
+
+    // Check filename
+    if (!file.originalname || file.originalname.length === 0) {
+      errors.push('Invalid filename');
+    }
+
+    // Security check for filename
+    if (file.originalname && (file.originalname.includes('..') || file.originalname.includes('/'))) {
+      errors.push('Invalid characters in filename');
+    }
+
+    return {
+      isValid: errors.length === 0,
+      errors,
+      warnings
+    };
   }
-  
-  // Method to check if a file exists
-  async fileExists(filename: string): Promise<boolean> {
-    const filePath = path.join(this.uploadPath, filename);
+
+  /**
+   * Get upload middleware for specific field
+   */
+  getUploadMiddleware(fieldName: string): RequestHandler {
+    if (!this.upload) {
+      throw new Error('Upload middleware not initialized');
+    }
+    return this.upload.single(fieldName);
+  }
+
+  /**
+   * Get multiple files upload middleware
+   */
+  getMultipleUploadMiddleware(fieldName: string, maxCount: number = 10): RequestHandler {
+    if (!this.upload) {
+      throw new Error('Upload middleware not initialized');
+    }
+    return this.upload.array(fieldName, maxCount);
+  }
+
+  /**
+   * Save uploaded file with database tracking
+   */
+  async saveFile(file: Express.Multer.File, metadata?: Record<string, any>): Promise<FileInfo> {
     try {
-      await fs.promises.access(filePath, fs.constants.F_OK);
+      // Calculate file checksum for integrity verification
+      const checksum = await this.calculateFileChecksum(file.path);
+      
+      // Enhanced MIME type detection
+      let detectedMimeType = file.mimetype;
+      if (!detectedMimeType || detectedMimeType === 'application/octet-stream') {
+        const fileExtension = path.extname(file.originalname || file.filename).toLowerCase();
+        detectedMimeType = mime.lookup(fileExtension) || 'application/octet-stream';
+      }
+
+      const fileInfo: FileInfo = {
+        filename: file.filename,
+        path: file.path,
+        mimetype: detectedMimeType,
+        size: file.size,
+        checksum,
+        originalName: file.originalname
+      };
+
+      logger.info('File saved successfully', {
+        filename: fileInfo.filename,
+        size: this.formatFileSize(fileInfo.size),
+        mimetype: fileInfo.mimetype,
+        checksum: fileInfo.checksum?.substring(0, 8) + '...'
+      });
+
+      return fileInfo;
+    } catch (error) {
+      logger.error('Error saving file:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Copy system document to uploads directory with proper tracking
+   */
+  async copySystemDocumentToUploads(sourceFilePath: string, targetFilename?: string): Promise<FileInfo> {
+    try {
+      // Generate target filename if not provided
+      if (!targetFilename) {
+        const timestamp = Date.now();
+        const randomSuffix = Math.round(Math.random() * 1e9);
+        const extension = path.extname(sourceFilePath);
+        targetFilename = `system-doc-${timestamp}-${randomSuffix}${extension}`;
+      }
+
+      const targetPath = path.join(this.uploadPath, targetFilename);
+
+      // Copy file
+      await fs.copyFile(sourceFilePath, targetPath);
+
+      // Get file stats
+      const stats = await fs.stat(targetPath);
+      
+      // Calculate checksum
+      const checksum = await this.calculateFileChecksum(targetPath);
+      
+      // Detect MIME type
+      const extension = path.extname(sourceFilePath).toLowerCase();
+      const mimetype = mime.lookup(extension) || 'application/octet-stream';
+
+      const fileInfo: FileInfo = {
+        filename: targetFilename,
+        path: targetPath,
+        mimetype,
+        size: stats.size,
+        checksum,
+        originalName: path.basename(sourceFilePath)
+      };
+
+      logger.info('System document copied to uploads', {
+        source: sourceFilePath,
+        target: targetFilename,
+        size: this.formatFileSize(fileInfo.size)
+      });
+
+      return fileInfo;
+    } catch (error) {
+      logger.error('Error copying system document:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Get file URL for serving
+   */
+  async getFileUrl(filename: string): Promise<string> {
+    try {
+      // In a local implementation, return a path that can be served by Express
+      // In production, this might be a CDN URL or signed URL
+      return `/api/files/download/${filename}`;
+    } catch (error) {
+      logger.error('Error generating file URL:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Check if file exists
+   */
+  async fileExists(filename: string): Promise<boolean> {
+    try {
+      const filePath = path.join(this.uploadPath, filename);
+      await fs.access(filePath, fsSync.constants.F_OK);
       return true;
     } catch (error) {
       return false;
     }
   }
+
+  /**
+   * Get file information
+   */
+  async getFileInfo(filename: string): Promise<FileInfo | null> {
+    try {
+      const filePath = path.join(this.uploadPath, filename);
+      const stats = await fs.stat(filePath);
+      const checksum = await this.calculateFileChecksum(filePath);
+      const extension = path.extname(filename).toLowerCase();
+      const mimetype = mime.lookup(extension) || 'application/octet-stream';
+
+      return {
+        filename,
+        path: filePath,
+        mimetype,
+        size: stats.size,
+        checksum
+      };
+    } catch (error) {
+      logger.error(`Error getting file info for ${filename}:`, error);
+      return null;
+    }
+  }
+
+  /**
+   * Delete file with database cleanup
+   */
+  async deleteFile(filename: string, cleanupDatabase: boolean = true): Promise<void> {
+    try {
+      const filePath = path.join(this.uploadPath, filename);
+      
+      // Check if file is referenced by any system documents
+      if (cleanupDatabase) {
+        const referencingDocs = await SystemDocument.findAll({
+          where: { fileReference: filename }
+        });
+
+        if (referencingDocs.length > 0) {
+          logger.warn(`File ${filename} is referenced by ${referencingDocs.length} system documents. Consider updating references first.`);
+          // Optionally, you might want to prevent deletion or update the references
+        }
+      }
+
+      // Delete the file
+      await fs.unlink(filePath);
+      
+      logger.info(`File deleted: ${filename}`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        logger.warn(`File not found for deletion: ${filename}`);
+      } else {
+        logger.error(`Error deleting file ${filename}:`, error);
+        throw error;
+      }
+    }
+  }
+
+  /**
+   * Get upload directory path
+   */
+  async getUploadDirectory(): Promise<string> {
+    return this.uploadPath;
+  }
+
+  /**
+   * Get system documents directory path
+   */
+  async getSystemDocumentsDirectory(): Promise<string> {
+    return this.systemDocumentsPath;
+  }
+
+  /**
+   * Get storage statistics
+   */
+  async getStorageStats(): Promise<StorageStats> {
+    try {
+      const [uploadFiles, systemDocs] = await Promise.all([
+        this.scanDirectory(this.uploadPath),
+        SystemDocument.findAll({ where: { isSystemDocument: true } })
+      ]);
+
+      const totalSize = uploadFiles.reduce((sum, file) => sum + file.size, 0);
+      const referencedFiles = new Set(systemDocs.map(doc => doc.fileReference));
+      const orphanedFiles = uploadFiles.filter(file => !referencedFiles.has(file.name));
+
+      return {
+        totalFiles: uploadFiles.length,
+        totalSize,
+        systemDocuments: systemDocs.length,
+        userUploads: uploadFiles.length - systemDocs.length,
+        orphanedFiles: orphanedFiles.length
+      };
+    } catch (error) {
+      logger.error('Error getting storage stats:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Clean up orphaned files
+   */
+  async cleanupOrphanedFiles(): Promise<{
+    deletedFiles: number;
+    freedSpace: number;
+    errors: string[];
+  }> {
+    const result = {
+      deletedFiles: 0,
+      freedSpace: 0,
+      errors: [] as string[]
+    };
+
+    try {
+      // Get all files in uploads directory
+      const uploadFiles = await this.scanDirectory(this.uploadPath);
+      
+      // Get all referenced files from database
+      const systemDocs = await SystemDocument.findAll({
+        attributes: ['fileReference']
+      });
+      
+      const referencedFiles = new Set(systemDocs.map(doc => doc.fileReference));
+      
+      // Find orphaned files
+      const orphanedFiles = uploadFiles.filter(file => 
+        !referencedFiles.has(file.name) && 
+        !file.name.startsWith('.') // Don't delete hidden files
+      );
+
+      // Delete orphaned files
+      for (const file of orphanedFiles) {
+        try {
+          await fs.unlink(file.path);
+          result.deletedFiles++;
+          result.freedSpace += file.size;
+          logger.info(`Deleted orphaned file: ${file.name}`);
+        } catch (error) {
+          const errorMsg = `Failed to delete ${file.name}: ${error}`;
+          result.errors.push(errorMsg);
+          logger.warn(errorMsg);
+        }
+      }
+
+      logger.info('Cleanup completed', {
+        deletedFiles: result.deletedFiles,
+        freedSpace: this.formatFileSize(result.freedSpace),
+        errors: result.errors.length
+      });
+
+      return result;
+    } catch (error) {
+      logger.error('Error during cleanup:', error);
+      result.errors.push(`Cleanup failed: ${error}`);
+      return result;
+    }
+  }
+
+  /**
+   * Verify file integrity using checksum
+   */
+  async verifyFileIntegrity(filename: string, expectedChecksum: string): Promise<boolean> {
+    try {
+      const filePath = path.join(this.uploadPath, filename);
+      const actualChecksum = await this.calculateFileChecksum(filePath);
+      return actualChecksum === expectedChecksum;
+    } catch (error) {
+      logger.error(`Error verifying file integrity for ${filename}:`, error);
+      return false;
+    }
+  }
+
+  /**
+   * Create a backup of important files
+   */
+  async createBackup(backupPath?: string): Promise<{
+    backupPath: string;
+    filesCopied: number;
+    totalSize: number;
+  }> {
+    try {
+      if (!backupPath) {
+        const timestamp = new Date().toISOString().split('T')[0];
+        backupPath = path.join(this.uploadPath, '..', `backup-${timestamp}`);
+      }
+
+      // Create backup directory
+      await fs.mkdir(backupPath, { recursive: true });
+
+      // Get all system documents
+      const systemDocs = await SystemDocument.findAll({
+        where: { isSystemDocument: true }
+      });
+
+      let filesCopied = 0;
+      let totalSize = 0;
+
+      for (const doc of systemDocs) {
+        try {
+          const sourcePath = path.join(this.uploadPath, doc.fileReference);
+          const targetPath = path.join(backupPath, doc.fileReference);
+          
+          await fs.copyFile(sourcePath, targetPath);
+          
+          const stats = await fs.stat(sourcePath);
+          totalSize += stats.size;
+          filesCopied++;
+          
+        } catch (error) {
+          logger.warn(`Failed to backup file ${doc.fileReference}:`, error);
+        }
+      }
+
+      logger.info('Backup created', {
+        backupPath,
+        filesCopied,
+        totalSize: this.formatFileSize(totalSize)
+      });
+
+      return { backupPath, filesCopied, totalSize };
+    } catch (error) {
+      logger.error('Error creating backup:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Private utility methods
+   */
+
+  private async calculateFileChecksum(filePath: string): Promise<string> {
+    try {
+      const fileBuffer = await fs.readFile(filePath);
+      return crypto.createHash('sha256').update(fileBuffer).digest('hex');
+    } catch (error) {
+      logger.error(`Error calculating checksum for ${filePath}:`, error);
+      throw error;
+    }
+  }
+
+  private async scanDirectory(dirPath: string): Promise<Array<{
+    name: string;
+    path: string;
+    size: number;
+    mtime: Date;
+  }>> {
+    try {
+      const files = await fs.readdir(dirPath);
+      const fileStats = await Promise.all(
+        files.map(async (file) => {
+          const filePath = path.join(dirPath, file);
+          const stats = await fs.stat(filePath);
+          
+          if (stats.isFile()) {
+            return {
+              name: file,
+              path: filePath,
+              size: stats.size,
+              mtime: stats.mtime
+            };
+          }
+          return null;
+        })
+      );
+
+      return fileStats.filter(Boolean) as Array<{
+        name: string;
+        path: string;
+        size: number;
+        mtime: Date;
+      }>;
+    } catch (error) {
+      logger.error(`Error scanning directory ${dirPath}:`, error);
+      return [];
+    }
+  }
+
+  private formatFileSize(bytes: number): string {
+    if (bytes === 0) return '0 Bytes';
+    
+    const k = 1024;
+    const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+  }
 }
 
-export default new FileStorageService();
+export default new EnhancedFileStorageService();

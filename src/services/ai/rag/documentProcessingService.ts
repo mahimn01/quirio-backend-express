@@ -107,6 +107,10 @@ class DocumentProcessingService {
 	async processFile(
 		filePath: string,
 		metadata: DocumentMetadata,
+		options: {
+			isSystemDocument?: boolean;
+			enableEnhancedMetadata?: boolean;
+		} = {},
 	): Promise<void> {
 		try {
 			logger.info(
@@ -196,20 +200,26 @@ class DocumentProcessingService {
 			metadata.extractionMethod = extractionMethod;
 
 			// Process the extracted text
-			await this.processText(text, metadata);
+			await this.processText(text, metadata, options);
 		} catch (error) {
 			logger.error(`Error processing file ${filePath}:`, error);
 
 			// Create minimal document with error information
 			try {
 				const errorText = `[Error processing document: ${error instanceof Error ? error.message : String(error)}. This document may need manual review.]`;
-				await this.processText(errorText, {
-					...metadata,
-					contentError: true,
-					errorMessage:
-						error instanceof Error ? error.message : String(error),
-					extractionMethod: 'error',
-				} as any);
+				await this.processText(
+					errorText,
+					{
+						...metadata,
+						contentError: true,
+						errorMessage:
+							error instanceof Error
+								? error.message
+								: String(error),
+						extractionMethod: 'error',
+					} as any,
+					options,
+				);
 			} catch (processingError) {
 				logger.error(
 					`Failed to create error document entry: ${processingError instanceof Error ? processingError.message : String(processingError)}`,
@@ -828,7 +838,9 @@ class DocumentProcessingService {
 
 					// Process the text
 					metadata.extractionMethod = 'unstructured_api_url';
-					await this.processText(text, metadata);
+					await this.processText(text, metadata, {
+						isSystemDocument: false,
+					});
 					return;
 				} catch (unstructuredError) {
 					logger.warn(
@@ -869,13 +881,19 @@ class DocumentProcessingService {
 			// Create error document
 			try {
 				const errorText = `[Error processing URL: ${url}. Error: ${error instanceof Error ? error.message : String(error)}. This document may need manual review.]`;
-				await this.processText(errorText, {
-					...metadata,
-					contentError: true,
-					errorMessage:
-						error instanceof Error ? error.message : String(error),
-					extractionMethod: 'error',
-				} as any);
+				await this.processText(
+					errorText,
+					{
+						...metadata,
+						contentError: true,
+						errorMessage:
+							error instanceof Error
+								? error.message
+								: String(error),
+						extractionMethod: 'error',
+					} as any,
+					{ isSystemDocument: false },
+				);
 			} catch (processingError) {
 				logger.error(
 					`Failed to create error document entry: ${processingError instanceof Error ? processingError.message : String(processingError)}`,
@@ -891,7 +909,14 @@ class DocumentProcessingService {
 	 * @param text Text content to process
 	 * @param metadata Document metadata
 	 */
-	async processText(text: string, metadata: DocumentMetadata): Promise<void> {
+	async processText(
+		text: string,
+		metadata: DocumentMetadata,
+		options: {
+			isSystemDocument?: boolean;
+			enableEnhancedMetadata?: boolean;
+		} = {},
+	): Promise<void> {
 		try {
 			logger.info(
 				`Processing text for document ${metadata.documentId} (${text.length} characters)`,
@@ -932,26 +957,33 @@ class DocumentProcessingService {
 			// Enhance metadata if enabled
 			let enhancedMetadata = { ...metadata };
 
-			if (this.metadataEnhancementEnabled) {
+			const {
+				isSystemDocument = false,
+				enableEnhancedMetadata = this.metadataEnhancementEnabled,
+			} = options;
+
+			if (enableEnhancedMetadata) {
 				logger.info(
-					`Enhancing metadata for document ${metadata.documentId}`,
+					`Enhancing metadata for ${isSystemDocument ? 'system ' : ''}document ${metadata.documentId}`,
 				);
 				try {
 					const enhancement =
 						await metadataEnhancementService.enhanceMetadata(
 							text,
 							metadata,
+							isSystemDocument,
 						);
-					enhancedMetadata = metadataEnhancementService.mergeMetadata(
-						metadata,
-						enhancement,
-					);
+					enhancedMetadata =
+						metadataEnhancementService.mergeEnhancedMetadata(
+							metadata,
+							enhancement,
+						);
 					logger.info(
-						`Successfully enhanced metadata for document ${metadata.documentId}`,
+						`Successfully enhanced metadata for ${isSystemDocument ? 'system ' : ''}document ${metadata.documentId}`,
 					);
 				} catch (error) {
 					logger.error(
-						`Error enhancing metadata for document ${metadata.documentId}:`,
+						`Error enhancing metadata for ${isSystemDocument ? 'system ' : ''}document ${metadata.documentId}:`,
 						error,
 					);
 					// Continue with original metadata if enhancement fails

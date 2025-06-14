@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, Request, Response } from 'express';
 import SystemStatusController from './components/system-status/SystemStatusController';
 import { RouteDefinition } from './types/RouteDefinition';
 import logger from './lib/logger';
@@ -22,7 +22,24 @@ import clientValidators from './validators/clientValidators';
 import documentValidators from './validators/documentValidators';
 import homeValidators from './validators/homeValidators';
 import userValidators from './validators/userValidators';
+import systemDocumentsController from './controllers/systemDocumentsController';
+import { adminOnly } from './middleware/adminAuth'; // Add this import
 import chatController from './controllers/chatController'; // Add this import
+
+// NEW IMPORTS for status checker and health monitoring
+import SystemDocumentStatusChecker from './services/systemDocumentStatusChecker';
+import fileStorage from './lib/fileStorage';
+import SystemDocument from './models/systemDocument.model';
+import db from './models';
+
+// Define AuthenticatedRequest interface (matching your existing pattern)
+interface AuthenticatedRequest extends Request {
+	user?: {
+		userId: string;
+		role?: string;
+		isAdmin?: boolean;
+	};
+}
 
 function registerControllerRoutes(routes: RouteDefinition[]): Router {
 	const controllerRouter = Router();
@@ -87,12 +104,193 @@ function registerControllerRoutes(routes: RouteDefinition[]): Router {
 	return controllerRouter;
 }
 
+// Helper function to check if user is admin
+async function isUserAdmin(userId: string): Promise<boolean> {
+	// Implementation depends on your user model
+	// For now, allow all authenticated users - replace with your logic
+	return true;
+}
+
+// Middleware to require admin access
+const requireAdmin = async (
+	req: AuthenticatedRequest,
+	res: Response,
+	next: Function,
+) => {
+	try {
+		if (!req.user) {
+			return res.status(401).json({ error: 'Authentication required' });
+		}
+
+		const isAdmin = await isUserAdmin(req.user.userId);
+		if (!isAdmin) {
+			return res.status(403).json({ error: 'Admin access required' });
+		}
+
+		next();
+	} catch (error) {
+		logger.error('Error checking admin status:', error);
+		res.status(500).json({ error: 'Authentication error' });
+	}
+};
+
+// Utility function to format file size
+function formatFileSize(bytes: number): string {
+	if (bytes === 0) return '0 Bytes';
+
+	const k = 1024;
+	const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
+	const i = Math.floor(Math.log(bytes) / Math.log(k));
+
+	return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+}
+
 export default function registerRoutes(): Router {
 	try {
 		const router = Router();
 
 		// Apply rate limiting to all routes, Not adding in Testing, may be added in future
 		// router.use(rateLimit);
+
+		// NEW: Health check routes (should be first for load balancers)
+		const healthRouter = Router();
+
+		/**
+		 * GET /health
+		 * Basic health check endpoint
+		 */
+		healthRouter.get('/', async (req: Request, res: Response) => {
+			try {
+				// Check database connection
+				await db.sequelize.authenticate();
+
+				// Get basic system info
+				const syncInfo = SystemDocumentStatusChecker.getLastSyncInfo();
+				const documentsCount = await SystemDocument.count({
+					where: { isSystemDocument: true },
+				});
+
+				res.json({
+					status: 'healthy',
+					timestamp: new Date().toISOString(),
+					database: 'connected',
+					systemDocuments: {
+						count: documentsCount,
+						statusChecker: {
+							running: syncInfo.isRunning,
+							lastSync: syncInfo.lastSyncTime,
+						},
+					},
+					uptime: process.uptime(),
+					memory: process.memoryUsage(),
+					version: process.env.npm_package_version || '1.0.0',
+				});
+			} catch (error) {
+				res.status(503).json({
+					status: 'unhealthy',
+					timestamp: new Date().toISOString(),
+					error:
+						error instanceof Error
+							? error.message
+							: 'Unknown error',
+				});
+			}
+		});
+
+		/**
+		 * GET /health/detailed
+		 * Detailed health check with system components
+		 */
+		healthRouter.get('/detailed', async (req: Request, res: Response) => {
+			try {
+				const checks = await Promise.allSettled([
+					// Database check
+					db.sequelize.authenticate(),
+
+					// System documents check
+					SystemDocument.count({ where: { isSystemDocument: true } }),
+
+					// File system check
+					fileStorage.getStorageStats(),
+				]);
+
+				const [dbCheck, docsCheck, storageCheck] = checks;
+
+				const syncInfo = SystemDocumentStatusChecker.getLastSyncInfo();
+
+				res.json({
+					status: checks.every(
+						(check) => check.status === 'fulfilled',
+					)
+						? 'healthy'
+						: 'degraded',
+					timestamp: new Date().toISOString(),
+					checks: {
+						database: {
+							status:
+								dbCheck.status === 'fulfilled'
+									? 'healthy'
+									: 'unhealthy',
+							error:
+								dbCheck.status === 'rejected'
+									? dbCheck.reason.message
+									: null,
+						},
+						systemDocuments: {
+							status:
+								docsCheck.status === 'fulfilled'
+									? 'healthy'
+									: 'unhealthy',
+							count:
+								docsCheck.status === 'fulfilled'
+									? docsCheck.value
+									: 0,
+							error:
+								docsCheck.status === 'rejected'
+									? docsCheck.reason.message
+									: null,
+						},
+						storage: {
+							status:
+								storageCheck.status === 'fulfilled'
+									? 'healthy'
+									: 'unhealthy',
+							stats:
+								storageCheck.status === 'fulfilled'
+									? storageCheck.value
+									: null,
+							error:
+								storageCheck.status === 'rejected'
+									? storageCheck.reason.message
+									: null,
+						},
+						statusChecker: {
+							running: syncInfo.isRunning,
+							lastSync: syncInfo.lastSyncTime,
+							nextRun: syncInfo.nextRunTime,
+						},
+					},
+					system: {
+						uptime: process.uptime(),
+						memory: process.memoryUsage(),
+						platform: process.platform,
+						nodeVersion: process.version,
+						environment: process.env.NODE_ENV || 'development',
+					},
+				});
+			} catch (error) {
+				res.status(503).json({
+					status: 'unhealthy',
+					timestamp: new Date().toISOString(),
+					error:
+						error instanceof Error
+							? error.message
+							: 'Unknown error',
+				});
+			}
+		});
+
+		router.use('/health', healthRouter);
 
 		// Register SystemStatusController routes
 		const systemStatusController = new SystemStatusController();
@@ -178,15 +376,874 @@ export default function registerRoutes(): Router {
 			'/user/:userId',
 			documentController.getDocumentsForUser,
 		);
-		router.put('/documents/:documentId/mark-system', documentController.markDocumentAsSystemDocument);
+		documentRouter.put(
+			'/documents/:documentId/mark-system',
+			documentController.markDocumentAsSystemDocument,
+		);
 
 		// RAG-specific routes
 		documentRouter.get('/rag', documentController.getRagDocuments);
-		documentRouter.post('/rag/:documentId/enable', documentController.enableRagForDocument);
-		documentRouter.post('/rag/:documentId/disable', documentController.disableRagForDocument);
-		documentRouter.get('/rag/status/:documentId', documentController.getRagStatus);
-		
+		documentRouter.post(
+			'/rag/:documentId/enable',
+			documentController.enableRagForDocument,
+		);
+		documentRouter.post(
+			'/rag/:documentId/disable',
+			documentController.disableRagForDocument,
+		);
+		documentRouter.get(
+			'/rag/status/:documentId',
+			documentController.getRagStatus,
+		);
+
 		router.use('/v1/documents', documentRouter);
+
+		// NEW: File serving routes for downloads
+		const filesRouter = Router();
+
+		/**
+		 * GET /files/download/:filename
+		 * Serve files for download
+		 */
+		filesRouter.get(
+			'/download/:filename',
+			async (req: Request, res: Response) => {
+				try {
+					const { filename } = req.params;
+
+					// Security: validate filename
+					if (
+						filename.includes('..') ||
+						filename.includes('/') ||
+						filename.includes('\\')
+					) {
+						return res
+							.status(400)
+							.json({ error: 'Invalid filename' });
+					}
+
+					const uploadDir = await fileStorage.getUploadDirectory();
+					const filePath = require('path').join(uploadDir, filename);
+
+					// Check if file exists
+					const fileExists = await fileStorage.fileExists(filename);
+					if (!fileExists) {
+						return res
+							.status(404)
+							.json({ error: 'File not found' });
+					}
+
+					// Get file info for proper headers
+					const fileInfo = await fileStorage.getFileInfo(filename);
+					if (!fileInfo) {
+						return res
+							.status(404)
+							.json({ error: 'File information not available' });
+					}
+
+					// Set proper headers
+					res.setHeader('Content-Type', fileInfo.mimetype);
+					res.setHeader('Content-Length', fileInfo.size);
+					res.setHeader(
+						'Content-Disposition',
+						`attachment; filename="${filename}"`,
+					);
+
+					// Stream the file
+					const fs = require('fs');
+					const fileStream = fs.createReadStream(filePath);
+					fileStream.pipe(res);
+				} catch (error) {
+					logger.error('Error serving file:', error);
+					res.status(500).json({ error: 'Error serving file' });
+				}
+			},
+		);
+
+		router.use('/files', filesRouter);
+
+		// Register system document routes with NEW status monitoring
+		const systemDocumentRouter = Router();
+
+		// Public routes (read-only access)
+		systemDocumentRouter.get(
+			'/',
+			systemDocumentsController.getAllSystemDocuments,
+		);
+		systemDocumentRouter.get(
+			'/stats',
+			systemDocumentsController.getSystemDocumentsStats,
+		);
+		systemDocumentRouter.get(
+			'/:documentId',
+			systemDocumentsController.getSystemDocument,
+		);
+
+		// Admin-only routes
+		systemDocumentRouter.post(
+			'/',
+			auth,
+			adminOnly,
+			upload.single('file'),
+			systemDocumentsController.uploadSystemDocument,
+		);
+
+		systemDocumentRouter.put(
+			'/:documentId',
+			auth,
+			adminOnly,
+			systemDocumentsController.updateSystemDocument,
+		);
+
+		systemDocumentRouter.delete(
+			'/:documentId',
+			auth,
+			adminOnly,
+			systemDocumentsController.deleteSystemDocument,
+		);
+
+		systemDocumentRouter.post(
+			'/:documentId/health-check',
+			auth,
+			adminOnly,
+			systemDocumentsController.performHealthCheck,
+		);
+
+		// Bulk operations
+		systemDocumentRouter.post(
+			'/bulk/health-check',
+			auth,
+			adminOnly,
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					const SystemDocument = (
+						await import('./models/systemDocument.model')
+					).default;
+					const documents = await SystemDocument.findAll({
+						where: { isSystemDocument: true },
+					});
+
+					const results = [];
+					for (const doc of documents) {
+						try {
+							// Call the health check controller method directly
+							const mockReq = {
+								...req,
+								params: { documentId: doc.documentId },
+							};
+							const mockRes = {
+								json: (data: any) => data,
+								status: (code: number) => ({
+									json: (data: any) => data,
+								}),
+							};
+
+							// Perform health check for each document
+							const result =
+								await systemDocumentsController.performHealthCheck(
+									mockReq as any,
+									mockRes as any,
+								);
+							results.push({
+								documentId: doc.documentId,
+								status: 'success',
+								result,
+							});
+						} catch (error) {
+							results.push({
+								documentId: doc.documentId,
+								status: 'failed',
+								error:
+									error instanceof Error
+										? error.message
+										: 'Unknown error',
+							});
+						}
+					}
+
+					res.json({
+						message: 'Bulk health check completed',
+						totalDocuments: documents.length,
+						results,
+					});
+				} catch (error) {
+					res.status(500).json({
+						error: 'An error occurred during bulk health check',
+					});
+				}
+			},
+		);
+
+		systemDocumentRouter.put(
+			'/bulk/status',
+			auth,
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					const { documentIds, status } = req.body;
+
+					if (
+						!documentIds ||
+						!Array.isArray(documentIds) ||
+						!status
+					) {
+						res.status(400).json({
+							error: 'documentIds array and status are required',
+						});
+						return;
+					}
+
+					const SystemDocument = (
+						await import('./models/systemDocument.model')
+					).default;
+
+					const [updatedCount] = await SystemDocument.update(
+						{ status, lastModifiedDate: new Date() },
+						{
+							where: {
+								documentId: documentIds,
+							},
+						},
+					);
+
+					res.json({
+						message: `Updated status for ${updatedCount} documents`,
+						updatedCount,
+						status,
+					});
+				} catch (error) {
+					res.status(500).json({
+						error: 'An error occurred during bulk status update',
+					});
+				}
+			},
+		);
+
+		// NEW: System Document Status Monitoring Routes
+		const statusRouter = Router();
+
+		/**
+		 * GET /status/info
+		 * Get status checker information and last sync details
+		 */
+		statusRouter.get('/info', async (req: Request, res: Response) => {
+			try {
+				const syncInfo = SystemDocumentStatusChecker.getLastSyncInfo();
+
+				// Get system documents statistics
+				const totalDocs = await SystemDocument.count({
+					where: { isSystemDocument: true },
+				});
+				const healthyDocs = await SystemDocument.count({
+					where: {
+						isSystemDocument: true,
+						status: 'available',
+					},
+				});
+
+				res.json({
+					statusChecker: syncInfo,
+					statistics: {
+						totalDocuments: totalDocs,
+						healthyDocuments: healthyDocs,
+						unhealthyDocuments: totalDocs - healthyDocs,
+						healthPercentage:
+							totalDocs > 0
+								? Math.round((healthyDocs / totalDocs) * 100)
+								: 100,
+					},
+				});
+			} catch (error) {
+				logger.error('Error getting status checker info:', error);
+				res.status(500).json({
+					error: 'Failed to get status information',
+				});
+			}
+		});
+
+		/**
+		 * POST /status/sync
+		 * Manually trigger a complete system sync (admin only)
+		 */
+		statusRouter.post(
+			'/sync',
+			auth,
+			requireAdmin,
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					logger.info(
+						`Manual system sync triggered by user ${req.user?.userId}`,
+					);
+
+					const result =
+						await SystemDocumentStatusChecker.performManualSync();
+
+					res.json({
+						message: 'System sync completed successfully',
+						result: {
+							statusCheck: {
+								documentsChecked: result.statusCheck.length,
+								statusChanges: result.statusCheck.filter(
+									(r) => r.previousStatus !== r.newStatus,
+								).length,
+							},
+							fileSync: result.fileSync,
+							summary: result.summary,
+						},
+					});
+				} catch (error) {
+					logger.error('Manual sync failed:', error);
+					res.status(500).json({
+						error: 'Manual sync failed',
+						details:
+							error instanceof Error
+								? error.message
+								: 'Unknown error',
+					});
+				}
+			},
+		);
+
+		/**
+		 * GET /status/health
+		 * Get overall system health status
+		 */
+		statusRouter.get('/health', async (req: Request, res: Response) => {
+			try {
+				const documents = await SystemDocument.findAll({
+					where: { isSystemDocument: true },
+					attributes: [
+						'id',
+						'documentId',
+						'title',
+						'status',
+						'lastHealthCheck',
+						'uptimeStats',
+					],
+				});
+
+				const healthyCount = documents.filter(
+					(doc) => doc.status === 'available',
+				).length;
+				const totalCount = documents.length;
+				const healthPercentage =
+					totalCount > 0 ? (healthyCount / totalCount) * 100 : 100;
+
+				let overallStatus: 'healthy' | 'warning' | 'critical';
+				if (healthPercentage >= 95) {
+					overallStatus = 'healthy';
+				} else if (healthPercentage >= 80) {
+					overallStatus = 'warning';
+				} else {
+					overallStatus = 'critical';
+				}
+
+				// Calculate average uptime
+				const totalUptime = documents.reduce(
+					(sum, doc) => sum + doc.uptimeStats.uptimePercentage,
+					0,
+				);
+				const averageUptime =
+					totalCount > 0 ? totalUptime / totalCount : 100;
+
+				res.json({
+					overallStatus,
+					healthPercentage: Math.round(healthPercentage),
+					averageUptime: Math.round(averageUptime * 100) / 100,
+					documents: {
+						total: totalCount,
+						healthy: healthyCount,
+						unhealthy: totalCount - healthyCount,
+					},
+					documentDetails: documents.map((doc) => ({
+						documentId: doc.documentId,
+						title: doc.title,
+						status: doc.status,
+						isHealthy: doc.status === 'available',
+						lastCheck: doc.lastHealthCheck,
+						uptime: doc.uptimeStats.uptimePercentage,
+					})),
+				});
+			} catch (error) {
+				logger.error('Error getting system health:', error);
+				res.status(500).json({
+					error: 'Failed to get system health status',
+				});
+			}
+		});
+
+		/**
+		 * POST /status/start
+		 * Start the automatic status checker (admin only)
+		 */
+		statusRouter.post(
+			'/start',
+			auth,
+			requireAdmin,
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					SystemDocumentStatusChecker.start();
+					logger.info(
+						`Status checker started by user ${req.user?.userId}`,
+					);
+
+					res.json({
+						message: 'Status checker started successfully',
+						isRunning: true,
+					});
+				} catch (error) {
+					logger.error('Error starting status checker:', error);
+					res.status(500).json({
+						error: 'Failed to start status checker',
+					});
+				}
+			},
+		);
+
+		/**
+		 * POST /status/stop
+		 * Stop the automatic status checker (admin only)
+		 */
+		statusRouter.post(
+			'/stop',
+			auth,
+			requireAdmin,
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					SystemDocumentStatusChecker.stop();
+					logger.info(
+						`Status checker stopped by user ${req.user?.userId}`,
+					);
+
+					res.json({
+						message: 'Status checker stopped successfully',
+						isRunning: false,
+					});
+				} catch (error) {
+					logger.error('Error stopping status checker:', error);
+					res.status(500).json({
+						error: 'Failed to stop status checker',
+					});
+				}
+			},
+		);
+
+		// Storage management routes
+		/**
+		 * GET /status/storage/stats
+		 * Get file storage statistics (admin only)
+		 */
+		statusRouter.get(
+			'/storage/stats',
+			auth,
+			requireAdmin,
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					const stats = await fileStorage.getStorageStats();
+
+					res.json({
+						storage: stats,
+						formatted: {
+							totalSize: formatFileSize(stats.totalSize),
+							averageFileSize:
+								stats.totalFiles > 0
+									? formatFileSize(
+											stats.totalSize / stats.totalFiles,
+										)
+									: '0 Bytes',
+						},
+					});
+				} catch (error) {
+					logger.error('Error getting storage stats:', error);
+					res.status(500).json({
+						error: 'Failed to get storage statistics',
+					});
+				}
+			},
+		);
+
+		/**
+		 * POST /status/storage/cleanup
+		 * Clean up orphaned files (admin only)
+		 */
+		statusRouter.post(
+			'/storage/cleanup',
+			auth,
+			requireAdmin,
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					logger.info(
+						`Storage cleanup triggered by user ${req.user?.userId}`,
+					);
+
+					const result = await fileStorage.cleanupOrphanedFiles();
+
+					res.json({
+						message: 'Storage cleanup completed',
+						result: {
+							deletedFiles: result.deletedFiles,
+							freedSpace: formatFileSize(result.freedSpace),
+							errors: result.errors,
+						},
+					});
+				} catch (error) {
+					logger.error('Storage cleanup failed:', error);
+					res.status(500).json({
+						error: 'Storage cleanup failed',
+						details:
+							error instanceof Error
+								? error.message
+								: 'Unknown error',
+					});
+				}
+			},
+		);
+
+		/**
+		 * POST /status/storage/backup
+		 * Create a backup of system documents (admin only)
+		 */
+		statusRouter.post(
+			'/storage/backup',
+			auth,
+			requireAdmin,
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					const { backupPath } = req.body;
+
+					logger.info(
+						`Backup creation triggered by user ${req.user?.userId}`,
+					);
+
+					const result = await fileStorage.createBackup(backupPath);
+
+					res.json({
+						message: 'Backup created successfully',
+						result: {
+							backupPath: result.backupPath,
+							filesCopied: result.filesCopied,
+							totalSize: formatFileSize(result.totalSize),
+						},
+					});
+				} catch (error) {
+					logger.error('Backup creation failed:', error);
+					res.status(500).json({
+						error: 'Backup creation failed',
+						details:
+							error instanceof Error
+								? error.message
+								: 'Unknown error',
+					});
+				}
+			},
+		);
+
+		/**
+		 * GET /status/history/:documentId
+		 * Get status check history for a specific document
+		 */
+		statusRouter.get(
+			'/history/:documentId',
+			async (req: Request, res: Response) => {
+				try {
+					const { documentId } = req.params;
+					const limit = parseInt(req.query.limit as string) || 50;
+
+					// Get document
+					const document = await SystemDocument.findOne({
+						where: { documentId },
+					});
+
+					if (!document) {
+						return res
+							.status(404)
+							.json({ error: 'Document not found' });
+					}
+
+					// Get uptime events (simplified history from stored uptime stats)
+					const downtimeEvents =
+						document.uptimeStats.downtimeEvents || [];
+					const uptimePercentage =
+						document.uptimeStats.uptimePercentage;
+					const totalChecks = document.uptimeStats.totalChecks;
+
+					res.json({
+						documentId: document.documentId,
+						title: document.title,
+						currentStatus: document.status,
+						uptimeStats: {
+							uptimePercentage,
+							totalChecks,
+							successfulChecks:
+								document.uptimeStats.successfulChecks,
+							failedChecks: document.uptimeStats.failedChecks,
+							lastSuccessfulCheck:
+								document.uptimeStats.lastSuccessfulCheck,
+							lastFailedCheck:
+								document.uptimeStats.lastFailedCheck,
+						},
+						downtimeEvents: downtimeEvents
+							.slice(-limit)
+							.map((event) => ({
+								start: event.start,
+								end: event.end,
+								reason: event.reason,
+								duration: event.end
+									? Math.round(
+											(new Date(event.end).getTime() -
+												new Date(
+													event.start,
+												).getTime()) /
+												(1000 * 60),
+										) + ' minutes'
+									: 'Ongoing',
+							})),
+					});
+				} catch (error) {
+					logger.error('Error getting document history:', error);
+					res.status(500).json({
+						error: 'Failed to get document history',
+					});
+				}
+			},
+		);
+
+		/**
+		 * POST /status/cleanup-duplicates
+		 * Clean up duplicate system documents (admin only)
+		 */
+		statusRouter.post(
+			'/cleanup-duplicates',
+			auth,
+			requireAdmin,
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					const { dryRun = true } = req.body;
+
+					logger.info(
+						`Duplicate cleanup ${dryRun ? '(dry run)' : '(live)'} triggered by user ${req.user?.userId}`,
+					);
+
+					// Method 1: Use the status checker's cleanup method
+					if (!dryRun) {
+						const duplicatesRemoved =
+							await SystemDocumentStatusChecker.cleanupDuplicateDocuments();
+
+						res.json({
+							message: 'Duplicate cleanup completed',
+							method: 'StatusChecker',
+							duplicatesRemoved,
+							dryRun: false,
+						});
+					} else {
+						// For dry run, use the model's method to analyze duplicates
+						const duplicates =
+							await SystemDocument.findPotentialDuplicates();
+						const cleanupResult =
+							await SystemDocument.cleanupDuplicates(true);
+
+						res.json({
+							message: 'Duplicate analysis completed (dry run)',
+							method: 'ModelAnalysis',
+							analysis: {
+								byTitle: Array.from(
+									duplicates.byTitle.entries(),
+								).map(([title, docs]) => ({
+									title,
+									count: docs.length,
+									documentIds: docs.map((d) => d.documentId),
+								})),
+								byChecksum: Array.from(
+									duplicates.byChecksum.entries(),
+								).map(([checksum, docs]) => ({
+									checksum: checksum.substring(0, 8) + '...',
+									count: docs.length,
+									documentIds: docs.map((d) => d.documentId),
+								})),
+								contentDuplicates: duplicates.byContent.map(
+									(docs) => ({
+										count: docs.length,
+										documentIds: docs.map(
+											(d) => d.documentId,
+										),
+										titles: docs.map((d) => d.title),
+									}),
+								),
+							},
+							cleanupPreview: cleanupResult,
+							dryRun: true,
+						});
+					}
+				} catch (error) {
+					logger.error('Duplicate cleanup failed:', error);
+					res.status(500).json({
+						error: 'Duplicate cleanup failed',
+						details:
+							error instanceof Error
+								? error.message
+								: 'Unknown error',
+					});
+				}
+			},
+		);
+
+		/**
+		 * GET /status/duplicate-analysis
+		 * Analyze potential duplicates without removing them
+		 */
+		statusRouter.get(
+			'/duplicate-analysis',
+			auth,
+			requireAdmin,
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					logger.info(
+						`Duplicate analysis requested by user ${req.user?.userId}`,
+					);
+
+					const duplicates =
+						await SystemDocument.findPotentialDuplicates();
+
+					const analysis = {
+						summary: {
+							titleDuplicateGroups: duplicates.byTitle.size,
+							checksumDuplicateGroups: duplicates.byChecksum.size,
+							contentDuplicateGroups: duplicates.byContent.length,
+							totalDocumentsWithDuplicates:
+								Array.from(duplicates.byTitle.values()).flat()
+									.length +
+								Array.from(
+									duplicates.byChecksum.values(),
+								).flat().length,
+						},
+						duplicatesByTitle: Array.from(
+							duplicates.byTitle.entries(),
+						).map(([title, docs]) => ({
+							title,
+							count: docs.length,
+							documents: docs.map((d) => ({
+								documentId: d.documentId,
+								status: d.status,
+								createdDate: d.createdDate,
+								size: d.size,
+								checksum:
+									d.metadata.checksum?.substring(0, 8) +
+										'...' || 'none',
+							})),
+						})),
+						duplicatesByChecksum: Array.from(
+							duplicates.byChecksum.entries(),
+						).map(([checksum, docs]) => ({
+							checksum: checksum.substring(0, 8) + '...',
+							count: docs.length,
+							documents: docs.map((d) => ({
+								documentId: d.documentId,
+								title: d.title,
+								status: d.status,
+								createdDate: d.createdDate,
+								size: d.size,
+							})),
+						})),
+						recommendations: {
+							safeTooRemove:
+								duplicates.byContent.length > 0
+									? `${duplicates.byContent.reduce((sum, docs) => sum + docs.length - 1, 0)} documents can be safely removed (identical content)`
+									: 'No safe duplicates found',
+							requiresReview:
+								duplicates.byTitle.size >
+								duplicates.byChecksum.size
+									? `${duplicates.byTitle.size - duplicates.byChecksum.size} groups have same titles but different content - manual review recommended`
+									: 'No title duplicates with different content found',
+						},
+					};
+
+					res.json(analysis);
+				} catch (error) {
+					logger.error('Duplicate analysis failed:', error);
+					res.status(500).json({
+						error: 'Duplicate analysis failed',
+						details:
+							error instanceof Error
+								? error.message
+								: 'Unknown error',
+					});
+				}
+			},
+		);
+
+		/**
+		 * DELETE /status/document/:documentId/force
+		 * Force delete a specific document (admin only) - useful for removing stubborn duplicates
+		 */
+		statusRouter.delete(
+			'/document/:documentId/force',
+			auth,
+			requireAdmin,
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					const { documentId } = req.params;
+					const { reason } = req.body;
+
+					logger.info(
+						`Force delete requested for document ${documentId} by user ${req.user?.userId}, reason: ${reason || 'not specified'}`,
+					);
+
+					const document = await SystemDocument.findOne({
+						where: { documentId },
+					});
+
+					if (!document) {
+						return res
+							.status(404)
+							.json({ error: 'Document not found' });
+					}
+
+					// Try to delete the file if it exists
+					try {
+						const fileExists = await fileStorage.fileExists(
+							document.fileReference,
+						);
+						if (fileExists) {
+							await fileStorage.deleteFile(
+								document.fileReference,
+								false,
+							);
+							logger.info(
+								`Deleted file: ${document.fileReference}`,
+							);
+						}
+					} catch (fileError) {
+						logger.warn(
+							`Could not delete file ${document.fileReference}:`,
+							fileError,
+						);
+					}
+
+					// Delete the database record
+					await document.destroy();
+
+					res.json({
+						message: 'Document force deleted successfully',
+						documentId,
+						title: document.title,
+						reason: reason || 'Force delete requested',
+					});
+				} catch (error) {
+					logger.error('Force delete failed:', error);
+					res.status(500).json({
+						error: 'Force delete failed',
+						details:
+							error instanceof Error
+								? error.message
+								: 'Unknown error',
+					});
+				}
+			},
+		);
+
+		// Mount status routes under system-documents
+		systemDocumentRouter.use('/status', statusRouter);
+
+		router.use('/v1/system-documents', systemDocumentRouter);
 
 		// Register home routes
 		const homeRouter = Router();
@@ -302,24 +1359,45 @@ export default function registerRoutes(): Router {
 		// Register chat routes
 		const chatRouter = Router();
 		chatRouter.use(auth);
-		
+
 		// Apply the wrapper function to each controller method
 		chatRouter.post('/', createHandler(chatController.createChat));
 		chatRouter.get('/', createHandler(chatController.getChats));
 		chatRouter.get('/search', createHandler(chatController.searchChats));
-		chatRouter.get('/:chatId', createHandler(chatController.getChat)); // Fixed syntax error
+		chatRouter.get('/:chatId', createHandler(chatController.getChat));
 		chatRouter.put('/:chatId', createHandler(chatController.updateChat));
 		chatRouter.delete('/:chatId', createHandler(chatController.deleteChat));
-		chatRouter.post('/:chatId/messages', createHandler(chatController.addMessage));
-		chatRouter.get('/:chatId/messages', createHandler(chatController.getMessages));
-		chatRouter.put('/:chatId/client', createHandler(chatController.updateChatClient));
-		chatRouter.post('/:chatId/sync-thread', createHandler(chatController.syncChatThread));
-		chatRouter.put('/:chatId/settings', createHandler(chatController.updateChatSettings));
-		chatRouter.put('/:chatId/tools', createHandler(chatController.updateChatTools));
-		chatRouter.post('/:chatId/refresh-client-context', createHandler(chatController.refreshClientContext));
-		
+		chatRouter.post(
+			'/:chatId/messages',
+			createHandler(chatController.addMessage),
+		);
+		chatRouter.get(
+			'/:chatId/messages',
+			createHandler(chatController.getMessages),
+		);
+		chatRouter.put(
+			'/:chatId/client',
+			createHandler(chatController.updateChatClient),
+		);
+		chatRouter.post(
+			'/:chatId/sync-thread',
+			createHandler(chatController.syncChatThread),
+		);
+		chatRouter.put(
+			'/:chatId/settings',
+			createHandler(chatController.updateChatSettings),
+		);
+		chatRouter.put(
+			'/:chatId/tools',
+			createHandler(chatController.updateChatTools),
+		);
+		chatRouter.post(
+			'/:chatId/refresh-client-context',
+			createHandler(chatController.refreshClientContext),
+		);
+
 		router.use('/v1/chats', chatRouter);
-		
+
 		// Register Routes for Settings
 		// Register settings routes
 		const settingsRouter = Router();
@@ -329,6 +1407,25 @@ export default function registerRoutes(): Router {
 		settingsRouter.post('/', settingsController.createSettings);
 		settingsRouter.delete('/', settingsController.deleteSettings);
 		router.use('/v1/settings', settingsRouter);
+
+		// NEW: API Information endpoint
+		router.get('/v1/info', (req: Request, res: Response) => {
+			res.json({
+				name: 'Real Estate AI API',
+				version: process.env.npm_package_version || '1.0.0',
+				environment: process.env.NODE_ENV || 'development',
+				timestamp: new Date().toISOString(),
+				features: {
+					systemDocuments:
+						process.env.SYSTEM_DOCUMENTS_ENABLED !== 'false',
+					statusChecker:
+						process.env.STATUS_CHECKER_ENABLED !== 'false',
+					ragEnabled: process.env.RAG_ENABLED !== 'false',
+					healthMonitoring:
+						process.env.HEALTH_CHECK_ENABLED !== 'false',
+				},
+			});
+		});
 
 		return router;
 	} catch (error) {

@@ -1,4 +1,4 @@
-// services/rag/metadataEnhancementService.ts
+// services/ai/rag/metadataEnhancementService.ts
 import { OpenAI } from 'openai';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -15,12 +15,7 @@ export interface EnhancedMetadata {
 	contentTags: string[];
 
 	// Document characteristics
-	complexityLevel:
-	| 'basic'
-	| 'intermediate'
-	| 'advanced'
-	| 'technical'
-	| 'expert';
+	complexityLevel: 'basic' | 'intermediate' | 'advanced' | 'technical' | 'expert';
 	contentFormat: string;
 	toneAndStyle: string;
 	targetAudience: string[];
@@ -52,6 +47,82 @@ export interface EnhancedMetadata {
 	confidenceLevel?: number;
 	lastEnhanced: string;
 	enhancementModel: string;
+
+	// ===== NEW SYSTEM DOCUMENT SPECIFIC FIELDS =====
+	
+	// Document Intent and Purpose
+	primaryIntent?: string;
+	documentPurpose?: string;
+	businessJustification?: string;
+	
+	// Geographic and Scope Information
+	geographicScope?: {
+		country?: string;
+		state?: string;
+		county?: string;
+		city?: string;
+		zipCode?: string;
+		neighborhood?: string;
+		region?: string;
+	};
+	
+	// Property and Transaction Context
+	propertyTypeContext?: string;
+	transactionStageContext?: string[];
+	transactionTypes?: string[];
+	
+	// Legal and Regulatory
+	mentionedForms?: string[];
+	regulatoryReferences?: string[];
+	complianceAspects?: string[];
+	legalRequirements?: string[];
+	
+	// Business and Process Information
+	businessProcesses?: string[];
+	procedureSteps?: string[];
+	decisionPoints?: string[];
+	
+	// Data and Analytics Focus
+	dataFocus?: string[];
+	analyticsType?: string;
+	metricsDiscussed?: string[];
+	
+	// Quality and Classification
+	informationQuality?: 'high' | 'medium' | 'low';
+	contentFreshness?: 'current' | 'recent' | 'dated' | 'outdated';
+	documentCompleteness?: 'complete' | 'partial' | 'draft' | 'outline';
+	
+	// System Document Priority and Classification
+	suggestedPriority?: 'low' | 'medium' | 'high' | 'critical';
+	suggestedCategory?: string;
+	suggestedStatus?: 'draft' | 'review' | 'active' | 'inactive' | 'archived';
+	
+	// User Experience and Accessibility
+	difficultyLevel?: 'beginner' | 'intermediate' | 'advanced' | 'expert';
+	estimatedReadTime?: number; // in minutes
+	prerequisiteKnowledge?: string[];
+	
+	// Integration and Dependencies
+	relatedDocuments?: string[];
+	dependencyReferences?: string[];
+	externalReferences?: string[];
+	
+	// Content Structure Analysis
+	hasChecklists?: boolean;
+	hasTables?: boolean;
+	hasFormulas?: boolean;
+	hasExamples?: boolean;
+	hasAppendices?: boolean;
+	
+	// Risk and Compliance Assessment
+	riskLevel?: 'low' | 'medium' | 'high' | 'critical';
+	complianceImplications?: string[];
+	auditRelevance?: boolean;
+	
+	// Metadata Quality Indicators
+	extractionConfidence?: number; // 0.0-1.0
+	contentConsistency?: number; // 0.0-1.0
+	metadataCompleteness?: number; // 0.0-1.0
 }
 
 /**
@@ -80,6 +151,7 @@ export interface MetadataEnhancementConfig {
 	enableRealEstateSpecific: boolean;
 	enableEntities: boolean;
 	enableExtraKeywords: boolean;
+	enableSystemDocumentAnalysis: boolean;
 }
 
 /**
@@ -98,41 +170,27 @@ class MetadataEnhancementService {
 		this.config = {
 			model: process.env.METADATA_ENHANCEMENT_MODEL || 'gpt-3.5-turbo',
 			batchSize: parseInt(process.env.METADATA_BATCH_SIZE || '5', 10),
-			maxTokens: parseInt(process.env.METADATA_MAX_TOKENS || '1000', 10),
+			maxTokens: parseInt(process.env.METADATA_MAX_TOKENS || '2000', 10), // Increased for richer metadata
 			temperature: parseFloat(process.env.METADATA_TEMPERATURE || '0.3'),
-			maxRequestsPerMinute: parseInt(
-				process.env.METADATA_MAX_RPM || '50',
-				10,
-			),
-			maxDailyRequests: parseInt(
-				process.env.METADATA_MAX_DAILY || '1000',
-				10,
-			),
-			maxContentLength: parseInt(
-				process.env.METADATA_MAX_CONTENT_LENGTH || '15000',
-				10,
-			),
-			enableRealEstateSpecific:
-				process.env.ENABLE_REAL_ESTATE_METADATA !== 'false',
+			maxRequestsPerMinute: parseInt(process.env.METADATA_MAX_RPM || '50', 10),
+			maxDailyRequests: parseInt(process.env.METADATA_MAX_DAILY || '1000', 10),
+			maxContentLength: parseInt(process.env.METADATA_MAX_CONTENT_LENGTH || '15000', 10),
+			enableRealEstateSpecific: process.env.ENABLE_REAL_ESTATE_METADATA !== 'false',
 			enableEntities: process.env.ENABLE_ENTITY_METADATA !== 'false',
 			enableExtraKeywords: process.env.ENABLE_EXTRA_KEYWORDS !== 'false',
+			enableSystemDocumentAnalysis: process.env.ENABLE_SYSTEM_DOC_ANALYSIS !== 'false',
 		};
 
 		// Initialize OpenAI client
-		const apiKey =
-			process.env.OPENAI_API_KEY || process.env.METADATA_API_KEY;
+		const apiKey = process.env.OPENAI_API_KEY || process.env.METADATA_API_KEY;
 		if (!apiKey) {
-			throw new Error(
-				'OpenAI API key is required for metadata enhancement',
-			);
+			throw new Error('OpenAI API key is required for metadata enhancement');
 		}
 
 		this.openai = new OpenAI({ apiKey });
-		logger.info('Metadata Enhancement Service initialized');
+		logger.info('Enhanced Metadata Enhancement Service initialized');
 		logger.debug(`Using model: ${this.config.model}`);
-		logger.debug(
-			`Real estate specific metadata: ${this.config.enableRealEstateSpecific ? 'enabled' : 'disabled'}`,
-		);
+		logger.debug(`System document analysis: ${this.config.enableSystemDocumentAnalysis ? 'enabled' : 'disabled'}`);
 	}
 
 	/**
@@ -174,131 +232,189 @@ class MetadataEnhancementService {
 		this.requestCount++;
 		this.dailyRequestCount++;
 
-		logger.debug(
-			`API Request count: ${this.requestCount}/${this.config.maxRequestsPerMinute} per minute`,
-		);
-		logger.debug(
-			`Daily request count: ${this.dailyRequestCount}/${this.config.maxDailyRequests}`,
-		);
+		logger.debug(`API Request count: ${this.requestCount}/${this.config.maxRequestsPerMinute} per minute`);
+		logger.debug(`Daily request count: ${this.dailyRequestCount}/${this.config.maxDailyRequests}`);
 	}
 
 	/**
-	 * Generate AI prompt for metadata enhancement
+	 * Generate AI prompt for metadata enhancement (Enhanced for System Documents)
 	 */
-	private generateMetadataPrompt(
+	private generateEnhancedMetadataPrompt(
 		textContent: string,
-		documentType: string, // The basic type determined during upload/processing
-		existingMetadata: Partial<DocumentMetadata>, // e.g., source, realtorId, etc.
+		documentType: string,
+		existingMetadata: Partial<DocumentMetadata>,
+		isSystemDocument: boolean = false
 	): string {
-		// --- Helper: Sanitize content slightly for the prompt ---
-		// Remove excessive newlines/whitespace but preserve structure
+		// Sanitize content
 		const sanitizedContent = textContent
-			.replace(/(\r\n|\r|\n){3,}/g, '\n\n') // Limit consecutive newlines to 2
-			.replace(/[ \t]{2,}/g, ' ') // Replace multiple spaces/tabs with one space
+			.replace(/(\r\n|\r|\n){3,}/g, '\n\n')
+			.replace(/[ \t]{2,}/g, ' ')
 			.trim();
 
-		// Truncate if necessary (keep this logic)
+		// Truncate if necessary
 		const truncatedContent =
 			sanitizedContent.length > this.config.maxContentLength
-				? sanitizedContent.substring(0, this.config.maxContentLength) +
-				'... [CONTENT TRUNCATED]'
+				? sanitizedContent.substring(0, this.config.maxContentLength) + '... [CONTENT TRUNCATED]'
 				: sanitizedContent;
 
-		// --- Construct the Prompt ---
-		return `You are an expert Metadata AI for a sophisticated Real Estate knowledge system (Liora). Your task is to meticulously analyze the provided DOCUMENT CONTENT and generate rich, structured metadata in JSON format. This metadata is CRITICAL for accurate document retrieval and relevance assessment in a vector database.
+		const systemDocumentInstructions = isSystemDocument ? `
+
+--- SYSTEM DOCUMENT ANALYSIS ---
+This is a SYSTEM DOCUMENT used for internal operations and knowledge management. Pay special attention to:
+- Business processes and procedures described
+- Compliance and regulatory aspects
+- Administrative requirements
+- Internal policies and guidelines
+- Training and educational content
+- Process flows and decision points
+- Risk management aspects
+- Quality assurance procedures
+
+Generate additional system-document-specific metadata focusing on operational utility and compliance.` : '';
+
+		return `You are an expert Metadata AI for a sophisticated Real Estate knowledge system (Liora). Your task is to meticulously analyze the provided DOCUMENT CONTENT and generate comprehensive, structured metadata in JSON format. This metadata is CRITICAL for accurate document retrieval, relevance assessment, and operational efficiency.
 
 --- INPUT DATA ---
 
-INITIAL DOCUMENT TYPE: ${documentType || 'Unknown'}
+DOCUMENT TYPE: ${documentType || 'Unknown'}
+IS SYSTEM DOCUMENT: ${isSystemDocument}
 
-EXISTING METADATA HINTS (Use for context, but verify against content):
+EXISTING METADATA CONTEXT:
 ${JSON.stringify(existingMetadata, null, 2)}
 
 DOCUMENT CONTENT TO ANALYZE:
 \`\`\`
 ${truncatedContent}
 \`\`\`
+${systemDocumentInstructions}
 
---- METADATA GENERATION INSTRUCTIONS ---
+--- COMPREHENSIVE METADATA GENERATION ---
 
-Analyze the DOCUMENT CONTENT thoroughly and generate a JSON object containing the following fields. Be specific, factual, and focus on terms/concepts likely used in real estate queries.
+Analyze the DOCUMENT CONTENT thoroughly and generate a detailed JSON object with the following structure. Be specific, factual, and focus on terms/concepts likely used in real estate queries and operations.
 
 {
-  "documentSummary": "string // Concise, factual summary of the document's main purpose and key information (max 250 characters).",
-  "primaryIntent": "string // The main purpose or user need this document addresses (e.g., 'Contract Explanation', 'Market Analysis', 'Listing Details', 'Legal Requirements', 'Financing Options', 'Property Valuation', 'Investment Strategy', 'Neighborhood Guide'). Choose the MOST specific intent.",
-  "keyTopics": ["string"] // List of 3-7 specific, granular topics covered (e.g., 'TREC 1-4 Contract', 'Seller Disclosure Requirements', 'Austin Market Trends Q1 2024', 'FHA Loan Qualifications', 'HOA Regulations', 'Property Tax Assessment'). Be more specific than the primaryIntent.",
-  "contentTags": ["string"] // List of 5-12 relevant keywords or phrases describing the content, useful for filtering (e.g., 'promulgated forms', 'earnest money', 'contingency clause', 'cap rate calculation', 'flood zone disclosure', 'Harris County', 'buyer representation'). Include specific names, locations, or form numbers mentioned.",
-  "complexityLevel": "string // Assess content complexity: 'Basic Introduction', 'General Overview', 'Detailed Explanation', 'Technical/Legal', 'Expert Analysis'.",
+  "documentSummary": "string // Concise, factual summary (max 250 characters)",
+  "primaryIntent": "string // Main purpose (e.g., 'Contract Explanation', 'Process Documentation', 'Compliance Guide')",
+  "keyTopics": ["string"] // 3-7 specific topics covered",
+  "contentTags": ["string"] // 5-15 relevant keywords for filtering",
+  "complexityLevel": "string // 'basic', 'intermediate', 'advanced', 'technical', 'expert'",
+  "contentFormat": "string // Document format type",
+  "targetAudience": ["string"] // Intended users",
+  
   "geographicScope": {
     "country": "string // e.g., 'USA'",
-    "state": "string // e.g., 'Texas', 'TX' (Be consistent!)",
-    "county": "string // e.g., 'Harris County', 'Travis County'",
-    "city": "string // e.g., 'Houston', 'Austin'",
-    "zipCode": "string // e.g., '77007'",
-    "neighborhood": "string // e.g., 'The Heights', 'Downtown'"
-  }, // Extract the MOST specific applicable scope. Leave fields null if not mentioned or applicable. Use standard abbreviations where appropriate (e.g., TX). Prioritize state/city if mentioned.
-  "propertyTypeContext": "string // If applicable, the type of property discussed (e.g., 'Residential Single-Family', 'Condominium', 'Multi-Family Investment', 'Commercial Lease', 'Vacant Land', 'Mixed Use'). Default to 'General Real Estate' if not specific.",
-  "transactionStageContext": ["string"] // If applicable, list transaction stages the content relates to (e.g., 'Offer Negotiation', 'Inspection Period', 'Closing Process', 'Buyer Representation Agreement', 'Property Listing'). Can be multiple.",
-  "mentionedForms": ["string"] // Explicitly list any specific form names or numbers mentioned (e.g., 'TREC One to Four Family Residential Contract (Resale)', 'OP-L Lead Paint Addendum', 'TXR 1406 Seller's Disclosure').",
-  "keyEntities": {
-      "organizations": ["string"] // List specific organizations mentioned (e.g., 'Texas Real Estate Commission', 'Houston Association of Realtors', 'Fannie Mae').",
-      "lawsRegs": ["string"] // List specific laws or regulations cited (e.g., 'TRELA Section 1101.155', 'Texas Property Code Sec 5.008', 'RESPA')."
-  }, // Populate only if clearly mentioned.
-  "dataFocus": ["string"] // If the document primarily presents data, list the types (e.g., 'Market Statistics', 'Financial Projections', 'Property Comparables', 'Demographics'). Leave empty if primarily textual.",
-  "confidenceScore": "number // Your confidence (0.0-1.0) that this metadata accurately reflects the core essence of the document content. Higher score for clear, focused documents."
+    "state": "string // e.g., 'Texas'",
+    "county": "string // e.g., 'Harris County'", 
+    "city": "string // e.g., 'Houston'",
+    "region": "string // e.g., 'Gulf Coast', 'Central Texas'"
+  },
+  
+  "propertyTypeContext": "string // Property type if applicable",
+  "transactionStageContext": ["string"] // Transaction stages covered",
+  "transactionTypes": ["string"] // Types of transactions",
+  
+  "mentionedForms": ["string"] // Specific forms referenced",
+  "regulatoryReferences": ["string"] // Laws, regulations, codes cited",
+  "complianceAspects": ["string"] // Compliance requirements",
+  "legalRequirements": ["string"] // Legal obligations mentioned",
+  
+  "businessProcesses": ["string"] // Business processes described",
+  "procedureSteps": ["string"] // Step-by-step procedures",
+  "decisionPoints": ["string"] // Decision criteria or points",
+  
+  "dataFocus": ["string"] // Types of data presented",
+  "analyticsType": "string // Type of analysis if applicable",
+  "metricsDiscussed": ["string"] // Specific metrics mentioned",
+  
+  "primaryKeywords": ["string"] // 5-8 most important terms",
+  "secondaryKeywords": ["string"] // 8-12 supporting terms",
+  "industryTerminology": ["string"] // Real estate specific terms",
+  
+  "propertyFeatures": ["string"] // Property features mentioned",
+  "locationCharacteristics": ["string"] // Location aspects",
+  "marketInsights": ["string"] // Market information",
+  
+  "peopleReferenced": ["string"] // People or roles mentioned",
+  "organizationsReferenced": ["string"] // Organizations cited",
+  "locationsReferenced": ["string"] // Specific locations",
+  
+  "informationQuality": "string // 'high', 'medium', 'low'",
+  "contentFreshness": "string // 'current', 'recent', 'dated', 'outdated'",
+  "documentCompleteness": "string // 'complete', 'partial', 'draft', 'outline'",
+  
+  "suggestedPriority": "string // 'low', 'medium', 'high', 'critical'",
+  "suggestedCategory": "string // Suggested organizational category",
+  "suggestedStatus": "string // 'draft', 'review', 'active', 'inactive', 'archived'",
+  
+  "difficultyLevel": "string // 'beginner', 'intermediate', 'advanced', 'expert'",
+  "estimatedReadTime": "number // Estimated reading time in minutes",
+  "prerequisiteKnowledge": ["string"] // Required background knowledge",
+  
+  "relatedDocuments": ["string"] // Referenced or related documents",
+  "dependencyReferences": ["string"] // Dependencies mentioned",
+  "externalReferences": ["string"] // External resources cited",
+  
+  "hasChecklists": "boolean // Contains checklists",
+  "hasTables": "boolean // Contains tables",
+  "hasFormulas": "boolean // Contains calculations",
+  "hasExamples": "boolean // Contains examples",
+  "hasAppendices": "boolean // Has appendices or attachments",
+  
+  "riskLevel": "string // 'low', 'medium', 'high', 'critical'",
+  "complianceImplications": ["string"] // Compliance considerations",
+  "auditRelevance": "boolean // Relevant for audits",
+  
+  "extractionConfidence": "number // 0.0-1.0 confidence in extraction",
+  "contentConsistency": "number // 0.0-1.0 internal consistency",
+  "metadataCompleteness": "number // 0.0-1.0 completeness assessment",
+  
+  "sentimentAndTone": "string // Overall tone",
+  "relevanceScore": "number // 0.0-1.0 relevance for real estate ops",
+  "confidenceLevel": "number // 0.0-1.0 overall confidence"
 }
 
---- IMPORTANT GUIDELINES ---
-- **Accuracy is paramount:** Base all metadata strictly on the provided DOCUMENT CONTENT. Do not infer or add external knowledge.
-- **Relevance Focus:** Prioritize terms, topics, and entities that would be useful for searching and filtering in a real estate context. Think about how a user might query for this information.
-- **Specificity:** Be as specific as possible, especially for \`keyTopics\`, \`contentTags\`, \`mentionedForms\`, and \`geographicScope\`. Avoid overly broad terms.
-- **Consistency:** Use consistent terminology and formatting (e.g., always use 'TX' or 'Texas', choose one). Use Title Case for topics and tags where appropriate.
-- **Handle Absence:** If information for a field isn't present in the content, represent it appropriately (e.g., empty array \`[]\`, \`null\` for optional strings/objects, do not invent data).
-- **JSON Output ONLY:** Your entire response must be a single, valid JSON object conforming to the schema above. Do not include any introductory text, explanations, or markdown formatting around the JSON.
+--- CRITICAL GUIDELINES ---
+- **Accuracy First:** Base ALL metadata strictly on the provided content
+- **Operational Focus:** For system documents, emphasize operational utility
+- **Specificity:** Use specific terms that would be useful for search/filtering
+- **Consistency:** Use standard terminology and formatting
+- **Completeness:** Fill all applicable fields; use null/empty arrays for N/A fields
+- **JSON Only:** Return only valid JSON, no additional text or formatting
 
-Generate the JSON metadata object now based on the provided document content.`;
+Generate the comprehensive JSON metadata object based on the document content.`;
 	}
 
 	/**
-	 * Process and enhance metadata for a document
-	 * @param textContent The document text content
-	 * @param existingMetadata Existing metadata to enhance
-	 * @returns Enhanced metadata object
+	 * Process and enhance metadata for a document (Enhanced version)
 	 */
 	async enhanceMetadata(
 		textContent: string,
 		existingMetadata: Partial<DocumentMetadata>,
+		isSystemDocument: boolean = false
 	): Promise<EnhancedMetadata> {
 		try {
-			logger.info(
-				`Enhancing metadata for document: ${existingMetadata.documentId || 'Unknown ID'}`,
-			);
+			logger.info(`Enhancing metadata for ${isSystemDocument ? 'system ' : ''}document: ${existingMetadata.documentId || 'Unknown ID'}`);
 			logger.debug(`Content length: ${textContent.length} characters`);
 
 			// Check rate limits
 			if (!this.canMakeRequest()) {
-				logger.warn(
-					'Rate limit reached for metadata enhancement, using basic enhancement',
-				);
-				return this.generateBasicMetadata(
-					textContent,
-					existingMetadata,
-				);
+				logger.warn('Rate limit reached for metadata enhancement, using basic enhancement');
+				return this.generateBasicMetadata(textContent, existingMetadata, isSystemDocument);
 			}
 
 			// Truncate content if too long
 			const truncatedContent =
 				textContent.length > this.config.maxContentLength
-					? textContent.substring(0, this.config.maxContentLength) +
-					'... [CONTENT TRUNCATED]'
+					? textContent.substring(0, this.config.maxContentLength) + '... [CONTENT TRUNCATED]'
 					: textContent;
 
-			// Generate prompt for metadata extraction
+			// Generate enhanced prompt
 			const documentType = existingMetadata.documentType || 'general';
-			const prompt = this.generateMetadataPrompt(
+			const prompt = this.generateEnhancedMetadataPrompt(
 				truncatedContent,
 				documentType,
 				existingMetadata,
+				isSystemDocument
 			);
 
 			// Call OpenAI API
@@ -314,93 +430,65 @@ Generate the JSON metadata object now based on the provided document content.`;
 			});
 
 			const duration = Date.now() - startTime;
-			logger.info(
-				`Metadata enhanced in ${duration}ms for document ${existingMetadata.documentId || 'Unknown'}`,
-			);
+			logger.info(`Enhanced metadata generated in ${duration}ms for document ${existingMetadata.documentId || 'Unknown'}`);
 
 			// Parse the response
 			const responseContent = response.choices[0].message.content;
-			if (!responseContent) {
+			if (!responseContent?.trim()) {
 				throw new Error('Empty response from OpenAI API');
 			}
 
-			// Add additional validation before parsing
-			if (!responseContent.trim()) {
-				throw new Error('Empty response content from API');
-			}
-
-			// Parse the JSON response with better error handling
+			// Parse JSON with enhanced error handling
 			let enhancedMetadata: EnhancedMetadata;
 			try {
-				enhancedMetadata = JSON.parse(
-					responseContent,
-				) as EnhancedMetadata;
+				enhancedMetadata = JSON.parse(responseContent) as EnhancedMetadata;
 
-				// Validate that we have at least some required fields
-				if (
-					!enhancedMetadata.documentSummary &&
-					!enhancedMetadata.keyTopics
-				) {
-					throw new Error(
-						'Parsed response is missing required metadata fields',
-					);
+				// Validate required fields
+				if (!enhancedMetadata.documentSummary && !enhancedMetadata.keyTopics) {
+					throw new Error('Parsed response is missing required metadata fields');
 				}
 			} catch (parseError) {
-				logger.error(
-					`JSON parse error: ${parseError instanceof Error ? parseError.message : String(parseError)}`,
-				);
-				logger.debug(
-					`Raw response content (first 500 chars): ${responseContent.substring(0, 500)}`,
-				);
+				logger.error(`JSON parse error: ${parseError instanceof Error ? parseError.message : String(parseError)}`);
+				logger.debug(`Raw response content (first 500 chars): ${responseContent.substring(0, 500)}`);
 
-				// Fall back to basic metadata without throwing
-				logger.info(
-					'Failed to parse enhanced metadata, using fallback basic metadata',
-				);
-				return this.generateBasicMetadata(
-					textContent,
-					existingMetadata,
-				);
+				// Fall back to basic metadata
+				logger.info('Failed to parse enhanced metadata, using fallback basic metadata');
+				return this.generateBasicMetadata(textContent, existingMetadata, isSystemDocument);
 			}
 
 			// Add enhancement metadata
 			enhancedMetadata.lastEnhanced = new Date().toISOString();
 			enhancedMetadata.enhancementModel = this.config.model;
 
-			logger.info(
-				`Generated ${Object.keys(enhancedMetadata).length} metadata fields for document`,
-			);
-			logger.debug(
-				`Key topics identified: ${enhancedMetadata.keyTopics?.join(', ')}`,
-			);
+			logger.info(`Generated ${Object.keys(enhancedMetadata).length} metadata fields for ${isSystemDocument ? 'system ' : ''}document`);
+			logger.debug(`Key topics identified: ${enhancedMetadata.keyTopics?.join(', ')}`);
 
 			return enhancedMetadata;
+
 		} catch (error) {
 			logger.error('Error enhancing metadata:', error);
 
 			// Fallback to basic metadata extraction
 			logger.info('Using fallback basic metadata extraction');
-			return this.generateBasicMetadata(textContent, existingMetadata);
+			return this.generateBasicMetadata(textContent, existingMetadata, isSystemDocument);
 		}
 	}
 
 	/**
-	 * Generate basic metadata without using AI API (fallback method)
+	 * Generate basic metadata without using AI API (Enhanced fallback method)
 	 */
 	private generateBasicMetadata(
 		textContent: string,
 		existingMetadata: Partial<DocumentMetadata>,
+		isSystemDocument: boolean = false
 	): EnhancedMetadata {
-		logger.info(
-			`Generating basic metadata for document ${existingMetadata.documentId || 'Unknown'}`,
-		);
+		logger.info(`Generating basic metadata for ${isSystemDocument ? 'system ' : ''}document ${existingMetadata.documentId || 'Unknown'}`);
 
-		// Extract a short summary (first 200 chars)
+		// Extract a short summary
 		const documentSummary =
-			textContent.substring(0, 200).trim() +
-			(textContent.length > 200 ? '...' : '');
+			textContent.substring(0, 200).trim() + (textContent.length > 200 ? '...' : '');
 
-		// Extract keywords (simple frequency-based approach)
+		// Extract keywords using frequency analysis
 		const words = textContent
 			.toLowerCase()
 			.replace(/[^\w\s]/g, ' ')
@@ -412,26 +500,21 @@ Generate the JSON metadata object now based on the provided document content.`;
 			wordFrequency[word] = (wordFrequency[word] || 0) + 1;
 		});
 
-		// Sort words by frequency
 		const sortedWords = Object.entries(wordFrequency)
 			.sort((a, b) => b[1] - a[1])
 			.map((entry) => entry[0]);
 
-		// Get primary and secondary keywords
-		const primaryKeywords = sortedWords.slice(0, 5);
-		const secondaryKeywords = sortedWords.slice(5, 15);
-
-		// Generate basic metadata
-		return {
+		// Enhanced basic metadata for system documents
+		const baseMetadata: EnhancedMetadata = {
 			documentSummary,
 			keyTopics: [existingMetadata.documentType || 'general'],
 			contentTags: [existingMetadata.documentType || 'general'],
 			complexityLevel: 'intermediate',
 			contentFormat: existingMetadata.documentType || 'document',
 			toneAndStyle: 'informational',
-			targetAudience: ['real estate professionals'],
-			primaryKeywords,
-			secondaryKeywords,
+			targetAudience: isSystemDocument ? ['staff', 'administrators'] : ['real estate professionals'],
+			primaryKeywords: sortedWords.slice(0, 5),
+			secondaryKeywords: sortedWords.slice(5, 15),
 			synonymsAndRelatedTerms: [],
 			industryTerminology: [],
 			sentimentAndTone: 'neutral',
@@ -439,17 +522,102 @@ Generate the JSON metadata object now based on the provided document content.`;
 			confidenceLevel: 0.6,
 			lastEnhanced: new Date().toISOString(),
 			enhancementModel: 'basic-fallback',
+
+			// Enhanced fields for system documents
+			primaryIntent: isSystemDocument ? 'Process Documentation' : 'Information Sharing',
+			informationQuality: 'medium',
+			contentFreshness: 'current',
+			documentCompleteness: 'complete',
+			suggestedPriority: 'medium',
+			suggestedCategory: existingMetadata.documentType || 'general',
+			suggestedStatus: 'active',
+			difficultyLevel: 'intermediate',
+			estimatedReadTime: Math.ceil(textContent.length / 1000), // Rough estimate: 1000 chars per minute
+			prerequisiteKnowledge: [],
+			relatedDocuments: [],
+			dependencyReferences: [],
+			externalReferences: [],
+			hasChecklists: textContent.toLowerCase().includes('checklist') || textContent.includes('☐') || textContent.includes('□'),
+			hasTables: textContent.includes('|') || textContent.toLowerCase().includes('table'),
+			hasFormulas: /[\$\%\+\-\*\/\=\d]+/.test(textContent),
+			hasExamples: textContent.toLowerCase().includes('example') || textContent.toLowerCase().includes('e.g.'),
+			hasAppendices: textContent.toLowerCase().includes('appendix') || textContent.toLowerCase().includes('attachment'),
+			riskLevel: 'low',
+			complianceImplications: [],
+			auditRelevance: isSystemDocument,
+			extractionConfidence: 0.6,
+			contentConsistency: 0.7,
+			metadataCompleteness: 0.5
 		};
+
+		return baseMetadata;
 	}
 
 	/**
-	 * Enhance metadata from a file
-	 * @param filePath Path to the file
-	 * @param existingMetadata Existing metadata to enhance
+	 * Enhanced metadata merging with system document support
+	 */
+	mergeEnhancedMetadata(
+		existingMetadata: Partial<DocumentMetadata>,
+		enhancedMetadata: EnhancedMetadata
+	): DocumentMetadata {
+		logger.debug(`Merging enhanced metadata for document ${existingMetadata.documentId || 'Unknown'}`);
+
+		// Create a copy of the existing metadata
+		const mergedMetadata = { ...existingMetadata } as DocumentMetadata;
+
+		// Add the enhanced metadata object
+		(mergedMetadata as any).enhanced = enhancedMetadata;
+
+		// Merge key fields into top-level metadata for easier filtering
+		(mergedMetadata as any).keywords = [
+			...(enhancedMetadata.primaryKeywords || []),
+			...(enhancedMetadata.secondaryKeywords || [])
+		];
+		(mergedMetadata as any).topics = enhancedMetadata.keyTopics || [];
+		(mergedMetadata as any).summary = enhancedMetadata.documentSummary;
+
+		// Add system document specific fields to top level for filtering
+		if (enhancedMetadata.geographicScope) {
+			Object.assign(mergedMetadata, enhancedMetadata.geographicScope);
+		}
+
+		// Real estate specific information
+		if (enhancedMetadata.propertyFeatures?.length) {
+			(mergedMetadata as any).propertyFeatures = enhancedMetadata.propertyFeatures;
+		}
+
+		if (enhancedMetadata.locationCharacteristics?.length) {
+			(mergedMetadata as any).locationDetails = enhancedMetadata.locationCharacteristics;
+		}
+
+		if (enhancedMetadata.marketInsights?.length) {
+			(mergedMetadata as any).marketTrends = enhancedMetadata.marketInsights;
+		}
+
+		// System document operational fields
+		if (enhancedMetadata.suggestedPriority) {
+			(mergedMetadata as any).suggestedPriority = enhancedMetadata.suggestedPriority;
+		}
+
+		if (enhancedMetadata.suggestedCategory) {
+			(mergedMetadata as any).suggestedCategory = enhancedMetadata.suggestedCategory;
+		}
+
+		if (enhancedMetadata.riskLevel) {
+			(mergedMetadata as any).riskLevel = enhancedMetadata.riskLevel;
+		}
+
+		logger.info(`Enhanced metadata merged: ${Object.keys(mergedMetadata).length} total fields`);
+		return mergedMetadata;
+	}
+
+	/**
+	 * Enhance metadata from a file with system document detection
 	 */
 	async enhanceMetadataFromFile(
 		filePath: string,
 		existingMetadata: Partial<DocumentMetadata>,
+		isSystemDocument: boolean = false
 	): Promise<EnhancedMetadata> {
 		try {
 			logger.info(`Enhancing metadata from file: ${filePath}`);
@@ -457,75 +625,13 @@ Generate the JSON metadata object now based on the provided document content.`;
 			// Read file content
 			const fileContent = await fs.readFile(filePath, 'utf-8');
 
-			// Enhance metadata
-			return this.enhanceMetadata(fileContent, existingMetadata);
+			// Enhance metadata with system document awareness
+			return this.enhanceMetadata(fileContent, existingMetadata, isSystemDocument);
+
 		} catch (error) {
-			logger.error(
-				`Error enhancing metadata from file ${filePath}:`,
-				error,
-			);
-			throw new Error(
-				`Failed to enhance metadata from file: ${error instanceof Error ? error.message : String(error)}`,
-			);
+			logger.error(`Error enhancing metadata from file ${filePath}:`, error);
+			throw new Error(`Failed to enhance metadata from file: ${error instanceof Error ? error.message : String(error)}`);
 		}
-	}
-
-	/**
-	 * Merge enhanced metadata with existing metadata
-	 * @param existingMetadata The original metadata
-	 * @param enhancedMetadata The AI-enhanced metadata
-	 */
-	mergeMetadata(
-		existingMetadata: Partial<DocumentMetadata>,
-		enhancedMetadata: EnhancedMetadata,
-	): DocumentMetadata {
-		logger.debug(
-			`Merging enhanced metadata for document ${existingMetadata.documentId || 'Unknown'}`,
-		);
-
-		// Create a copy of the existing metadata
-		const mergedMetadata = { ...existingMetadata } as DocumentMetadata;
-
-		// Create the enhanced fields on the metadata object
-		(mergedMetadata as any).enhanced = enhancedMetadata;
-		(mergedMetadata as any).keywords = [
-			...(enhancedMetadata.primaryKeywords || []),
-			...(enhancedMetadata.secondaryKeywords || []),
-		];
-		(mergedMetadata as any).topics = enhancedMetadata.keyTopics || [];
-
-		// Add real estate specific information to make retrieval more accurate
-		if (
-			enhancedMetadata.propertyFeatures &&
-			enhancedMetadata.propertyFeatures.length > 0
-		) {
-			(mergedMetadata as any).propertyFeatures =
-				enhancedMetadata.propertyFeatures;
-		}
-
-		if (
-			enhancedMetadata.locationCharacteristics &&
-			enhancedMetadata.locationCharacteristics.length > 0
-		) {
-			(mergedMetadata as any).locationDetails =
-				enhancedMetadata.locationCharacteristics;
-		}
-
-		if (
-			enhancedMetadata.marketInsights &&
-			enhancedMetadata.marketInsights.length > 0
-		) {
-			(mergedMetadata as any).marketTrends =
-				enhancedMetadata.marketInsights;
-		}
-
-		// Add document summary for improved context
-		(mergedMetadata as any).summary = enhancedMetadata.documentSummary;
-
-		logger.info(
-			`Merged metadata now has ${Object.keys(mergedMetadata).length} fields`,
-		);
-		return mergedMetadata;
 	}
 }
 
