@@ -57,132 +57,154 @@ export class Home extends Model<HomeAttributes> {
 		type: DataType.UUID,
 		defaultValue: DataType.UUIDV4,
 		primaryKey: true,
+		field: 'id'
 	})
 	id!: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: false,
+		field: 'street'
 	})
 	street!: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: false,
+		field: 'city'
 	})
 	city!: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: false,
+		field: 'state'
 	})
 	state!: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: false,
+		field: 'zip_code'
 	})
 	zipCode!: string;
 
 	@Column({
 		type: DataType.DECIMAL(10, 2),
 		allowNull: false,
+		field: 'price'
 	})
 	price!: number;
 
 	@Column({
 		type: DataType.INTEGER,
 		allowNull: false,
+		field: 'square_footage'
 	})
 	squareFootage!: number;
 
 	@Column({
 		type: DataType.INTEGER,
 		allowNull: false,
+		field: 'bedrooms'
 	})
 	bedrooms!: number;
 
 	@Column({
 		type: DataType.DECIMAL(3, 1),
 		allowNull: false,
+		field: 'bathrooms'
 	})
 	bathrooms!: number;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: false,
+		field: 'property_type'
 	})
 	propertyType!: string;
 
 	@Column({
 		type: DataType.INTEGER,
 		allowNull: false,
+		field: 'year_built'
 	})
 	yearBuilt!: number;
 
 	@Column({
 		type: DataType.DECIMAL(10, 2),
 		allowNull: true,
+		field: 'lot_size'
 	})
 	lotSize?: number;
 
 	@Column({
 		type: DataType.INTEGER,
 		allowNull: true,
+		field: 'stories'
 	})
 	stories?: number;
 
 	@Column({
 		type: DataType.JSONB,
 		allowNull: true,
+		field: 'garage'
 	})
 	garage?: object;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,
+		field: 'heating_cooling'
 	})
 	heatingCooling?: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,
+		field: 'architectural_style'
 	})
 	architecturalStyle?: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,
+		field: 'school_district'
 	})
 	schoolDistrict?: string;
 
 	@Column({
 		type: DataType.DECIMAL(10, 2),
 		allowNull: true,
+		field: 'property_taxes'
 	})
 	propertyTaxes?: number;
 
 	@Column({
 		type: DataType.DECIMAL(10, 2),
 		allowNull: true,
+		field: 'hoa_fees'
 	})
 	hoaFees?: number;
 
 	@Column({
 		type: DataType.ARRAY(DataType.STRING),
 		allowNull: true,
+		field: 'special_features'
 	})
 	specialFeatures?: string[];
 
 	@Column({
 		type: DataType.ARRAY(DataType.STRING),
 		allowNull: true,
+		field: 'images'
 	})
 	images?: string[];
 
 	@Column({
 		type: DataType.DATE,
 		allowNull: false,
+		field: 'listing_date'
 	})
 	listingDate!: Date;
 
@@ -190,6 +212,7 @@ export class Home extends Model<HomeAttributes> {
 	@Column({
 		type: DataType.UUID,
 		allowNull: false,
+		field: 'listing_agent_id'
 	})
 	listingAgentId!: string;
 
@@ -203,24 +226,28 @@ export class Home extends Model<HomeAttributes> {
 	@Column({
 		type: DataType.TEXT,
 		allowNull: true,
+		field: 'description'
 	})
 	description?: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,
+		field: 'virtual_tour_link'
 	})
 	virtualTourLink?: string;
 
 	@Column({
 		type: DataType.DECIMAL(10, 8),
 		allowNull: true,
+		field: 'latitude'
 	})
 	latitude?: number;
 
 	@Column({
 		type: DataType.DECIMAL(11, 8),
 		allowNull: true,
+		field: 'longitude'
 	})
 	longitude?: number;
 

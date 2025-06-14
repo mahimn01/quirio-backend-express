@@ -613,7 +613,7 @@ export const THINK_TOOL = {
 // Enhanced tool functions with filtering capability
 export const getAllTools = (toolType?: string) => {
   const tools = [
-    UI_CONTROL_TOOL,
+    // UI_CONTROL_TOOL,
     DOCUMENT_TOOL,
     PROPERTY_DATA_TOOL,
     CLIENT_INFO_TOOL,
@@ -648,9 +648,9 @@ export const getPropertyTools = () => [
  * Get UI-related tools only
  * @returns Array of UI-related tool definitions 
  */
-export const getUITools = () => [
-  UI_CONTROL_TOOL
-];
+// export const getUITools = () => [
+//   UI_CONTROL_TOOL
+// ];
 
 /**
  * Get document-related tools only

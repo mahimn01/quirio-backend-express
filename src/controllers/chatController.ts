@@ -303,7 +303,7 @@ const chatController = {
 			// Build query conditions
 			const queryOptions: any = {
 				where: { chatId },
-				order: [['createdAt', 'DESC']],
+				order: [['created_at', 'DESC']],
 				limit: Number(limit),
 			};
 
@@ -356,7 +356,7 @@ const chatController = {
 						model: Message,
 						as: 'messages',
 						limit: 1,
-						order: [['createdAt', 'DESC']],
+						order: [['created_at', 'DESC']],
 					},
 				],
 			});

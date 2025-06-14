@@ -41,14 +41,16 @@ export class User extends Model<UserAttributes, UserCreationAttributes> {
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,  // Makes it optional in input JSON
-		defaultValue: 'user'
+		defaultValue: 'user',
+		field: 'role',
 	})
 	role!: string;
 
 	@Column({
 		type: DataType.BOOLEAN,
 		allowNull: true,  // Makes it optional in input JSON
-		defaultValue: false
+		defaultValue: false,
+		field: 'is_admin',
 	})
 	isAdmin!: boolean;
 	
@@ -56,12 +58,14 @@ export class User extends Model<UserAttributes, UserCreationAttributes> {
 		type: DataType.UUID,
 		defaultValue: DataType.UUIDV4,
 		primaryKey: true,
+		field: 'id',
 	})
 	id!: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: false,
+		field: 'full_name',
 	})
 	fullName!: string;
 
@@ -72,66 +76,77 @@ export class User extends Model<UserAttributes, UserCreationAttributes> {
 		validate: {
 			isEmail: true,
 		},
+		field: 'email',
 	})
 	email!: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: false,
+		field: 'password',
 	})
 	password!: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: false,
+		field: 'phone_number',
 	})
 	phoneNumber!: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,
+		field: 'license_number',
 	})
 	licenseNumber?: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,
+		field: 'agency_affiliation',
 	})
 	agencyAffiliation?: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,
+		field: 'profile_picture',
 	})
 	profilePicture?: string;
 
 	@Column({
 		type: DataType.DATE,
 		defaultValue: DataType.NOW,
+		field: 'date_joined',
 	})
 	dateJoined!: Date;
 
 	@Column({
 		type: DataType.DATE,
 		allowNull: true,
+		field: 'last_login_date',
 	})
 	lastLoginDate?: Date;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,
+		field: 'last_login_ip_address',
 	})
 	lastLoginIpAddress?: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,
+		field: 'last_login_device',
 	})
 	lastLoginDevice?: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,
+		field: 'email_verification_token',
 	})
 	emailVerificationToken?: string;
 
@@ -144,24 +159,28 @@ export class User extends Model<UserAttributes, UserCreationAttributes> {
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,
+		field: 'two_fa_secret'  // Add this line
 	})
 	twoFASecret?: string;
-
+	
 	@Column({
 		type: DataType.BOOLEAN,
 		defaultValue: false,
+		field: 'two_fa_enabled'  // Add this line
 	})
 	twoFAEnabled!: boolean;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,
+		field: 'refresh_token',
 	})
 	refreshToken?: string;
 
 	@Column({
 		type: DataType.ARRAY(DataType.STRING),
 		allowNull: true,
+		field: 'recovery_codes',
 	})
 	recoveryCodes?: string[];
 

@@ -49,24 +49,28 @@ export class Document extends Model<
 		type: DataType.UUID,
 		defaultValue: DataType.UUIDV4,
 		primaryKey: true,
+		field: 'id'
 	})
 	id!: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: false,
+		field: 'name'
 	})
 	name!: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: false,
+		field: 'document_type'
 	})
 	documentType!: string;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: false,
+		field: 'file_reference'
 	})
 	fileReference!: string;
 
@@ -74,12 +78,14 @@ export class Document extends Model<
 		type: DataType.INTEGER,
 		allowNull: false,
 		defaultValue: 0,
+		field: 'size'
 	})
 	size!: number;
 
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,
+		field: 'mimetype'
 	})
 	mimetype?: string;
 
@@ -87,6 +93,7 @@ export class Document extends Model<
 		type: DataType.DATE,
 		allowNull: false,
 		defaultValue: DataType.NOW,
+		field: 'upload_date'
 	})
 	uploadDate!: Date;
 
@@ -94,6 +101,7 @@ export class Document extends Model<
 		type: DataType.DATE,
 		allowNull: false,
 		defaultValue: DataType.NOW,
+		field: 'last_modified_date'
 	})
 	lastModifiedDate!: Date;
 
@@ -101,6 +109,7 @@ export class Document extends Model<
 	@Column({
 		type: DataType.UUID,
 		allowNull: true,
+		field: 'client_id'
 	})
 	clientId?: string;
 
@@ -108,6 +117,7 @@ export class Document extends Model<
 	@Column({
 		type: DataType.UUID,
 		allowNull: true,
+		field: 'home_id'
 	})
 	homeId?: string;
 
@@ -115,6 +125,7 @@ export class Document extends Model<
 	@Column({
 		type: DataType.UUID,
 		allowNull: false,
+		field: 'realtor_id'
 	})
 	realtorId!: string;
 
@@ -122,6 +133,7 @@ export class Document extends Model<
 		type: DataType.JSONB,
 		allowNull: false,
 		defaultValue: {},
+		field: 'access_permissions'
 	})
 	accessPermissions!: AccessPermissions;
 
@@ -129,6 +141,7 @@ export class Document extends Model<
 		type: DataType.BOOLEAN,
 		allowNull: false,
 		defaultValue: false,
+		field: 'is_rag_enabled'
 	})
 	isRagEnabled!: boolean;
 	
@@ -136,6 +149,7 @@ export class Document extends Model<
 		type: DataType.JSONB,
 		allowNull: true,
 		defaultValue: {},
+		field: 'rag_metadata'
 	})
 	ragMetadata?: Record<string, any>;	
 

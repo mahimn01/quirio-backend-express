@@ -1,3 +1,4 @@
+// config/config.ts - UPDATED AND FIXED
 import environment from './environment';
 import { Dialect } from 'sequelize';
 
@@ -9,66 +10,81 @@ interface DbConfig {
 	port?: number;
 	dialect: Dialect;
 	url?: string;
+	dialectOptions?: {
+		ssl?: {
+			require: boolean;
+			rejectUnauthorized: boolean;
+		} | boolean;
+	};
 }
 
 type Config = Record<string, DbConfig>;
 
 const createConfig = (env: string): DbConfig => {
 	console.log(`Creating config for environment: ${env}`);
-	console.log('Environment variables:', {
-		DB_USERNAME: environment.DB_USERNAME,
-		DB_NAME: environment.DB_NAME,
-		DB_HOST: environment.DB_HOST,
-		DB_PORT: environment.DB_PORT,
-		DB_DIALECT: environment.DB_DIALECT,
-		DATABASE_URL: environment.DATABASE_URL,
-	});
+	
+	const baseConfig = {
+		username: environment.DB_USERNAME,
+		password: environment.DB_PASSWORD,
+		host: environment.DB_HOST || 'localhost',
+		port: Number(environment.DB_PORT) || 5432,
+		dialect: (environment.DB_DIALECT as Dialect) || 'postgres',
+	};
 
-	if (env === 'test') {
-		return {
-			username: environment.DB_USERNAME,
-			password: environment.DB_PASSWORD,
-			database: `${environment.DB_NAME}_test`,
-			host: environment.DB_HOST,
-			port: Number(environment.DB_PORT),
-			dialect: environment.DB_DIALECT as Dialect,
-		};
-	}
-
-	// Prefer individual parameters over DATABASE_URL
-	if (
-		environment.DB_USERNAME &&
-		environment.DB_PASSWORD &&
-		environment.DB_NAME
-	) {
-		console.log('Using individual config parameters');
-		return {
-			username: environment.DB_USERNAME,
-			password: environment.DB_PASSWORD,
-			database: environment.DB_NAME,
-			host: environment.DB_HOST,
-			port: Number(environment.DB_PORT),
-			dialect: environment.DB_DIALECT as Dialect,
-		};
-	} else if (environment.DATABASE_URL) {
-		console.log('Using DATABASE_URL for configuration');
-		return {
-			url: environment.DATABASE_URL,
-			dialect: environment.DB_DIALECT as Dialect,
-		};
-	} else {
-		throw new Error(
-			'Invalid database configuration. Please provide either individual parameters or DATABASE_URL.',
-		);
+	switch (env) {
+		case 'development':
+			return {
+				...baseConfig,
+				database: environment.DB_NAME || 'your_app_dev',
+			};
+		
+		case 'test':
+			return {
+				...baseConfig,
+				database: `${environment.DB_NAME || 'your_app'}_test`,
+			};
+		
+		case 'staging':
+			return {
+				...baseConfig,
+				database: environment.DB_NAME || 'your_app_staging',
+				dialectOptions: {
+					ssl: environment.DB_SSL === 'true' ? {
+						require: true,
+						rejectUnauthorized: false
+					} : false
+				}
+			};
+		
+		case 'production':
+			return {
+				...baseConfig,
+				database: environment.DB_NAME || 'your_app_prod',
+				dialectOptions: {
+					ssl: environment.DB_SSL === 'true' ? {
+						require: true,
+						rejectUnauthorized: false
+					} : false
+				}
+			};
+		
+		default:
+			// Fallback to development config
+			console.warn(`Unknown environment: ${env}, falling back to development`);
+			return {
+				...baseConfig,
+				database: environment.DB_NAME || 'your_app_dev',
+			};
 	}
 };
 
 const config: Config = {
 	development: createConfig('development'),
 	test: createConfig('test'),
+	staging: createConfig('staging'),
 	production: createConfig('production'),
 };
 
-console.log('Final config:', JSON.stringify(config, null, 2));
+console.log('Final config for environment:', environment.NODE_ENV);
 
 export default config;

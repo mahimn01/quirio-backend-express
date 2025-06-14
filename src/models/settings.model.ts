@@ -55,6 +55,7 @@ export interface SettingsAttributes {
       type: DataType.UUID,
       defaultValue: DataType.UUIDV4,
       primaryKey: true,
+      field: 'id',
     })
     id!: string;
   
@@ -62,6 +63,7 @@ export interface SettingsAttributes {
     @Column({
       type: DataType.UUID,
       allowNull: false,
+      field: 'user_id',
     })
     userId!: string;
   
@@ -71,6 +73,7 @@ export interface SettingsAttributes {
       defaultValue: {
         theme: 'light',
       },
+      field: 'appearance_settings',
     })
     appearanceSettings!: {
       theme: 'light' | 'dark';
@@ -93,6 +96,7 @@ export interface SettingsAttributes {
           notifyForNone: false,
         },
       },
+      field: 'notification_settings',
     })
     notificationSettings!: {
       generalNotifications: 'all' | 'direct' | 'none';
@@ -118,6 +122,7 @@ export interface SettingsAttributes {
         socialEmails: false,
         securityEmails: true,
       },
+      field: 'email_preferences',
     })
     emailPreferences!: {
       communicationEmails: boolean;
@@ -133,6 +138,7 @@ export interface SettingsAttributes {
         theme: 'light',
         notificationPreferences: 'all',
       },
+      field: 'mobile_settings',
     })
     mobileSettings!: {
       theme: 'light' | 'dark';

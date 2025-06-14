@@ -111,6 +111,7 @@ export class SystemDocument extends Model<
 		type: DataType.UUID,
 		defaultValue: DataType.UUIDV4,
 		primaryKey: true,
+		field: 'id',
 	})
 	id!: string;
 
@@ -129,7 +130,8 @@ export class SystemDocument extends Model<
 				args: [3, 50],
 				msg: 'Document ID must be between 3 and 50 characters'
 			}
-		}
+		},
+		field: 'document_id',
 	})
 	documentId!: string;
 
@@ -144,13 +146,15 @@ export class SystemDocument extends Model<
 				args: [1, 255],
 				msg: 'Title must be between 1 and 255 characters'
 			}
-		}
+		},
+		field: 'title',
 	})
 	title!: string;
 
 	@Column({
 		type: DataType.TEXT,
 		allowNull: true,
+		field: 'description',
 	})
 	description?: string;
 
@@ -161,7 +165,8 @@ export class SystemDocument extends Model<
 			notEmpty: {
 				msg: 'Document type cannot be empty'
 			}
-		}
+		},
+		field: 'document_type',
 	})
 	documentType!: string;
 
@@ -172,7 +177,8 @@ export class SystemDocument extends Model<
 			notEmpty: {
 				msg: 'File reference cannot be empty'
 			}
-		}
+		},
+		field: 'file_reference',
 	})
 	fileReference!: string;
 
@@ -185,7 +191,8 @@ export class SystemDocument extends Model<
 				args: [0],
 				msg: 'File size cannot be negative'
 			}
-		}
+		},
+		field: 'size',
 	})
 	size!: number;
 
@@ -196,7 +203,8 @@ export class SystemDocument extends Model<
 			notEmpty: {
 				msg: 'MIME type cannot be empty'
 			}
-		}
+		},
+		field: 'mimetype',
 	})
 	mimetype!: string;
 
@@ -210,6 +218,7 @@ export class SystemDocument extends Model<
 		),
 		allowNull: false,
 		defaultValue: 'available',
+		field: 'status',
 	})
 	status!: SystemDocumentStatus;
 
@@ -217,12 +226,14 @@ export class SystemDocument extends Model<
 		type: DataType.BOOLEAN,
 		allowNull: false,
 		defaultValue: true,
+		field: 'is_rag_enabled',
 	})
 	isRagEnabled!: boolean;
 
 	@Column({
 		type: DataType.ENUM('pending', 'processing', 'completed', 'failed'),
 		allowNull: true,
+		field: 'rag_processing_status',
 	})
 	ragProcessingStatus?: 'pending' | 'processing' | 'completed' | 'failed';
 
@@ -230,6 +241,7 @@ export class SystemDocument extends Model<
 		type: DataType.DATE,
 		allowNull: false,
 		defaultValue: DataType.NOW,
+		field: 'created_date',
 	})
 	createdDate!: Date;
 
@@ -237,6 +249,7 @@ export class SystemDocument extends Model<
 		type: DataType.DATE,
 		allowNull: false,
 		defaultValue: DataType.NOW,
+		field: 'last_modified_date',
 	})
 	lastModifiedDate!: Date;
 
@@ -244,12 +257,14 @@ export class SystemDocument extends Model<
 		type: DataType.DATE,
 		allowNull: false,
 		defaultValue: DataType.NOW,
+		field: 'last_health_check',
 	})
 	lastHealthCheck!: Date;
 
 	@Column({
 		type: DataType.DATE,
 		allowNull: false,
+		field: 'next_health_check',
 	})
 	nextHealthCheck!: Date;
 
@@ -310,6 +325,7 @@ export class SystemDocument extends Model<
 		type: DataType.BOOLEAN,
 		allowNull: false,
 		defaultValue: true,
+		field: 'is_system_document',
 	})
 	isSystemDocument!: boolean;
 
@@ -326,7 +342,8 @@ export class SystemDocument extends Model<
 				args: [100],
 				msg: 'Priority must not exceed 100'
 			}
-		}
+		},
+		field: 'priority',
 	})
 	priority!: number;
 

@@ -14,6 +14,7 @@ import {
 import { Op } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
 import Anthropic from '@anthropic-ai/sdk'; // Import Anthropic for MessageParam types
+import { sequelize } from '../../config/database';
 
 // Configuration (ensure these are defined or imported)
 const HISTORY_TOKEN_LIMIT = 100000;
@@ -107,7 +108,7 @@ class ThreadManagerService {
 		try {
 			const messages = await ChatMessage.findAll({
 				where: { chatId: threadId },
-				order: [['createdAt', 'ASC']],
+				order: [[sequelize.col('created_at'), 'ASC']],
 			});
 
 			if (messages.length === 0) {

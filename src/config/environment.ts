@@ -37,6 +37,7 @@ interface Environment {
 	REFRESH_TOKEN_SECRET: string;
 	APP_URL?: string;
 	FORCE_DB_SYNC: string;
+	DB_SSL: string; // Added DB_SSL property
 }
 
 const environment: Environment = {
@@ -68,6 +69,7 @@ const environment: Environment = {
 		process.env.REFRESH_TOKEN_SECRET || 'default_refresh_token_secret',
 	APP_URL: process.env.APP_URL || 'http://localhost:3000',
 	FORCE_DB_SYNC: process.env.FORCE_DB_SYNC || 'false',
+	DB_SSL: process.env.DB_SSL || 'false', // Default to 'false' if not set
 };
 
 export default environment;

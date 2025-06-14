@@ -1,3 +1,4 @@
+// config/database.ts - FIXED VERSION
 import { Sequelize } from 'sequelize';
 import environment from './environment';
 
@@ -29,13 +30,19 @@ const connectDB = async (): Promise<void> => {
 		console.log(`Connected to database: ${environment.DB_NAME}`);
 		console.log(`Using username: ${environment.DB_USERNAME}`);
 		console.log(`Database host: ${environment.DB_HOST}`);
-		if (
-			environment.NODE_ENV === 'test' ||
-			environment.NODE_ENV === 'development'
-		) {
-			await sequelize.sync({ force: true });
-			console.log('Database synced');
+		
+		// REMOVED: sequelize.sync({ force: true }) - THIS WAS DANGEROUS!
+		
+		// Only run migrations check in production/staging
+		if (environment.NODE_ENV === 'production' || environment.NODE_ENV === 'staging') {
+			console.log('✓ Database connected - migrations should be run separately');
+		} else if (environment.NODE_ENV === 'development') {
+			console.log('✓ Database connected - run migrations manually with: npm run migrate');
+		} else if (environment.NODE_ENV === 'test') {
+			// For tests, we'll handle this differently
+			console.log('✓ Test database connected');
 		}
+		
 	} catch (error) {
 		console.error('PostgreSQL connection error:', error);
 		console.error('Environment variables:');

@@ -18,6 +18,7 @@ export class ClientSuggestedHomes extends Model<ClientSuggestedHomes> {
 	@Column({
 		type: DataType.UUID,
 		allowNull: false,
+		field: 'client_id'
 	})
 	clientId!: string;
 
@@ -25,6 +26,7 @@ export class ClientSuggestedHomes extends Model<ClientSuggestedHomes> {
 	@Column({
 		type: DataType.UUID,
 		allowNull: false,
+		field: 'home_id'
 	})
 	homeId!: string;
 }

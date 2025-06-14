@@ -64,7 +64,7 @@ export enum MessagePhase {
 	RESPONSE = 'response', // Response generation action/text sub-phase
 	COMPLETE = 'complete', // Final state
 	ERROR = 'error',
-	STANDARD = "STANDARD", // Error state
+	STANDARD = 'STANDARD', // Error state
 }
 
 // Message attachment interface
@@ -205,7 +205,6 @@ export class Message extends Model {
 	// Web Search Fields (JSONB for arrays/objects)
 	public webSearchResults?: WebSearchBatchResult[] | null; // Array of search results (JSONB, Nullable)
 
-
 	// Enhanced toJSON method to ensure proper serialization
 	toJSON(): any {
 		const values = super.toJSON();
@@ -246,155 +245,189 @@ export function initMessageModel(sequelize: Sequelize): void {
 				type: DataTypes.UUID,
 				defaultValue: DataTypes.UUIDV4,
 				primaryKey: true,
+				field: 'id',
 			},
 			chatId: {
 				type: DataTypes.UUID,
 				allowNull: false,
+				field: 'chat_id',
 			},
 			text: {
 				type: DataTypes.TEXT,
 				allowNull: false,
+				field: 'text',
 			},
 			isBot: {
 				type: DataTypes.BOOLEAN,
 				allowNull: false,
+				field: 'is_bot',
 			},
 			status: {
 				type: DataTypes.ENUM(...Object.values(MessageStatus)),
 				defaultValue: MessageStatus.CREATING,
+				field: 'status',
 			},
 			phase: {
 				type: DataTypes.ENUM(...Object.values(MessagePhase)),
 				defaultValue: MessagePhase.THINKING,
 				allowNull: false,
+				field: 'phase',
 			},
 			attachments: {
 				type: DataTypes.JSONB,
 				defaultValue: [],
 				get: getJsonGetter('attachments'),
 				set: getJsonSetter('attachments'),
+				field: 'attachments',
 			},
 			toolCalls: {
 				type: DataTypes.JSONB,
 				defaultValue: [],
 				get: getJsonGetter('toolCalls'),
 				set: getJsonSetter('toolCalls'),
+				field: 'tool_calls',
 			},
 			toolResults: {
 				type: DataTypes.JSONB,
 				defaultValue: [],
 				get: getJsonGetter('toolResults'),
 				set: getJsonSetter('toolResults'),
+				field: 'tool_results',
 			},
 			uiControls: {
 				type: DataTypes.JSONB,
 				allowNull: true,
 				get: getJsonGetter('uiControls'),
 				set: getJsonSetter('uiControls'),
+				field: 'ui_controls',
 			},
 			// New fields for enhanced knowledge gathering
 			gatheredKnowledge: {
 				type: DataTypes.TEXT,
 				allowNull: true,
+				field: 'gathered_knowledge',
 			},
 			knowledgeSources: {
 				type: DataTypes.JSONB,
 				defaultValue: [],
 				get: getJsonGetter('knowledgeSources'),
 				set: getJsonSetter('knowledgeSources'),
+				field: 'knowledge_sources',
 			},
 			knowledgeToolResults: {
 				type: DataTypes.JSONB,
 				defaultValue: [],
 				get: getJsonGetter('knowledgeToolResults'),
 				set: getJsonSetter('knowledgeToolResults'),
+				field: 'knowledge_tool_results',
 			},
 			knowledgeProgress: {
 				type: DataTypes.INTEGER,
 				defaultValue: 0,
+				field: 'knowledge_progress',
 			},
 			knowledgeSummary: {
 				type: DataTypes.TEXT,
 				allowNull: true,
+				field: 'knowledge_summary',
 			},
 			streamSequence: {
 				type: DataTypes.INTEGER,
 				defaultValue: 0,
+				field: 'stream_sequence',
 			},
 			streamComplete: {
 				type: DataTypes.BOOLEAN,
 				defaultValue: false,
+				field: 'stream_complete',
 			},
 			processingComplete: {
 				type: DataTypes.BOOLEAN,
 				defaultValue: false,
+				field: 'processing_complete',
 			},
 			errorMessage: {
 				type: DataTypes.STRING,
 				allowNull: true,
+				field: 'error_message',
 			},
 			// Added fields to persist thinking, tool call positions, and parallel metrics
 			thinkingContent: {
 				type: DataTypes.TEXT,
 				allowNull: true,
+				field: 'thinking_content',
 			},
 			thinkingStatus: {
 				type: DataTypes.STRING,
 				allowNull: true,
+				field: 'thinking_status',
 			},
 			thinkingProgress: {
 				type: DataTypes.INTEGER,
 				defaultValue: 0,
+				field: 'thinking_progress',
 			},
 			thinkingTokens: {
 				type: DataTypes.INTEGER,
 				defaultValue: 0,
+				field: 'thinking_tokens',
 			},
 			thinkingSignature: {
 				type: DataTypes.STRING,
 				allowNull: true,
+				field: 'thinking_signature',
 			},
 			hasEncryptedThinking: {
 				type: DataTypes.BOOLEAN,
 				defaultValue: false,
+				field: 'has_encrypted_thinking',
 			},
 			encryptedThinking: {
 				type: DataTypes.TEXT,
 				allowNull: true,
+				field: 'encrypted_thinking',
 			},
 			thinkingSummary: {
 				type: DataTypes.TEXT,
 				allowNull: true,
+				field: 'thinking_summary',
 			},
 			interleavedThinking: {
 				type: DataTypes.BOOLEAN,
 				defaultValue: false,
+				field: 'interleaved_thinking',
 			},
 			thinkingStartedAt: {
 				type: DataTypes.DATE,
 				allowNull: true,
+				field: 'thinking_started_at',
 			},
 			thinkingCompletedAt: {
 				type: DataTypes.DATE,
 				allowNull: true,
+				field: 'thinking_completed_at',
 			},
 			thinkingUpdatedAt: {
 				type: DataTypes.DATE,
 				allowNull: true,
+				field: 'thinking_updated_at',
 			},
 			toolCallPositions: {
 				type: DataTypes.JSONB,
 				defaultValue: [],
 				get: getJsonGetter('toolCallPositions'),
 				set: getJsonSetter('toolCallPositions'),
+				field: 'tool_call_positions',
 			},
 			parallelToolsUsed: {
 				type: DataTypes.BOOLEAN,
 				defaultValue: false,
+				field: 'parallel_tools_used',
 			},
 			parallelToolCount: {
 				type: DataTypes.INTEGER,
 				defaultValue: 0,
+				field: 'parallel_tool_count',
 			},
 			webSearchResults: {
 				type: DataTypes.JSONB,
@@ -402,26 +435,48 @@ export function initMessageModel(sequelize: Sequelize): void {
 				defaultValue: null,
 				get: getJsonGetter('webSearchResults'),
 				set: getJsonSetter('webSearchResults'),
+				field: 'web_search_results',
 			},
 			// --- Home Gathering ---
-			hasHomeGathering: { type: DataTypes.BOOLEAN, defaultValue: false },
-			homeStartedAt: { type: DataTypes.DATE, allowNull: true },
+			hasHomeGathering: { type: DataTypes.BOOLEAN, defaultValue: false, field: 'has_home_gathering' },
+			homeStartedAt: { type: DataTypes.DATE, allowNull: true, field: 'home_started_at' },
 			homeDataResults: {
 				type: DataTypes.JSONB,
 				defaultValue: [],
 				get: getJsonGetter('homeDataResults'),
 				set: getJsonSetter('homeDataResults'),
+				field: 'home_data_results',
 			},
-			homeProgress: { type: DataTypes.INTEGER, defaultValue: 0 }, // Optional
+			homeProgress: {
+				type: DataTypes.INTEGER,
+				defaultValue: 0,
+				field: 'home_progress',
+			}, // Optional
+			createdAt: {
+                type: DataTypes.DATE,
+                allowNull: false,
+                defaultValue: DataTypes.NOW,
+                field: 'created_at'  // Force the field mapping
+            },
+            updatedAt: {
+                type: DataTypes.DATE,
+                allowNull: false,
+                defaultValue: DataTypes.NOW,
+                field: 'updated_at'  // Force the field mapping
+            },
 		},
 		{
-			sequelize,
-			tableName: 'messages',
-			indexes: [
-				{ fields: ['chatId'] },
-				{ fields: ['status'] },
-				{ fields: ['phase'] }, // Added index for phase queries
-			],
-		},
+            sequelize,
+            tableName: 'messages',
+            timestamps: true,
+            createdAt: 'created_at',
+            updatedAt: 'updated_at',
+            underscored: true,
+            indexes: [
+                { fields: ['chat_id'] },
+                { fields: ['status'] },
+                { fields: ['phase'] },
+            ],
+        },
 	);
 }

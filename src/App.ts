@@ -1,5 +1,4 @@
-// app.ts - Updated initialization with automatic status checker
-
+// app.ts - FIXED AND PRODUCTION SAFE
 import cors from 'cors';
 import express from 'express';
 import http from 'http';
@@ -59,13 +58,14 @@ export default class App {
 				this.setupSwaggerDocs();
 			}
 
-			// Sync database models
-			await this.syncAllModels();
+			// REMOVED: Dangerous sync operations
+			// Instead, check database health and migrations
+			await this.checkDatabaseHealth();
 
-			// Initialize system documents
+			// Initialize system documents (only in safe environments)
 			await this.initializeSystemDocuments();
 
-			// Start automatic status checker
+			// Start automatic services
 			await this.startAutomaticServices();
 
 			// Setup graceful shutdown
@@ -78,60 +78,82 @@ export default class App {
 		}
 	}
 
-	async syncAllModels() {
+	/**
+	 * Check database health instead of dangerous sync operations
+	 */
+	async checkDatabaseHealth() {
 		try {
 			const isProduction = environment.NODE_ENV === 'production';
-			const shouldResetDB =
-				environment.FORCE_DB_SYNC === 'true' && !isProduction;
+			const isStaging = environment.NODE_ENV === 'staging';
+			
+			logger.info(`Checking database health for environment: ${environment.NODE_ENV}`);
 
-			logger.info(`Starting database sync. Reset mode: ${shouldResetDB}`);
+			// Test database connection
+			await db.sequelize.authenticate();
+			logger.info('✓ Database connection successful');
 
-			type ModelKey = Exclude<keyof DbType, 'sequelize' | 'Sequelize'>;
-			type ModelValue = DbType[ModelKey];
-
-			const modelEntries = Object.entries(db).filter(
-				(entry): entry is [ModelKey, ModelValue] => {
-					const [key, value] = entry;
-					return (
-						key !== 'sequelize' &&
-						key !== 'Sequelize' &&
-						typeof value === 'function' &&
-						value.prototype instanceof Model
-					);
-				},
-			);
-
-			const modelNames = modelEntries.map(([name]) => name);
-			logger.info('Models to synchronize:', modelNames);
-
-			if (shouldResetDB) {
-				await db.sequelize.sync({ force: true });
-				logger.info('Database reset and synchronized.');
-			} else {
-				// Initial sync with alter to allow schema changes
-				await db.sequelize.sync({ alter: true, hooks: false });
-				logger.info('Initial database sync complete.');
-
-				// Apply any necessary data migrations
-				try {
-					// Example migration for new columns
-					await db.sequelize.query(
-						'UPDATE chats SET "userId" = \'default-user-id\' WHERE "userId" IS NULL',
-					);
-					logger.info('Applied data fixes for new columns');
-				} catch (migrationError) {
-					logger.warn(
-						'Migration error (may be expected):',
-						migrationError,
-					);
+			// In production/staging, ensure migrations are up to date
+			if (isProduction || isStaging) {
+				logger.info('Production/Staging environment detected');
+				logger.info('⚠ Ensure migrations are run before starting the application');
+				logger.info('⚠ Run: npm run migrate:up');
+				
+				// Check if required tables exist
+				const tableCheck = await this.verifyRequiredTables();
+				if (!tableCheck.allTablesExist) {
+					logger.error('❌ Missing required database tables:', tableCheck.missingTables);
+					logger.error('❌ Please run migrations before starting the application');
+					throw new Error('Database schema is incomplete. Run migrations first.');
 				}
-
-				// Final sync with validation
-				await db.sequelize.sync({ alter: true });
-				logger.info('Final database synchronization complete.');
+				logger.info('✓ All required database tables exist');
+			} else {
+				// In development/test, provide helpful migration info
+				logger.info('Development/Test environment detected');
+				logger.info('💡 To run migrations: npm run migrate:up');
+				logger.info('💡 To create new migration: npm run migrate:create -- --name your-migration-name');
+				logger.info('💡 To rollback: npm run migrate:down');
+				
+				// Check if tables exist, but don't fail if they don't
+				const tableCheck = await this.verifyRequiredTables();
+				if (!tableCheck.allTablesExist) {
+					logger.warn('⚠ Some database tables are missing:', tableCheck.missingTables);
+					logger.warn('⚠ Run migrations to create them: npm run migrate:up');
+				} else {
+					logger.info('✓ All required database tables exist');
+				}
 			}
 
-			// Verify tables were created
+		} catch (error: any) {
+			logger.error('Database health check failed:', error);
+			
+			if (environment.NODE_ENV === 'production') {
+				// In production, fail fast
+				throw error;
+			} else {
+				// In development, log but continue
+				logger.warn('Database health check failed, but continuing in development mode');
+				logger.warn('Make sure to run migrations: npm run migrate:up');
+			}
+		}
+	}
+
+	/**
+	 * Verify that all required tables exist
+	 */
+	async verifyRequiredTables(): Promise<{ allTablesExist: boolean; missingTables: string[] }> {
+		try {
+			const requiredTables = [
+				'users',
+				'homes', 
+				'clients',
+				'documents',
+				'settings',
+				'chats',
+				'messages',
+				'system_documents',
+				'client_suggested_homes'
+			];
+
 			const results = await db.sequelize.query<{ table_name: string }>(
 				"SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE';",
 				{
@@ -140,30 +162,19 @@ export default class App {
 				},
 			);
 
-			const tableNames = results.map(
-				(r: { table_name: string }) => r.table_name,
-			);
-			logger.info('Tables in database after sync:', tableNames);
-
-			// Verify SystemDocument table was created
-			if (tableNames.includes('system_documents')) {
-				logger.info('✓ SystemDocument table created successfully');
-			} else {
-				logger.warn(
-					'⚠ SystemDocument table not found - check model registration',
-				);
-			}
-		} catch (error: any) {
-			logger.error('Error synchronizing models:', error);
-			if (error.parent) {
-				logger.error('Database error details:', {
-					code: error.parent.code,
-					sql: error.sql,
-					table: error.parent.table,
-					column: error.parent.column,
-				});
-			}
-			throw error;
+			const existingTables = results.map(r => r.table_name);
+			const missingTables = requiredTables.filter(table => !existingTables.includes(table));
+			
+			return {
+				allTablesExist: missingTables.length === 0,
+				missingTables
+			};
+		} catch (error) {
+			logger.error('Error checking table existence:', error);
+			return {
+				allTablesExist: false,
+				missingTables: []
+			};
 		}
 	}
 
@@ -187,8 +198,8 @@ export default class App {
 				return;
 			}
 
-			// In production, only run if forced
-			if (!isDevelopment && !shouldForceInit) {
+			// In production, only run if forced or if it's safe
+			if (environment.NODE_ENV === 'production' && !shouldForceInit) {
 				logger.info(
 					'System documents initialization skipped in production (set FORCE_SYSTEM_DOCS_INIT=true to enable)',
 				);
