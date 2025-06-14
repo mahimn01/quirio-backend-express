@@ -36,12 +36,12 @@ interface ProcessingResult {
 	processed: number;
 	skipped: number;
 	failed: number;
-	details: Array<{
+	details: {
 		filePath: string;
 		documentId: string;
 		status: 'new' | 'updated' | 'skipped' | 'failed';
 		error?: string;
-	}>;
+	}[];
 }
 
 /**
@@ -302,11 +302,11 @@ class SystemDocumentsService {
 		total: number;
 		healthy: number;
 		unhealthy: number;
-		results: Array<{
+		results: {
 			documentId: string;
 			isHealthy: boolean;
 			issues?: string[];
-		}>;
+		}[];
 	}> {
 		try {
 			const documents = await SystemDocument.findAll({

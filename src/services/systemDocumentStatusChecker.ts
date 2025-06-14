@@ -570,14 +570,14 @@ class SystemDocumentStatusChecker {
 	 * Helper methods
 	 */
 
-	private async scanDocumentsDirectory(): Promise<Array<{
+	private async scanDocumentsDirectory(): Promise<{
 		relativePath: string;
 		fullPath: string;
 		filename: string;
 		size: number;
 		mtime: Date;
 		checksum?: string;
-	}>> {
+	}[]> {
 		const files: any[] = [];
 		
 		try {

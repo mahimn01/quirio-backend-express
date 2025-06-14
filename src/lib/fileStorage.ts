@@ -525,12 +525,12 @@ class EnhancedFileStorageService {
     }
   }
 
-  private async scanDirectory(dirPath: string): Promise<Array<{
+  private async scanDirectory(dirPath: string): Promise<{
     name: string;
     path: string;
     size: number;
     mtime: Date;
-  }>> {
+  }[]> {
     try {
       const files = await fs.readdir(dirPath);
       const fileStats = await Promise.all(
@@ -550,12 +550,12 @@ class EnhancedFileStorageService {
         })
       );
 
-      return fileStats.filter(Boolean) as Array<{
+      return fileStats.filter(Boolean) as {
         name: string;
         path: string;
         size: number;
         mtime: Date;
-      }>;
+      }[];
     } catch (error) {
       logger.error(`Error scanning directory ${dirPath}:`, error);
       return [];

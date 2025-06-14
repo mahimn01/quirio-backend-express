@@ -42,11 +42,11 @@ export interface UptimeStats {
 	failedChecks: number;
 	lastSuccessfulCheck?: Date;
 	lastFailedCheck?: Date;
-	downtimeEvents: Array<{
+	downtimeEvents: {
 		start: Date;
 		end?: Date;
 		reason?: string;
-	}>;
+	}[];
 }
 
 export interface SystemDocumentAttributes {
@@ -488,21 +488,21 @@ export class SystemDocument extends Model<
 		duplicatesFound: number;
 		duplicatesRemoved: number;
 		errors: string[];
-		details: Array<{
+		details: {
 			kept: string;
 			removed: string[];
 			reason: string;
-		}>;
+		}[];
 	}> {
 		const result = {
 			duplicatesFound: 0,
 			duplicatesRemoved: 0,
 			errors: [] as string[],
-			details: [] as Array<{
+			details: [] as {
 				kept: string;
 				removed: string[];
 				reason: string;
-			}>
+			}[]
 		};
 
 		try {
