@@ -417,6 +417,7 @@ export class HomeSaveService {
 			clientCompatibility: compatibility,
 		};
 	}
+
 	/**
 	 * Associate a home with a client (suggested or final pick)
 	 */
@@ -978,9 +979,7 @@ export class HomeSaveService {
 				propertyType:
 					general.propertyTypeDetail ||
 					general.propertyTypeCategory ||
-					mls.propertyType ||
-					'Residential' ||
-					'Unknown',
+					mls.propertyType,
 				propertySubtype: mls.propertySubtype,
 
 				// Pricing

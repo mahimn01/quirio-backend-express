@@ -12,6 +12,8 @@ import {
 import { User } from './user.model';
 import { Home } from './home.model';
 import { ClientSuggestedHomes } from './clientSuggestedHomes.model';
+import { v4 as uuidv4 } from 'uuid';
+import { Op } from 'sequelize';
 
 interface ClientAttributes {
 	id?: string;
@@ -317,7 +319,7 @@ export class Client extends Model<ClientAttributes> {
 	): Promise<void> {
 		const currentNotes = this.notes || [];
 		const newNote = {
-			id: require('uuid').v4(),
+			id: uuidv4(),
 			date: new Date(),
 			content,
 			author,
@@ -517,7 +519,7 @@ export class Client extends Model<ClientAttributes> {
 
 		// Add budget filters
 		if (home.price) {
-			whereClause.budgetMax = { [require('sequelize').Op.gte]: home.price };
+			whereClause.budgetMax = { [Op.gte]: home.price };
 		}
 
 		const clients = await Client.findAll({
