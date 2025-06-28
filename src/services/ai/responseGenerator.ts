@@ -36,6 +36,8 @@ import {
 } from './types';
 import { Location, PropertyDetail } from '../property/types';
 import { LIORA_SYSTEM_PROMPT } from './expertPromptService';
+import homeSaveService from '../homeSaveService';
+import { Client } from '../../models/client.model';
 
 // Define interfaces for the input results locally if not imported
 interface KnowledgeResult {
@@ -298,7 +300,10 @@ export class responseGeneratorService {
 			// In responseGenerator.ts
 			const apiParams: any = {
 				model: process.env.CLAUDE_MODEL || 'claude-sonnet-4-20250514', // Updated
-				max_tokens: parseInt(process.env.CLAUDE_MAX_TOKENS || '64000', 10), // Increased from 50000
+				max_tokens: parseInt(
+					process.env.CLAUDE_MAX_TOKENS || '64000',
+					10,
+				), // Increased from 50000
 				messages: currentMessagesCopy,
 				system: staticSystemPrompt,
 				temperature: thinkingUsed ? 1 : 0.7,
@@ -335,6 +340,7 @@ export class responseGeneratorService {
 			const allToolResults: ToolResult[] = [];
 			let finalUiControlCommands: any[] | null = null;
 
+			let allSavedHomeIds: string[] = [];
 			let aggregatedProperties: PropertyDetail[] = [];
 			let aggregatedWebSearches: WebSearchBatchResult[] = [];
 			// Add others if needed
@@ -575,33 +581,130 @@ export class responseGeneratorService {
 					if (uiControlCommands?.length)
 						finalUiControlCommands = uiControlCommands;
 
+					// **ENTERPRISE FIX: ITERATION-LEVEL PROPERTY PERSISTENCE**
+					// Save properties immediately after each iteration that produces them
+					// **ENTERPRISE: ITERATION-LEVEL PROPERTY PERSISTENCE WITH TOOL RESULT ENHANCEMENT**
+					let savedHomeIdsThisIteration: string[] = [];
+
+					if (
+						structuredResults?.properties &&
+						structuredResults.properties.length > 0
+					) {
+						try {
+							logger.info(
+								`[${requestId}] Iteration ${toolChainIteration}: Saving ${structuredResults.properties.length} properties to database...`,
+							);
+
+							const saveResult =
+								await homeSaveService.savePropertiesToDatabase(
+									structuredResults.properties,
+									messageId!,
+									chatId,
+									(streamingCallbacks as any)?.userId ||
+										messageId!.split('-')[0],
+								);
+
+							savedHomeIdsThisIteration = saveResult.savedHomeIds;
+							// **MISSING: Accumulate IDs during iterations**
+							allSavedHomeIds.push(...savedHomeIdsThisIteration);
+							allSavedHomeIds = [...new Set(allSavedHomeIds)]; // Remove duplicates
+
+							logger.info(
+								`[${requestId}] Iteration ${toolChainIteration}: Successfully saved ${savedHomeIdsThisIteration.length} properties`,
+							);
+
+							// **CRITICAL: Get saved homes with database UUIDs**
+							const savedHomes =
+								await homeSaveService.getHomesByIds(
+									savedHomeIdsThisIteration,
+								);
+
+							// **ENTERPRISE ENHANCEMENT: Update tool results with save information**
+							if (
+								savedHomeIdsThisIteration.length > 0 &&
+								toolResults.length > 0
+							) {
+								const enhancedResults =
+									this.enhancePropertyToolResultsWithSaveInfo(
+										toolResults,
+										savedHomeIdsThisIteration,
+										savedHomes,
+										toolChainIteration,
+									);
+
+								// Replace the original tool results with enhanced versions
+								// This ensures the next iteration gets the correct database IDs
+								allToolResults.splice(
+									-toolResults.length,
+									toolResults.length,
+									...enhancedResults,
+								);
+
+								logger.info(
+									`[${requestId}] Enhanced ${enhancedResults.length} tool results with database save info`,
+								);
+							}
+
+							// **Update aggregated properties with database UUIDs**
+							for (const savedHome of savedHomes) {
+								const originalIndex =
+									aggregatedProperties.findIndex(
+										(prop) =>
+											prop.id === savedHome.apiId ||
+											prop.apiId === savedHome.apiId ||
+											(prop.street === savedHome.street &&
+												prop.city === savedHome.city),
+									);
+								if (originalIndex >= 0) {
+									// Replace with the saved version that has the database UUID
+									aggregatedProperties[originalIndex] = {
+										...savedHome.toJSON(),
+										id: savedHome.id, // Ensure we use the database UUID
+									} as unknown as PropertyDetail;
+								} else {
+									// Add if not found (shouldn't happen, but defensive)
+									aggregatedProperties.push(
+										savedHome.toJSON() as unknown as PropertyDetail,
+									);
+								}
+							}
+
+							logger.debug(
+								`[${requestId}] Iteration ${toolChainIteration}: Updated aggregated properties with ${savedHomes.length} database UUIDs`,
+							);
+						} catch (saveError) {
+							logger.error(
+								`[${requestId}] Iteration ${toolChainIteration}: Failed to save properties:`,
+								saveError,
+							);
+							// Don't fail the entire chain, but log the error
+						}
+					}
+
+					// Aggregate other structured data
 					if (structuredResults) {
-						// Check if structuredResults object exists
 						if (
 							structuredResults.properties &&
 							Array.isArray(structuredResults.properties)
 						) {
-							aggregatedProperties.push(
-								...structuredResults.properties,
-							);
-							logger.debug(
-								`[${requestId}] Aggregated ${structuredResults.properties.length} properties.`,
-							);
+							// Mark properties with their source iteration
+							structuredResults.properties =
+								structuredResults.properties.map(
+									(prop: any) => ({
+										...prop,
+										sourceIteration: toolChainIteration,
+										savedAt:
+											savedHomeIdsThisIteration.length > 0
+												? new Date().toISOString()
+												: undefined,
+									}),
+								);
 						}
-						if (
-							structuredResults.webSearches &&
-							Array.isArray(structuredResults.webSearches)
-						) {
-							aggregatedWebSearches.push(
-								...structuredResults.webSearches,
-							);
-							logger.debug(
-								`[${requestId}] Aggregated ${structuredResults.webSearches.length} web search results.`,
-							);
-						}
-						// Add aggregation for other types (e.g., marketStats) if needed
-						// if (structuredResults.marketStats && Array.isArray(structuredResults.marketStats)) { ... }
 					}
+
+					logger.info(
+						`[${requestId}] Iteration ${toolChainIteration} complete: ${savedHomeIdsThisIteration.length} properties saved, tool results enhanced for next iteration`,
+					);
 
 					// --- Prepare messages for the *next* iteration ---
 
@@ -789,25 +892,107 @@ export class responseGeneratorService {
 			);
 
 			// Save final tool results accumulated during the loop
-			if (messageId && allToolResults.length > 0) {
-				// allToolResults is accumulated in the loop
-				logger.info(
-					`[${requestId}] Attempting to save ${allToolResults.length} final tool results for message ${messageId}.`,
-				);
+			// if (messageId && allToolResults.length > 0) {
+			// 	// allToolResults is accumulated in the loop
+			// 	logger.info(
+			// 		`[${requestId}] Attempting to save ${allToolResults.length} final tool results for message ${messageId}.`,
+			// 	);
+			// 	try {
+			// 		await MessageModel.update(
+			// 			{ toolResults: allToolResults },
+			// 			{ where: { id: messageId } },
+			// 		);
+			// 		logger.info(
+			// 			`[${requestId}] Successfully saved final tool results for message ${messageId}.`,
+			// 		);
+			// 	} catch (saveError) {
+			// 		logger.error(
+			// 			`[${requestId}] Failed to save final tool results for message ${messageId}:`,
+			// 			saveError,
+			// 		);
+			// 	}
+			// }
+
+			// **NEW: SAVE AGGREGATED PROPERTIES TO HOME DATABASE**
+			// **NEW: SAVE AGGREGATED PROPERTIES TO HOME DATABASE**
+			if (
+				aggregatedProperties &&
+				aggregatedProperties.length > 0 &&
+				messageId
+			) {
 				try {
-					await MessageModel.update(
-						{ toolResults: allToolResults },
-						{ where: { id: messageId } },
-					);
 					logger.info(
-						`[${requestId}] Successfully saved final tool results for message ${messageId}.`,
+						`[${requestId}] Saving ${aggregatedProperties.length} properties to Home database...`,
 					);
+
+					const saveResult =
+						await homeSaveService.savePropertiesToDatabase(
+							aggregatedProperties,
+							messageId,
+							chatId,
+							(streamingCallbacks as any)?.userId ||
+								messageId.split('-')[0],
+						);
+
+					// Add any final save IDs to our accumulated list
+					if (saveResult.savedHomeIds.length > 0) {
+						allSavedHomeIds.push(...saveResult.savedHomeIds);
+						allSavedHomeIds = [...new Set(allSavedHomeIds)]; // Remove duplicates
+					}
+
+					logger.info(
+						`[${requestId}] Home save operation completed:`,
+						{
+							totalProperties: saveResult.totalProperties,
+							newHomesCreated: saveResult.newHomesCreated,
+							existingHomesUpdated:
+								saveResult.existingHomesUpdated,
+							duplicatesSkipped: saveResult.duplicatesSkipped,
+							errors: saveResult.errors.length,
+							savedHomeIds: saveResult.savedHomeIds.length,
+							totalAccumulatedIds: allSavedHomeIds.length, // NEW
+						},
+					);
+
+					// **CRITICAL FIX: Update message with ALL accumulated data**
+					if (messageId && allSavedHomeIds.length > 0) {
+						try {
+							await MessageModel.update(
+								{
+									savedHomeIds: allSavedHomeIds, // Use accumulated IDs
+									savedHomesCount: allSavedHomeIds.length,
+									hasSavedHomes: true,
+									homesSavedAt: new Date(),
+									homeDataResults: aggregatedProperties, // Use accumulated properties
+									hasHomeGathering: true,
+									homeProgress: 100,
+									homesSaveResult: saveResult, // Store final save result for debugging
+								},
+								{ where: { id: messageId } },
+							);
+							logger.info(
+								`[${requestId}] Updated message ${messageId} with ${allSavedHomeIds.length} accumulated home IDs and ${aggregatedProperties.length} properties`,
+							);
+						} catch (updateError) {
+							logger.warn(
+								`[${requestId}] Failed to update message with accumulated home data:`,
+								updateError,
+							);
+						}
+					}
 				} catch (saveError) {
 					logger.error(
-						`[${requestId}] Failed to save final tool results for message ${messageId}:`,
+						`[${requestId}] Failed to save properties to Home database:`,
 						saveError,
 					);
+
+					// Don't fail the entire response generation due to save errors
+					// Just log the error and continue
 				}
+			} else {
+				logger.debug(
+					`[${requestId}] No properties to save (${aggregatedProperties?.length || 0} properties, messageId: ${messageId || 'missing'})`,
+				);
 			}
 
 			// **CRITICAL**: Call completeStream ONCE, AFTER the loop is finished.
@@ -894,6 +1079,160 @@ export class responseGeneratorService {
 			);
 			return undefined;
 		}
+	}
+
+	/**
+	 * Enhance property tool results with database save information
+	 * Called after properties are saved to database in each iteration
+	 */
+	private enhancePropertyToolResultsWithSaveInfo(
+		toolResults: ToolResult[],
+		savedHomeIds: string[],
+		savedHomes: any[], // Array of saved Home model instances
+		iteration: number,
+	): ToolResult[] {
+		return toolResults.map((tr) => {
+			try {
+				const resultData = JSON.parse(tr.output);
+
+				// Only enhance property search results that have coordination metadata
+				if (
+					resultData.success &&
+					resultData.properties &&
+					resultData.coordination?.requires_database_save
+				) {
+					logger.info(
+						`Enhancing property tool result ${tr.tool_call_id} with ${savedHomeIds.length} saved homes`,
+					);
+
+					// Create ID mapping from API IDs to database UUIDs
+					const idMapping: Record<string, string> = {};
+					const enhancedProperties = resultData.properties.map(
+						(prop: any) => {
+							// Find the saved home that matches this property
+							const savedHome = savedHomes.find((home) => {
+								return (
+									// Match by API ID
+									home.apiId === (prop.id || prop.apiId) ||
+									// Match by address if API ID doesn't work
+									(home.street === prop.street &&
+										home.city === prop.city &&
+										home.state === prop.state)
+								);
+							});
+
+							if (savedHome) {
+								const originalApiId = prop.id || prop.apiId;
+								idMapping[originalApiId] = savedHome.id;
+
+								return {
+									...prop,
+									id: savedHome.id, // Update to database UUID
+									databaseId: savedHome.id,
+									originalApiId: originalApiId,
+									savedSuccessfully: true,
+									savedAt: new Date().toISOString(),
+									savedIteration: iteration,
+								};
+							}
+
+							return {
+								...prop,
+								savedSuccessfully: false,
+								saveError:
+									'Not found in saved homes - may indicate save failure',
+								originalApiId: prop.id || prop.apiId,
+							};
+						},
+					);
+
+					// Count successful saves
+					const successfulSaves = enhancedProperties.filter(
+						(p: any) => p.savedSuccessfully,
+					).length;
+
+					// Enhanced result with comprehensive save information
+					const enhancedResult = {
+						...resultData,
+						properties: enhancedProperties,
+
+						// **UPDATED COORDINATION INFO**
+						coordination: {
+							...resultData.coordination,
+							requires_database_save: false, // No longer needed
+							client_tool_ready: true, // Now ready for client tools
+							database_save_completed: true,
+							save_iteration: iteration,
+							save_timestamp: new Date().toISOString(),
+							properties_saved_count: successfulSaves,
+							properties_failed_count:
+								enhancedProperties.length - successfulSaves,
+						},
+
+						// **COMPLETE ID MAPPING**
+						id_mapping: {
+							api_to_database: idMapping,
+							ready_for_client_tools: true,
+							save_pending: false,
+							save_count: savedHomeIds.length,
+							mapping_complete: true,
+							// Provide easy reference for client tools
+							database_ids: Object.values(idMapping),
+							api_ids: Object.keys(idMapping),
+						},
+
+						// **DATABASE SAVE SUMMARY**
+						database_save_info: {
+							total_properties_found:
+								resultData.properties.length,
+							properties_saved_successfully: successfulSaves,
+							properties_failed_to_save:
+								enhancedProperties.length - successfulSaves,
+							saved_database_ids: savedHomeIds,
+							save_iteration: iteration,
+							save_timestamp: new Date().toISOString(),
+							id_mapping: idMapping,
+							// Summary for AI understanding
+							summary: `${successfulSaves}/${resultData.properties.length} properties saved successfully to database`,
+						},
+
+						// **UPDATED AI INSTRUCTIONS**
+						ai_instructions: {
+							workflow:
+								'Properties saved to database successfully. Client tools now ready with database IDs.',
+							client_tools_ready: true,
+							use_database_ids: true,
+							available_database_ids: Object.values(idMapping),
+							example_client_usage: {
+								action: 'add_suggested_home',
+								homeId:
+									Object.values(idMapping)[0] ||
+									'[database_uuid]',
+								note: 'Use the database IDs from database_save_info.saved_database_ids',
+							},
+						},
+					};
+
+					logger.debug(
+						`Enhanced property tool result: ${successfulSaves} properties saved, ${Object.keys(idMapping).length} ID mappings created`,
+					);
+
+					return {
+						...tr,
+						output: JSON.stringify(enhancedResult),
+					};
+				}
+
+				// Return non-property results unchanged
+				return tr;
+			} catch (parseError) {
+				logger.warn(
+					`Failed to enhance tool result ${tr.tool_call_id}:`,
+					parseError,
+				);
+				return tr;
+			}
+		});
 	}
 
 	/**
@@ -1085,9 +1424,12 @@ Think carefully about what combination of tool calls would most efficiently addr
 
 		// Ensure budget is within valid range [1024, max_tokens - safety_margin]
 		budget = Math.max(1024, budget);
-		const effectiveMaxTokens = parseInt(process.env.CLAUDE_MAX_TOKENS || '64000', 10);
+		const effectiveMaxTokens = parseInt(
+			process.env.CLAUDE_MAX_TOKENS || '64000',
+			10,
+		);
 		budget = Math.min(budget, effectiveMaxTokens - 16000); // Leave room for response
-	
+
 		logger.info(
 			`[ResponseGenerator] Calculated thinking budget: ${budget} tokens (Factors: Intent=${intentFactor.toFixed(2)}, Len=${lengthFactor.toFixed(2)}, KG=${knowledgeFactor.toFixed(2)}, Props=${propertyFactor.toFixed(2)})`,
 		);
@@ -1096,10 +1438,10 @@ Think carefully about what combination of tool calls would most efficiently addr
 	}
 
 	/**
-	 * Enhance system message with gathered knowledge for Claude 3.7
+	 * Enhance system message with RAG knowledge, property data, expert prompt, and instructions.
 	 */
 	/**
-	 * Enhance system message with RAG knowledge, property data, expert prompt, and instructions.
+	 * Enhance system message with gathered knowledge for Claude 3.7
 	 */
 	private enhanceSystemMessageWithContext(
 		baseSystemPrompt: string,
@@ -1233,6 +1575,87 @@ ${useExtendedThinking ? `7.  **Extended Thinking:** Apply deeper analysis as out
 		// `;
 
 		return enhancedMessage.trim();
+	}
+
+	/**
+	 * Automatically suggest newly saved homes to compatible clients
+	 * Runs in background to avoid blocking the main response
+	 */
+	private async autoSuggestHomesToClients(
+		savedHomeIds: string[],
+		userId: string,
+		requestId: string,
+	): Promise<void> {
+		try {
+			logger.info(
+				`[${requestId}] Starting auto-suggest process for ${savedHomeIds.length} homes...`,
+			);
+
+			// Get the user's active buyer clients
+			const activeClients = await Client.findAll({
+				where: {
+					realtorId: userId,
+					clientType: 'Current Buyer',
+				},
+			});
+
+			if (activeClients.length === 0) {
+				logger.debug(
+					`[${requestId}] No active buyer clients found for user ${userId}`,
+				);
+				return;
+			}
+
+			// Get the saved homes
+			const homes = await homeSaveService.getHomesByIds(savedHomeIds);
+
+			let totalSuggestions = 0;
+			const suggestionPromises: Promise<any>[] = [];
+
+			for (const home of homes) {
+				for (const client of activeClients) {
+					// Check if client would be interested in this home
+					if (client.matchesHomeCriteria(home)) {
+						const compatibilityScore =
+							client.getCompatibilityScore(home);
+
+						// Only auto-suggest if compatibility score is high enough
+						if (compatibilityScore >= 70) {
+							const suggestionPromise = homeSaveService
+								.associateHomeWithClient(
+									home.id,
+									client.id,
+									'suggested',
+									userId,
+								)
+								.then((result) => {
+									if (result.success) {
+										totalSuggestions++;
+										logger.debug(
+											`[${requestId}] Auto-suggested home ${home.id} to client ${client.id} (compatibility: ${compatibilityScore}%)`,
+										);
+									}
+									return result;
+								});
+
+							suggestionPromises.push(suggestionPromise);
+						}
+					}
+				}
+			}
+
+			// Wait for all suggestions to complete
+			await Promise.allSettled(suggestionPromises);
+
+			logger.info(
+				`[${requestId}] Auto-suggest process completed. Made ${totalSuggestions} suggestions across ${activeClients.length} clients for ${homes.length} homes.`,
+			);
+		} catch (error) {
+			logger.error(
+				`[${requestId}] Error in auto-suggest process:`,
+				error,
+			);
+		}
 	}
 
 	/**

@@ -31,6 +31,7 @@ import SystemDocumentStatusChecker from './services/systemDocumentStatusChecker'
 import fileStorage from './lib/fileStorage';
 import SystemDocument from './models/systemDocument.model';
 import db from './models';
+import homeSaveService from './services/homeSaveService';
 
 // Define AuthenticatedRequest interface (matching your existing pattern)
 interface AuthenticatedRequest extends Request {
@@ -1246,42 +1247,135 @@ export default function registerRoutes(): Router {
 		router.use('/v1/system-documents', systemDocumentRouter);
 
 		// Register home routes
+		// Register home routes - FIXED VERSION
 		const homeRouter = Router();
+
+		// **AUTHENTICATED ROUTES** (require login)
+		homeRouter.use(auth); // Apply auth middleware to all routes below
+
+		// Health check (public)
+		homeRouter.get('/health', homeController.healthCheck);
+
+		// Statistics (authenticated)
+		homeRouter.get('/statistics', homeController.getHomeStatistics);
+
+		// Search and batch operations
+		homeRouter.get('/search', homeController.searchHomes);
+		homeRouter.post('/batch', homeController.getHomesByIds); // FIXED: Changed from GET to POST
+
+		// Basic CRUD operations
+		homeRouter.get('/', homeController.getHomes); // ADDED: Missing basic GET route
+
+		// Client saved homes routes - ADDED MISSING ROUTES
 		homeRouter.get(
-			'/',
-			validate(homeValidators.getHomesQuerySchema, 'query'),
-			homeController.getHomes,
+			'/client/:clientId/saved-homes',
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					if (!req.user) {
+						return res.status(401).json({ error: 'Unauthorized' });
+					}
+
+					const clientId = req.params.clientId;
+
+					// Get saved/suggested homes for client
+					const result =
+						await homeSaveService.getHomesForClient(clientId);
+
+					res.json(result.suggestedHomes || []);
+				} catch (error) {
+					logger.error('Error fetching saved homes:', error);
+					res.status(500).json({
+						error: 'Failed to fetch saved homes',
+					});
+				}
+			},
 		);
+
+		homeRouter.post(
+			'/client/:clientId/saved-homes',
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					if (!req.user) {
+						return res.status(401).json({ error: 'Unauthorized' });
+					}
+
+					const { houseId } = req.body;
+					const clientId = req.params.clientId;
+
+					const result =
+						await homeSaveService.associateHomeWithClient(
+							houseId,
+							clientId,
+							'suggested',
+							req.user.userId,
+						);
+
+					res.json(result);
+				} catch (error) {
+					logger.error('Error saving home:', error);
+					res.status(500).json({ error: 'Failed to save home' });
+				}
+			},
+		);
+
+		homeRouter.delete(
+			'/client/:clientId/saved-homes/:houseId',
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					if (!req.user) {
+						return res.status(401).json({ error: 'Unauthorized' });
+					}
+
+					const { clientId, houseId } = req.params;
+
+					const success = await homeSaveService.removeSuggestedHome(
+						houseId,
+						clientId,
+					);
+
+					if (success) {
+						res.json({
+							message: 'Saved home removed successfully',
+						});
+					} else {
+						res.status(404).json({ error: 'Saved home not found' });
+					}
+				} catch (error) {
+					logger.error('Error removing saved home:', error);
+					res.status(500).json({
+						error: 'Failed to remove saved home',
+					});
+				}
+			},
+		);
+
+		// Individual home by ID
 		homeRouter.get('/:homeId', homeController.getHome);
-		homeRouter.use(auth);
-		homeRouter.post(
-			'/',
-			auth,
-			validate(homeValidators.createHomeSchema),
-			homeController.createHome,
-		);
-		homeRouter.put(
-			'/:homeId',
-			auth,
-			validate(homeValidators.updateHomeSchema),
-			homeController.updateHome,
-		);
-		homeRouter.delete('/:homeId', auth, homeController.deleteHome);
-		homeRouter.post(
-			'/:homeId/images',
-			auth,
-			homeController.uploadHomeImages,
-		);
+
+		// Client-specific home routes
+		homeRouter.get('/client/:clientId', homeController.getClientHomes);
 		homeRouter.get(
-			'/:homeId/market-analysis',
-			auth,
-			homeController.getHomeMarketAnalysis,
-		);
-		homeRouter.get(
-			'/search/:clientId',
-			auth,
+			'/client/:clientId/search',
 			homeController.searchHomesForClient,
 		);
+
+		// Home-client association routes
+		homeRouter.post(
+			'/:homeId/associate',
+			homeController.associateHomeWithClient,
+		);
+		homeRouter.post('/bulk-associate', homeController.bulkAssociateHomes);
+		homeRouter.delete(
+			'/:homeId/client/:clientId/suggested',
+			homeController.removeSuggestedHome,
+		);
+
+		// Potential buyer discovery
+		homeRouter.get(
+			'/:homeId/potential-buyers',
+			homeController.findPotentialBuyers,
+		);
+
 		router.use('/v1/homes', homeRouter);
 
 		// Register user routes

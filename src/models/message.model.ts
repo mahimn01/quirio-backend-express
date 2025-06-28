@@ -194,6 +194,12 @@ export class Message extends Model {
 	public homeDataResults?: PropertyDetail[]; // Array of properties found (JSONB)
 	public homeProgress?: number; // 0-100 progress (optional)
 
+	// Saved Homes Fields
+	public savedHomeIds?: string[]; // Array of home IDs that were saved during this message
+	public hasSavedHomes?: boolean; // Flag if any homes were saved
+	public homesSavedAt?: Date; // When homes were saved
+	public savedHomesCount?: number; // Number of homes saved (for quick stats)
+
 	public hasEncryptedThinking?: boolean;
 	public encryptedThinking?: string;
 	public thinkingSummary?: string;
@@ -224,6 +230,7 @@ export class Message extends Model {
 			'uiControls',
 			'knowledgeSources',
 			'knowledgeToolResults',
+			'savedHomeIds',
 		].forEach((field) => {
 			if (values[field] && typeof values[field] === 'string') {
 				try {
@@ -452,6 +459,29 @@ export function initMessageModel(sequelize: Sequelize): void {
 				defaultValue: 0,
 				field: 'home_progress',
 			}, // Optional
+			// --- Saved Homes ---
+			savedHomeIds: {
+				type: DataTypes.JSONB,
+				defaultValue: [],
+				get: getJsonGetter('savedHomeIds'),
+				set: getJsonSetter('savedHomeIds'),
+				field: 'saved_home_ids',
+			},
+			hasSavedHomes: {
+				type: DataTypes.BOOLEAN,
+				defaultValue: false,
+				field: 'has_saved_homes',
+			},
+			homesSavedAt: {
+				type: DataTypes.DATE,
+				allowNull: true,
+				field: 'homes_saved_at',
+			},
+			savedHomesCount: {
+				type: DataTypes.INTEGER,
+				defaultValue: 0,
+				field: 'saved_homes_count',
+			},
 			createdAt: {
                 type: DataTypes.DATE,
                 allowNull: false,

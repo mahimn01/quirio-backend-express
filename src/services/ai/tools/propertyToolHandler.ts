@@ -29,26 +29,31 @@ import type {
 
 // --- Define the structured return type ---
 interface PropertyHandlerResult {
-	tool_call_id: string; // Required by handlers.ts
+	tool_call_id: string;
 	output: string; // Stringified JSON for Claude
 	structuredData?:
 		| {
 				type: 'propertyList';
 				properties: PropertyDetail[];
+				// **NEW: Enterprise coordination metadata**
+				save_required?: boolean;
+				iteration_ready?: boolean;
+				source_iteration?: number;
 		  }
 		| {
 				type: 'marketStats';
-				stats: any; // Define a proper type if possible (replace 'any')
+				stats: any;
 				location: Location;
 		  }
 		| {
-				type: 'propertyAnalysis'; // For analyze_attached_property
-				property: PropertyDetail; // The main property analyzed
+				type: 'propertyAnalysis';
+				property: PropertyDetail;
 				enrichedData?: PropertyDetail | null;
 				comparableProperties?: PropertyDetail[];
-				marketStatistics?: any | null; // Replace 'any' if possible
+				marketStatistics?: any | null;
 		  };
 }
+
 /**
  * Extract location from various sources
  * Tries to get location data from attachments, arguments, or text
@@ -533,22 +538,32 @@ async function handlePropertyDataToolCall(
 						options,
 					);
 				}
-				payload = {
-					success: true,
-					location,
-					quicklist: args.quicklist,
-					normalizedQuicklist: normalizedQuicklist,
-					properties,
-					count: properties.length,
-					message:
-						properties.length === 0
-							? `No properties found.`
-							: `Found ${properties.length} properties.`,
-				};
-				structuredPayload = {
-					type: 'propertyList',
-					properties: properties,
-				};
+					// **ENHANCED RESPONSE WITH COORDINATION**
+	payload = createEnhancedPropertyResponse(
+		properties,
+		'search_by_quicklist',
+		location,
+		{
+			quicklist: args.quicklist,
+			normalizedQuicklist: normalizedQuicklist,
+		}
+	);
+
+	// **ENHANCED STRUCTURED DATA**
+	structuredPayload = {
+		type: 'propertyList',
+		properties: properties.map(prop => ({
+			...prop,
+			// Ensure consistent ID mapping preparation
+			originalApiId: prop.id || prop.apiId,
+			databaseId: null, // Will be set after save
+			needsSave: true,
+			sourceAction: 'search_by_quicklist'
+		})),
+		save_required: true,
+		iteration_ready: true,
+		source_iteration: 1 // Will be updated by response generator
+	};
 				break;
 			}
 			case 'search_by_multiple_quicklists': {
@@ -570,21 +585,31 @@ async function handlePropertyDataToolCall(
 						location,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
-					quicklists: args.quicklists,
-					normalizedQuicklists,
+					// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-					message:
-						properties.length === 0
-							? `No properties found.`
-							: `Found ${properties.length} properties.`,
-				};
+					'search_by_multiple_quicklists',
+					location,
+					{
+						quicklists: args.quicklists,
+						normalizedQuicklists,
+					}
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'search_by_multiple_quicklists'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -607,20 +632,31 @@ async function handlePropertyDataToolCall(
 					radiusMiles,
 					options,
 				);
-				payload = {
-					success: true,
-					geoPoint,
-					radiusMiles,
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-					message:
-						properties.length === 0
-							? `No properties found.`
-							: `Found ${properties.length} properties.`,
-				};
+					'search_by_radius',
+					location,
+					{
+						geoPoint,
+						radiusMiles,
+					}
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'search_by_radius'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -637,21 +673,31 @@ async function handlePropertyDataToolCall(
 						maxCount,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
-					minCount,
-					maxCount,
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-					message:
-						properties.length === 0
-							? `No properties found.`
-							: `Found ${properties.length} properties.`,
-				};
+					'search_by_owner_property_count',
+					location,
+					{
+						minCount,
+						maxCount,
+					}
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'search_by_owner_property_count'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -690,16 +736,30 @@ async function handlePropertyDataToolCall(
 					mlsCriteria,
 					options,
 				);
-				payload = {
-					success: true,
-					location,
-					mlsCriteria,
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'search_by_mls',
+					location,
+					{
+						mlsCriteria,
+					}
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'search_by_mls'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -713,16 +773,30 @@ async function handlePropertyDataToolCall(
 					maxDaysOnMarket,
 					options,
 				);
-				payload = {
-					success: true,
-					location,
-					maxDaysOnMarket,
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_recent_listings',
+					location,
+					{
+						maxDaysOnMarket,
+					}
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_recent_listings'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -734,15 +808,31 @@ async function handlePropertyDataToolCall(
 					location,
 					options,
 				);
-				payload = {
-					success: true,
-					location,
+
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_pre_foreclosures',
+					location,
+					{
+						
+					}
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_pre_foreclosures'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -764,17 +854,32 @@ async function handlePropertyDataToolCall(
 						location,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
-					startDate: startDate.toISOString(),
-					endDate: endDate.toISOString(),
+				
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_notice_of_default_properties',
+					location,
+					{
+						startDate,
+						endDate,
+					}
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_notice_of_default_properties'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -796,17 +901,32 @@ async function handlePropertyDataToolCall(
 						location,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
-					startDate: startDate.toISOString(),
-					endDate: endDate.toISOString(),
+				
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_properties_with_auction_dates',
+					location,
+					{
+						startDate,
+						endDate,
+					}
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_properties_with_auction_dates'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -818,15 +938,31 @@ async function handlePropertyDataToolCall(
 					location,
 					options,
 				);
-				payload = {
-					success: true,
-					location,
+
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_vacant_properties',
+					location,
+					{
+						
+					}
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_vacant_properties'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -839,15 +975,31 @@ async function handlePropertyDataToolCall(
 						location,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
+
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_not_vacant_not_owner_occupied',
+					location,
+					{
+						
+					}
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_not_vacant_not_owner_occupied'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -860,15 +1012,32 @@ async function handlePropertyDataToolCall(
 						location,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
+
+
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_residential_vacant_land',
+					location,
+					{
+						
+					}
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_residential_vacant_land'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -891,16 +1060,31 @@ async function handlePropertyDataToolCall(
 						location,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
-					loanTypes: args.loanTypes,
+
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_properties_with_loan_types',
+					location,
+					{
+						loanTypes: args.loanTypes,
+					}
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_properties_with_loan_types'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -923,16 +1107,31 @@ async function handlePropertyDataToolCall(
 						location,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
-					loanTypes: args.loanTypes,
+
+					// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_off_market_properties_with_loan_types',
+					location,
+					{
+						loanTypes: args.loanTypes,
+					}
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_off_market_properties_with_loan_types'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -945,15 +1144,31 @@ async function handlePropertyDataToolCall(
 						location,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
+
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_single_family_properties',
+					location,
+					{
+						
+					}
+				);
+
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_single_family_properties'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -966,15 +1181,31 @@ async function handlePropertyDataToolCall(
 						location,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
+
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_multi_family_properties',
+					location,
+					{
+						
+					}
+				);
+
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_multi_family_properties'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -989,16 +1220,31 @@ async function handlePropertyDataToolCall(
 						location,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
-					maxInterestRate,
+
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_off_market_subject_to_properties',
+					location,
+					{
+						maxInterestRate,
+					}
+				);
+
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_off_market_subject_to_properties'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -1015,17 +1261,32 @@ async function handlePropertyDataToolCall(
 						location,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
-					minDaysOnMarket,
-					maxInterestRate,
+
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_on_market_long_listing_properties',
+					location,
+					{
+						minDaysOnMarket,
+						maxInterestRate,
+					}
+				);
+
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_on_market_long_listing_properties'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -1038,15 +1299,31 @@ async function handlePropertyDataToolCall(
 						location,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
+
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_vacant_pre_foreclosures',
+					location,
+					{
+						
+					}
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_vacant_pre_foreclosures'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -1065,17 +1342,32 @@ async function handlePropertyDataToolCall(
 						location,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
-					maxYearBuilt,
-					maxRecordingDate: maxRecordingDate.toISOString(),
+				
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_older_pre_foreclosures',
+					location,
+					{
+						maxYearBuilt,
+						maxRecordingDate: maxRecordingDate.toISOString(),
+					}
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_older_pre_foreclosures'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -1098,23 +1390,34 @@ async function handlePropertyDataToolCall(
 						location,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
-					criteria: {
-						maxYearBuilt,
-						maxSqFt,
-						minOwnershipYears,
-						maxPrice,
-						minEquityPercent,
-					},
-					properties,
-					count: properties.length,
-				};
-				structuredPayload = {
-					type: 'propertyList',
-					properties: properties,
-				};
+				
+					// **ENHANCED RESPONSE WITH COORDINATION**
+					payload = createEnhancedPropertyResponse(
+						properties,
+						'get_small_vacant_properties',
+						location,
+						{
+							maxYearBuilt,
+							maxSqFt,
+							minOwnershipYears,
+							maxPrice,
+							minEquityPercent,
+						}
+					);
+					structuredPayload = {
+						type: 'propertyList',
+						properties: properties.map(prop => ({
+							...prop,
+							// Ensure consistent ID mapping preparation
+							originalApiId: prop.id || prop.apiId,
+							databaseId: null, // Will be set after save
+							needsSave: true,
+							sourceAction: 'get_small_vacant_properties'
+						})),
+						save_required: true,
+						iteration_ready: true,
+						source_iteration: 1 // Will be updated by response generator
+					};
 				break;
 			}
 			case 'get_mid_range_vacant_properties': {
@@ -1132,17 +1435,33 @@ async function handlePropertyDataToolCall(
 						location,
 						options,
 					);
-				payload = {
-					success: true,
-					location,
-					criteria: { minBedrooms, minBathrooms, minOwnershipYears },
-					properties,
-					count: properties.length,
-				};
-				structuredPayload = {
-					type: 'propertyList',
-					properties: properties,
-				};
+					
+					
+					// **ENHANCED RESPONSE WITH COORDINATION**
+					payload = createEnhancedPropertyResponse(
+						properties,
+						'get_mid_range_vacant_properties',
+						location,
+						{
+							minBedrooms,
+							minBathrooms,
+							minOwnershipYears,
+						}
+					);
+					structuredPayload = {
+						type: 'propertyList',
+						properties: properties.map(prop => ({
+							...prop,
+							// Ensure consistent ID mapping preparation
+							originalApiId: prop.id || prop.apiId,
+							databaseId: null, // Will be set after save
+							needsSave: true,
+							sourceAction: 'get_mid_range_vacant_properties'
+						})),
+						save_required: true,
+						iteration_ready: true,
+						source_iteration: 1 // Will be updated by response generator
+					};
 				break;
 			}
 			case 'get_cash_buyer_properties': {
@@ -1167,16 +1486,29 @@ async function handlePropertyDataToolCall(
 						`Invalid owner type: ${ownerType}. Must be 'Individual' or 'Company Owned'.`,
 					);
 				}
-				payload = {
-					success: true,
-					location,
-					ownerType,
+				
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
 					properties,
-					count: properties.length,
-				};
+					'get_cash_buyer_properties',
+					location,
+					{
+						ownerType,
+					}
+				);
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_cash_buyer_properties'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -1228,10 +1560,13 @@ async function handlePropertyDataToolCall(
 					quicklists,
 					options,
 				);
-				payload = {
-					success: true,
+
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
+					properties,
+					'build_complex_search',
 					location,
-					criteria: {
+					{
 						propertyType,
 						buildingCriteria,
 						saleCriteria,
@@ -1242,13 +1577,21 @@ async function handlePropertyDataToolCall(
 						valuationCriteria,
 						lotCriteria,
 						quicklists,
-					},
-					properties,
-					count: properties.length,
-				};
+					}
+				);
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'build_complex_search'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -1277,14 +1620,26 @@ async function handlePropertyDataToolCall(
 					{ take: 1 },
 				);
 				const propertyData = props.length > 0 ? props[0] : null;
-				payload = {
-					success: !!propertyData,
-					property: propertyData,
-					error: propertyData ? undefined : 'No property found.',
+
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
+					propertyData ? [propertyData] : [],
+					'lookup_by_address',
+					location,
+					{
+						street: args.street,
+						city: args.city,
+						state: args.state,
+						zip: args.zip,
+					}
+				);
+				structuredPayload = {
+					type: 'propertyList',
+					properties: propertyData ? [propertyData] : [],
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
-				structuredPayload = propertyData
-					? { type: 'propertyList', properties: [propertyData] }
-					: undefined;
 				break;
 			}
 
@@ -1295,11 +1650,14 @@ async function handlePropertyDataToolCall(
 				}
 				marketStats =
 					await propertySearchService.getMarketStatistics(location);
-				payload = {
-					success: true,
+				payload = createEnhancedPropertyResponse(
+					marketStats,
+					'get_market_statistics',
 					location,
-					marketStatistics: marketStats,
-				};
+					{
+						location,
+					}
+				);
 				structuredPayload = {
 					type: 'marketStats',
 					stats: marketStats,
@@ -1460,6 +1818,57 @@ async function handlePropertyDataToolCall(
 			// No structuredData on error
 		};
 	}
+
+	function createEnhancedPropertyResponse(
+		properties: PropertyDetail[],
+		action: string,
+		location?: Location,
+		additionalData?: any
+	) {
+		const baseResponse = {
+			success: true,
+			message: `Found ${properties.length} properties matching your criteria`,
+			properties: properties,
+			count: properties.length,
+			...additionalData,
+			
+			// **ENTERPRISE COORDINATION METADATA**
+			coordination: {
+				requires_database_save: true,
+				iteration_save_enabled: true,
+				client_tool_ready: false, // Will be true after save
+				properties_found: properties.length,
+				action_type: action,
+				timestamp: new Date().toISOString(),
+			},
+			
+			// **ID MAPPING PREPARATION**
+			id_mapping: {
+				api_to_database: {}, // Will be populated after save
+				ready_for_client_tools: false,
+				save_pending: true,
+				properties_pending_save: properties.map(p => ({
+					api_id: p.id || p.apiId,
+					address: `${p.street}, ${p.city}, ${p.state}`,
+					price: p.price
+				}))
+			},
+			
+			// **AI WORKFLOW GUIDANCE**
+			ai_instructions: {
+				workflow: "Properties found successfully. Database save will occur at iteration end. Client tools will be available in next iteration with database IDs.",
+				wait_for: "database_save_info in next iteration results",
+				then_use: "database IDs from save_info for client operations",
+				property_count: properties.length,
+				estimated_save_time: "end of current iteration"
+			}
+		};
+	
+		return baseResponse;
+	}
+	
 }
+
+
 
 export default handlePropertyDataToolCall;

@@ -1,23 +1,17 @@
 /**
- * @file Client Information Tool Handler
- * Handles client information-related tool calls from the Claude API
+ * @file Enhanced Enterprise Client Information Tool Handler
+ * ENTERPRISE PRINCIPLE: Single Source of Truth - Only works with existing database IDs
+ * NEW: Supports batch operations for efficient multi-home management
  */
 
 import { Op } from 'sequelize';
 import logger from '../../../lib/logger';
 import db from '../../../models';
-import { v4 as uuidv4 } from 'uuid';
 import { ToolResult } from '../types';
 
 /**
- * Process client information tool calls
- * Updates client details, preferences, and home relationships
- *
- * @param toolCallId - The ID of the tool call
- * @param args - The parsed arguments from the tool call
- * @param attachments - Message attachments if any
- * @param text - Original user text
- * @returns Tool response with updated client information or error
+ * Process client information tool calls with batch operation support
+ * ENTERPRISE VERSION: Works only with existing database home IDs
  */
 async function handleClientInfoToolCall(
 	toolCallId: string,
@@ -26,27 +20,22 @@ async function handleClientInfoToolCall(
 	text = '',
 ): Promise<ToolResult> {
 	try {
-        // Initialize args if undefined
-        const params = args || {};
+		const params = args || {};
+		params.action = params.action || 'update_client_details';
 
-        // Apply schema defaults for critical fields
-        // This is safer than relying on external defaults and more explicit
-        params.action = params.action || 'update_client_details';
+		if (!params.clientId) {
+			throw new Error('Client ID is required for all client operations');
+		}
 
-        // Validate client ID - this is still required with no defaults
-        if (!params.clientId) {
-            throw new Error('Client ID is required for all client operations');
-        }
+		logger.info(
+			`Processing client information action: ${params.action} for client ${params.clientId}`,
+		);
 
-        logger.info(
-            `Processing client information action: ${params.action} for client ${params.clientId}`,
-        );
-
-        // Find client
-        const client = await db.Client.findByPk(params.clientId);
-        if (!client) {
-            throw new Error(`Client with ID ${params.clientId} not found`);
-        }
+		// Find client
+		const client = await db.Client.findByPk(params.clientId);
+		if (!client) {
+			throw new Error(`Client with ID ${params.clientId} not found`);
+		}
 
 		// Validate operation-specific required parameters
 		switch (params.action) {
@@ -79,8 +68,43 @@ async function handleClientInfoToolCall(
 			case 'set_final_picked_home':
 				if (!params.homeId) {
 					throw new Error(
-						'homeId is required for ' + params.action + ' action',
+						'homeId is required for ' +
+							params.action +
+							' action. Ensure property search tools have been executed first to save homes to database.',
 					);
+				}
+				break;
+
+			// NEW: Batch operation validations
+			case 'batch_add_suggested_homes':
+			case 'batch_remove_suggested_homes':
+				if (
+					!params.homeIds ||
+					!Array.isArray(params.homeIds) ||
+					params.homeIds.length === 0
+				) {
+					throw new Error(
+						'homeIds array with at least one home ID is required for ' +
+							params.action +
+							' action. Ensure property search tools have been executed first to save homes to database.',
+					);
+				}
+				if (params.homeIds.length > 50) {
+					throw new Error(
+						'Maximum 50 home IDs allowed per batch operation for optimal performance. Please split into smaller batches.',
+					);
+				}
+				// Validate each homeId is a non-empty string
+				for (let i = 0; i < params.homeIds.length; i++) {
+					if (
+						!params.homeIds[i] ||
+						typeof params.homeIds[i] !== 'string' ||
+						params.homeIds[i].trim() === ''
+					) {
+						throw new Error(
+							`Invalid home ID at index ${i}: must be a non-empty string. Received: ${JSON.stringify(params.homeIds[i])}`,
+						);
+					}
 				}
 				break;
 
@@ -137,6 +161,21 @@ async function handleClientInfoToolCall(
 					params.homeId,
 				);
 				break;
+			// NEW: Batch operations
+			case 'batch_add_suggested_homes':
+				result = await batchAddSuggestedHomes(
+					toolCallId,
+					client,
+					params.homeIds,
+				);
+				break;
+			case 'batch_remove_suggested_homes':
+				result = await batchRemoveSuggestedHomes(
+					toolCallId,
+					client,
+					params.homeIds,
+				);
+				break;
 			case 'set_final_picked_home':
 				result = await setFinalPickedHome(
 					toolCallId,
@@ -151,19 +190,16 @@ async function handleClientInfoToolCall(
 					params.buyerPreferences,
 				);
 				break;
-            default:
-                // Add a default case to handle any unexpected action
-                throw new Error(`Unsupported action: ${params.action}`);    
+			default:
+				throw new Error(`Unsupported action: ${params.action}`);
 		}
 
-        // Make sure result is defined before returning
-        if (!result) {
-            throw new Error(`No result generated for action: ${params.action}`);
-        }
+		if (!result) {
+			throw new Error(`No result generated for action: ${params.action}`);
+		}
 
-        return result;
+		return result;
 	} catch (error) {
-		// Log the error with structured details
 		logger.error('Client information tool error:', {
 			toolCallId,
 			action: args?.action,
@@ -172,7 +208,6 @@ async function handleClientInfoToolCall(
 			stack: error instanceof Error ? error.stack : undefined,
 		});
 
-		// Return error as a properly formatted ToolResult with detailed context
 		return {
 			tool_call_id: toolCallId,
 			output: JSON.stringify({
@@ -186,31 +221,13 @@ async function handleClientInfoToolCall(
 }
 
 /**
- * Try to extract client ID from the message text
- */
-function extractClientIdFromText(text: string): string | null {
-	if (!text) return null;
-
-	// Look for UUID pattern in the text
-	const uuidPattern =
-		/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
-	const match = text.match(uuidPattern);
-
-	return match ? match[0] : null;
-}
-
-/**
  * Get client details
- * @param toolCallId - The ID of the tool call
- * @param client - The client object
- * @returns Tool response with client details
  */
 async function getClientDetails(
 	toolCallId: string,
 	client: any,
 ): Promise<ToolResult> {
 	try {
-		// Get suggested homes
 		await client.reload({
 			include: [
 				{ model: db.Home, as: 'suggestedHomes' },
@@ -219,11 +236,9 @@ async function getClientDetails(
 			],
 		});
 
-		// Extract client data
 		const clientData = client.toJSON();
 		logger.info(`Retrieved client details for client ${client.id}`);
 
-		// Return success response
 		return {
 			tool_call_id: toolCallId,
 			output: JSON.stringify({
@@ -239,10 +254,6 @@ async function getClientDetails(
 
 /**
  * Update client details
- * @param toolCallId - The ID of the tool call
- * @param client - The client object
- * @param clientData - The client data to update
- * @returns Tool response with updated client details
  */
 async function updateClientDetails(
 	toolCallId: string,
@@ -250,7 +261,6 @@ async function updateClientDetails(
 	clientData: any,
 ): Promise<ToolResult> {
 	try {
-		// Get allowable fields from the Client model
 		const allowedFields = [
 			'fullName',
 			'email',
@@ -269,7 +279,6 @@ async function updateClientDetails(
 			'otherPreferences',
 		];
 
-		// Filter client data to only allowed fields
 		const filteredData: Record<string, any> = {};
 		for (const field of allowedFields) {
 			if (clientData[field] !== undefined) {
@@ -277,21 +286,12 @@ async function updateClientDetails(
 			}
 		}
 
-		// Log the changes being made
 		logger.info(
 			`Updating client ${client.id} with fields: ${Object.keys(filteredData).join(', ')}`,
 		);
 
-		// Update the client
 		await client.update(filteredData);
 
-		// Get the updated client data to verify changes
-		const updatedClient = await db.Client.findByPk(client.id);
-		logger.info(
-			`Client ${client.id} updated successfully. New currentStage: ${updatedClient?.currentStage}`,
-		);
-
-		// Return success response
 		return {
 			tool_call_id: toolCallId,
 			output: JSON.stringify({
@@ -316,7 +316,6 @@ async function addClientNote(
 	noteData: any,
 ): Promise<ToolResult> {
 	try {
-		// Validate required note fields
 		if (!noteData.content) {
 			throw new Error('Note content is required');
 		}
@@ -325,7 +324,6 @@ async function addClientNote(
 			throw new Error('Note author is required');
 		}
 
-		// Prepare the note
 		const note = {
 			date: new Date(),
 			content: noteData.content,
@@ -333,27 +331,11 @@ async function addClientNote(
 			category: noteData.category || 'General',
 		};
 
-		// Get current notes or initialize empty array
 		const currentNotes = Array.isArray(client.notes) ? client.notes : [];
-		logger.info(
-			`Adding note to client ${client.id}. Current notes count: ${currentNotes.length}`,
-		);
-
-		// Add the new note
 		await client.update({
 			notes: [...currentNotes, note],
 		});
 
-		// Verify note was added
-		const updatedClient = await db.Client.findByPk(client.id);
-		const updatedNotes = Array.isArray(updatedClient?.notes)
-			? updatedClient?.notes
-			: [];
-		logger.info(
-			`Note added successfully. New notes count: ${updatedNotes.length}`,
-		);
-
-		// Return success response
 		return {
 			tool_call_id: toolCallId,
 			output: JSON.stringify({
@@ -369,172 +351,6 @@ async function addClientNote(
 }
 
 /**
- * Add suggested home
- */
-async function addSuggestedHome(
-	toolCallId: string,
-	client: any,
-	homeId: string,
-): Promise<ToolResult> {
-	try {
-		// Find the home
-		const Home = db.Home;
-		if (!Home) {
-			throw new Error('Home model not found');
-		}
-
-		const home = await Home.findByPk(homeId);
-		if (!home) {
-			throw new Error(`Home with ID ${homeId} not found`);
-		}
-
-		// Check if the home is already suggested
-		const ClientSuggestedHomes = db.ClientSuggestedHomes;
-		if (!ClientSuggestedHomes) {
-			throw new Error('ClientSuggestedHomes model not found');
-		}
-
-		const existingSuggestion = await ClientSuggestedHomes.findOne({
-			where: {
-				clientId: client.id,
-				homeId,
-			},
-		});
-
-		if (existingSuggestion) {
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					message: 'Home is already suggested for this client',
-					homeId,
-				}),
-			};
-		}
-
-		// Add the home to suggested homes
-		await ClientSuggestedHomes.create({
-			clientId: client.id,
-			homeId,
-		} as any);
-
-		logger.info(
-			`Added home ${homeId} to suggested homes for client ${client.id}`,
-		);
-
-		// Return success response
-		return {
-			tool_call_id: toolCallId,
-			output: JSON.stringify({
-				success: true,
-				message: 'Suggested home added successfully',
-				homeId,
-			}),
-		};
-	} catch (error) {
-		logger.error('Error adding suggested home:', error);
-		throw error;
-	}
-}
-
-/**
- * Remove suggested home
- */
-async function removeSuggestedHome(
-	toolCallId: string,
-	client: any,
-	homeId: string,
-): Promise<ToolResult> {
-	try {
-		// Find the suggested home relationship
-		const ClientSuggestedHomes = db.ClientSuggestedHomes;
-		if (!ClientSuggestedHomes) {
-			throw new Error('ClientSuggestedHomes model not found');
-		}
-
-		const existingSuggestion = await ClientSuggestedHomes.findOne({
-			where: {
-				clientId: client.id,
-				homeId,
-			},
-		});
-
-		if (!existingSuggestion) {
-			return {
-				tool_call_id: toolCallId,
-				output: JSON.stringify({
-					success: true,
-					message:
-						'Home is not in the suggested list for this client',
-					homeId,
-				}),
-			};
-		}
-
-		// Remove the home from suggested homes
-		await existingSuggestion.destroy();
-		logger.info(
-			`Removed home ${homeId} from suggested homes for client ${client.id}`,
-		);
-
-		// Return success response
-		return {
-			tool_call_id: toolCallId,
-			output: JSON.stringify({
-				success: true,
-				message: 'Suggested home removed successfully',
-				homeId,
-			}),
-		};
-	} catch (error) {
-		logger.error('Error removing suggested home:', error);
-		throw error;
-	}
-}
-
-/**
- * Set final picked home
- */
-async function setFinalPickedHome(
-	toolCallId: string,
-	client: any,
-	homeId: string,
-): Promise<ToolResult> {
-	try {
-		// Find the home
-		const Home = db.Home;
-		if (!Home) {
-			throw new Error('Home model not found');
-		}
-
-		const home = await Home.findByPk(homeId);
-		if (!home) {
-			throw new Error(`Home with ID ${homeId} not found`);
-		}
-
-		// Set the final picked home
-		await client.update({
-			finalPickedHomeId: homeId,
-		});
-
-		logger.info(`Set final picked home ${homeId} for client ${client.id}`);
-
-		// Return success response
-		return {
-			tool_call_id: toolCallId,
-			output: JSON.stringify({
-				success: true,
-				message: 'Final picked home set successfully',
-				homeId,
-			}),
-		};
-	} catch (error) {
-		logger.error('Error setting final picked home:', error);
-		throw error;
-	}
-}
-
-/**
  * Update buyer preferences
  */
 async function updateBuyerPreferences(
@@ -543,26 +359,14 @@ async function updateBuyerPreferences(
 	buyerPreferences: any,
 ): Promise<ToolResult> {
 	try {
-		// Validate buyer preferences
 		if (typeof buyerPreferences !== 'object') {
 			throw new Error('Buyer preferences must be an object');
 		}
 
-		logger.info(`Updating buyer preferences for client ${client.id}`);
-		logger.info(`New preferences: ${JSON.stringify(buyerPreferences)}`);
-
-		// Update the client
 		await client.update({
 			buyerPreferences,
 		});
 
-		// Verify update
-		const updatedClient = await db.Client.findByPk(client.id);
-		logger.info(
-			`Buyer preferences updated successfully for client ${client.id}`,
-		);
-
-		// Return success response
 		return {
 			tool_call_id: toolCallId,
 			output: JSON.stringify({
@@ -573,6 +377,497 @@ async function updateBuyerPreferences(
 		};
 	} catch (error) {
 		logger.error('Error updating buyer preferences:', error);
+		throw error;
+	}
+}
+
+/**
+ * NEW: Batch add multiple suggested homes
+ * ENTERPRISE VERSION: Only works with existing database IDs
+ */
+async function batchAddSuggestedHomes(
+	toolCallId: string,
+	client: any,
+	homeIds: string[],
+): Promise<ToolResult> {
+	try {
+		const Home = db.Home;
+		const ClientSuggestedHomes = db.ClientSuggestedHomes;
+
+		if (!Home || !ClientSuggestedHomes) {
+			throw new Error('Required models not found');
+		}
+
+		logger.info(
+			`Batch adding ${homeIds.length} homes to suggested homes for client ${client.id}`,
+		);
+
+		// Results tracking
+		const results: any[] = [];
+		let totalSuccess = 0;
+		let totalSkipped = 0;
+		let totalFailed = 0;
+
+		// Process each home
+		for (const homeId of homeIds) {
+			try {
+				// **ENTERPRISE APPROACH: Only work with existing database homes**
+				let home = await Home.findByPk(homeId);
+
+				// Fallback: try by apiId
+				if (!home) {
+					home = await Home.findOne({
+						where: { apiId: homeId },
+					});
+				}
+
+				if (!home) {
+					totalFailed++;
+					results.push({
+						homeId: homeId,
+						success: false,
+						error: `Home with ID ${homeId} not found in database`,
+						error_type: 'HOME_NOT_FOUND',
+					});
+					continue;
+				}
+
+				// Check if already suggested
+				const existingSuggestion = await ClientSuggestedHomes.findOne({
+					where: {
+						clientId: client.id,
+						homeId: home.id,
+					},
+				});
+
+				if (existingSuggestion) {
+					totalSkipped++;
+					results.push({
+						homeId: home.id,
+						success: true,
+						message: 'Home was already suggested for this client',
+						wasAlreadySuggested: true,
+						home_details: {
+							address:
+								home.formattedAddress ||
+								`${home.street}, ${home.city}, ${home.state}`,
+							price: home.price,
+							bedrooms: home.bedrooms,
+							bathrooms: home.bathrooms,
+						},
+					});
+					continue;
+				}
+
+				// Create the association
+				await ClientSuggestedHomes.create({
+					clientId: client.id,
+					homeId: home.id,
+				} as any);
+
+				totalSuccess++;
+				results.push({
+					homeId: home.id,
+					success: true,
+					message: 'Suggested home added successfully',
+					wasAlreadySuggested: false,
+					home_details: {
+						address:
+							home.formattedAddress ||
+							`${home.street}, ${home.city}, ${home.state}`,
+						price: home.price,
+						bedrooms: home.bedrooms,
+						bathrooms: home.bathrooms,
+					},
+				});
+			} catch (homeError) {
+				totalFailed++;
+				results.push({
+					homeId: homeId,
+					success: false,
+					error:
+						homeError instanceof Error
+							? homeError.message
+							: 'Unknown error processing home',
+				});
+				logger.error(
+					`Error processing home ${homeId} in batch:`,
+					homeError,
+				);
+			}
+		}
+
+		const overallSuccess = totalFailed === 0;
+		const summary = {
+			total_requested: homeIds.length,
+			successful_additions: totalSuccess,
+			already_suggested: totalSkipped,
+			failed: totalFailed,
+			overall_success: overallSuccess,
+		};
+
+		logger.info(
+			`Batch add completed for client ${client.id}: ${totalSuccess} added, ${totalSkipped} skipped, ${totalFailed} failed`,
+		);
+
+		return {
+			tool_call_id: toolCallId,
+			output: JSON.stringify({
+				success: overallSuccess,
+				message: `Batch operation completed: ${totalSuccess} homes added, ${totalSkipped} already suggested, ${totalFailed} failed`,
+				clientId: client.id,
+				summary: summary,
+				results: results,
+				// Include guidance for failed items
+				...(totalFailed > 0 && {
+					guidance: {
+						message: 'Some homes were not found in database',
+						suggested_actions: [
+							'Execute property search tools to ensure all homes are saved to database',
+							'Retry batch operation with only the failed home IDs',
+							'Check that home IDs are valid database UUIDs or apiIds',
+						],
+					},
+				}),
+			}),
+		};
+	} catch (error) {
+		logger.error('Error in batch add suggested homes:', error);
+		throw error;
+	}
+}
+
+/**
+ * NEW: Batch remove multiple suggested homes
+ * ENTERPRISE VERSION: Only works with existing database IDs
+ */
+async function batchRemoveSuggestedHomes(
+	toolCallId: string,
+	client: any,
+	homeIds: string[],
+): Promise<ToolResult> {
+	try {
+		const Home = db.Home;
+		const ClientSuggestedHomes = db.ClientSuggestedHomes;
+
+		if (!Home || !ClientSuggestedHomes) {
+			throw new Error('Required models not found');
+		}
+
+		logger.info(
+			`Batch removing ${homeIds.length} homes from suggested homes for client ${client.id}`,
+		);
+
+		// Results tracking
+		const results: any[] = [];
+		let totalSuccess = 0;
+		let totalNotFound = 0;
+
+		// Process each home
+		for (const homeId of homeIds) {
+			try {
+				// Resolve home ID (database UUID or apiId)
+				let targetHomeId = homeId;
+				const home =
+					(await Home.findByPk(homeId)) ||
+					(await Home.findOne({ where: { apiId: homeId } }));
+
+				if (home) {
+					targetHomeId = home.id;
+				}
+
+				const existingSuggestion = await ClientSuggestedHomes.findOne({
+					where: {
+						clientId: client.id,
+						homeId: targetHomeId,
+					},
+				});
+
+				if (!existingSuggestion) {
+					totalNotFound++;
+					results.push({
+						homeId: targetHomeId,
+						success: true,
+						message:
+							'Home was not in the suggested list for this client',
+						wasNotSuggested: true,
+					});
+					continue;
+				}
+
+				await existingSuggestion.destroy();
+				totalSuccess++;
+				results.push({
+					homeId: targetHomeId,
+					success: true,
+					message: 'Suggested home removed successfully',
+					wasNotSuggested: false,
+				});
+			} catch (homeError) {
+				results.push({
+					homeId: homeId,
+					success: false,
+					error:
+						homeError instanceof Error
+							? homeError.message
+							: 'Unknown error processing home',
+				});
+				logger.error(
+					`Error processing home ${homeId} in batch remove:`,
+					homeError,
+				);
+			}
+		}
+
+		const summary = {
+			total_requested: homeIds.length,
+			successful_removals: totalSuccess,
+			not_suggested: totalNotFound,
+			overall_success: true, // Batch remove is generally always successful
+		};
+
+		logger.info(
+			`Batch remove completed for client ${client.id}: ${totalSuccess} removed, ${totalNotFound} were not suggested`,
+		);
+
+		return {
+			tool_call_id: toolCallId,
+			output: JSON.stringify({
+				success: true,
+				message: `Batch removal completed: ${totalSuccess} homes removed, ${totalNotFound} were not in suggested list`,
+				clientId: client.id,
+				summary: summary,
+				results: results,
+			}),
+		};
+	} catch (error) {
+		logger.error('Error in batch remove suggested homes:', error);
+		throw error;
+	}
+}
+
+/**
+ * ENTERPRISE VERSION: Add suggested home (Database ID Only)
+ * NO HOME CREATION - Single Source of Truth Principle
+ */
+async function addSuggestedHome(
+	toolCallId: string,
+	client: any,
+	homeId: string,
+): Promise<ToolResult> {
+	try {
+		const Home = db.Home;
+		if (!Home) {
+			throw new Error('Home model not found');
+		}
+
+		// **ENTERPRISE APPROACH: Only work with existing database homes**
+		// First try primary key (database UUID)
+		let home = await Home.findByPk(homeId);
+
+		// Fallback: try by apiId (for backward compatibility with older data)
+		if (!home) {
+			home = await Home.findOne({
+				where: { apiId: homeId },
+			});
+		}
+
+		// **NO HOME CREATION - Fail with helpful message**
+		if (!home) {
+			return {
+				tool_call_id: toolCallId,
+				output: JSON.stringify({
+					success: false,
+					error: `Home with ID ${homeId} not found in database`,
+					error_type: 'HOME_NOT_FOUND',
+					guidance: {
+						message:
+							'Execute property search tools first to ensure homes are saved to database',
+						suggested_actions: [
+							'Run lookup_property_data tool to search for properties',
+							'Wait for properties to be saved to database during iteration processing',
+							'Then retry this client association operation',
+						],
+						enterprise_note:
+							'This tool only works with existing database homes to maintain data integrity',
+					},
+					homeId: homeId,
+				}),
+			};
+		}
+
+		// Check if already suggested
+		const ClientSuggestedHomes = db.ClientSuggestedHomes;
+		if (!ClientSuggestedHomes) {
+			throw new Error('ClientSuggestedHomes model not found');
+		}
+
+		const existingSuggestion = await ClientSuggestedHomes.findOne({
+			where: {
+				clientId: client.id,
+				homeId: home.id, // Use the resolved database ID
+			},
+		});
+
+		if (existingSuggestion) {
+			return {
+				tool_call_id: toolCallId,
+				output: JSON.stringify({
+					success: true,
+					message: 'Home is already suggested for this client',
+					homeId: home.id,
+					wasAlreadySuggested: true,
+				}),
+			};
+		}
+
+		// Create the association
+		await ClientSuggestedHomes.create({
+			clientId: client.id,
+			homeId: home.id,
+		} as any);
+
+		logger.info(
+			`Added home ${home.id} to suggested homes for client ${client.id}`,
+		);
+
+		return {
+			tool_call_id: toolCallId,
+			output: JSON.stringify({
+				success: true,
+				message: 'Suggested home added successfully',
+				homeId: home.id,
+				clientId: client.id,
+				home_details: {
+					address:
+						home.formattedAddress ||
+						`${home.street}, ${home.city}, ${home.state}`,
+					price: home.price,
+					bedrooms: home.bedrooms,
+					bathrooms: home.bathrooms,
+				},
+			}),
+		};
+	} catch (error) {
+		logger.error('Error adding suggested home:', error);
+		throw error;
+	}
+}
+
+/**
+ * ENTERPRISE VERSION: Remove suggested home (Database ID Only)
+ */
+async function removeSuggestedHome(
+	toolCallId: string,
+	client: any,
+	homeId: string,
+): Promise<ToolResult> {
+	try {
+		const ClientSuggestedHomes = db.ClientSuggestedHomes;
+		const Home = db.Home;
+
+		// Resolve home ID (database UUID or apiId)
+		let targetHomeId = homeId;
+		const home =
+			(await Home.findByPk(homeId)) ||
+			(await Home.findOne({ where: { apiId: homeId } }));
+
+		if (home) {
+			targetHomeId = home.id;
+		}
+
+		const existingSuggestion = await ClientSuggestedHomes.findOne({
+			where: {
+				clientId: client.id,
+				homeId: targetHomeId,
+			},
+		});
+
+		if (!existingSuggestion) {
+			return {
+				tool_call_id: toolCallId,
+				output: JSON.stringify({
+					success: true,
+					message:
+						'Home is not in the suggested list for this client',
+					homeId: targetHomeId,
+				}),
+			};
+		}
+
+		await existingSuggestion.destroy();
+		logger.info(
+			`Removed home ${targetHomeId} from suggested homes for client ${client.id}`,
+		);
+
+		return {
+			tool_call_id: toolCallId,
+			output: JSON.stringify({
+				success: true,
+				message: 'Suggested home removed successfully',
+				homeId: targetHomeId,
+			}),
+		};
+	} catch (error) {
+		logger.error('Error removing suggested home:', error);
+		throw error;
+	}
+}
+
+/**
+ * ENTERPRISE VERSION: Set final picked home (Database ID Only)
+ */
+async function setFinalPickedHome(
+	toolCallId: string,
+	client: any,
+	homeId: string,
+): Promise<ToolResult> {
+	try {
+		const Home = db.Home;
+
+		// Resolve home (same pattern as other methods)
+		let home = await Home.findByPk(homeId);
+		if (!home) {
+			home = await Home.findOne({ where: { apiId: homeId } });
+		}
+
+		if (!home) {
+			return {
+				tool_call_id: toolCallId,
+				output: JSON.stringify({
+					success: false,
+					error: `Home with ID ${homeId} not found in database for final pick`,
+					error_type: 'HOME_NOT_FOUND',
+					guidance:
+						'Execute property search tools first to ensure home exists in database',
+					homeId: homeId,
+				}),
+			};
+		}
+
+		await client.update({
+			finalPickedHomeId: home.id,
+		});
+
+		logger.info(`Set final picked home ${home.id} for client ${client.id}`);
+
+		return {
+			tool_call_id: toolCallId,
+			output: JSON.stringify({
+				success: true,
+				message: 'Final picked home set successfully',
+				homeId: home.id,
+				clientId: client.id,
+				home_details: {
+					address:
+						home.formattedAddress ||
+						`${home.street}, ${home.city}, ${home.state}`,
+					price: home.price,
+				},
+			}),
+		};
+	} catch (error) {
+		logger.error('Error setting final picked home:', error);
 		throw error;
 	}
 }
