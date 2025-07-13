@@ -22,6 +22,9 @@ import websocketService from '../websocketService';
 import streamingService from '../streamingService';
 import handleToolCalls from './tools/handlers'; // Central handler for parallel tool calls
 import { WebSearchBatchResult } from '../../models/message.model'; // Import the specific type
+import conversationMemoryService, {
+	RetrievalMemory,
+} from './memory/conversationMemoryService'; // NEW IMPORT
 
 // Import types
 import {
@@ -65,9 +68,11 @@ interface StructuredResults {
 export class responseGeneratorService {
 	// Claude context limit for generation
 	private claudeContextLimit: number = 180000; // Adjusted context limit
+	private memoryService: typeof conversationMemoryService; // NEW PROPERTY
 
 	constructor() {
 		logger.info('Enhanced Response Generator Service initialized');
+		this.memoryService = conversationMemoryService;
 	}
 
 	/**
@@ -103,6 +108,16 @@ export class responseGeneratorService {
 		logger.info(
 			`[${requestId}] Generating enhanced Claude response with extended thinking - ${new Date().toISOString()}`,
 		);
+
+		// LONG-TERM BRAIN - MEMORY RETRIEVAL ---
+		let retrievedMemories: RetrievalMemory[] = [];
+		if (threadId && userQuery) {
+			retrievedMemories =
+				await this.memoryService.retrieveRelevantMemories(
+					threadId,
+					userQuery,
+				);
+		}
 
 		try {
 			const chatId = threadId; // For socket updates
@@ -227,6 +242,34 @@ export class responseGeneratorService {
 			// );
 
 			let currentMessagesCopy = [...messages]; // Work on a copy
+
+			// INJECT LONG-TERM MEMORY CONTEXT ---
+			if (retrievedMemories.length > 0) {
+				const memoryContextBlock = {
+					role: 'user', // Use 'user' role for context injection as it's very effective
+					content: [
+						{
+							type: 'text',
+							text: `<contextual_memory>
+			Here is a summary of relevant information from earlier in our conversation. Use this to inform your response, avoid asking repeated questions, and maintain continuity.
+			
+			[RELEVANT PAST DISCUSSIONS]:
+			${retrievedMemories.map((mem) => `- (Previously) ${mem.summary}`).join('\n')}
+			</contextual_memory>`,
+						},
+					],
+				};
+				// Insert the memory context right before the latest user message
+				currentMessagesCopy.splice(
+					messages.length - 1,
+					0,
+					memoryContextBlock,
+				);
+				logger.info(
+					`[${requestId}] Injected ${retrievedMemories.length} long-term memories into context.`,
+				);
+			}
+
 			const lastUserMessageIndex = currentMessagesCopy.length - 1;
 
 			if (
@@ -1019,6 +1062,15 @@ export class responseGeneratorService {
 				logger.warn(
 					`[${requestId}] No messageId provided, cannot finalize stream state via streamingService.`,
 				);
+			}
+
+			// LONG-TERM BRAIN - MEMORY STORAGE ---
+			// This is a "fire-and-forget" call. It runs in the background
+			// after the response has been sent to the user.
+			if (messageId) {
+				this.memoryService.addMemoryFromTurn(messageId).catch(err => {
+					logger.error(`[${requestId}] Background memory storage failed for message ${messageId}:`, err);
+				});
 			}
 
 			logger.info(

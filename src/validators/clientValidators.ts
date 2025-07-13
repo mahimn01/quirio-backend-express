@@ -45,6 +45,7 @@ const clientValidators = {
     clientType: Joi.string()
       .valid('Current Buyer', 'Current Seller', 'Unactive', 'Past Client')
       .required(),
+    birthDate: Joi.date().iso().optional().allow(null), // Allows 'YYYY-MM-DD' format, optional, and allows null
     annualIncome: Joi.number().precision(2).allow(null),
     creditScore: Joi.number().integer().min(300).max(850).allow(null),
     employmentStatus: Joi.string().allow(null, ''),
@@ -65,6 +66,7 @@ const clientValidators = {
     email: Joi.string().email(),
     phoneNumber: Joi.string(),
     clientType: Joi.string().valid('Current Buyer', 'Current Seller', 'Unactive', 'Past Client'),
+    birthDate: Joi.date().iso().optional().allow(null),
     annualIncome: Joi.number().precision(2).allow(null),
     creditScore: Joi.number().integer().min(300).max(850).allow(null),
     employmentStatus: Joi.string().allow(null, ''),

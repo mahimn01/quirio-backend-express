@@ -1,25 +1,26 @@
-import { Chat } from '../../models/chat.model';
+import { Chat } from '../../../models/chat.model';
 import {
 	Message as ChatMessage,
 	MessageAttachment,
-} from '../../models/message.model';
-import clientContextService from '../client/clientContextService';
-import logger from '../../lib/logger';
+} from '../../../models/message.model';
+import clientContextService from '../../client/clientContextService';
+import logger from '../../../lib/logger';
 import {
 	ChatCompletionMessageParam,
 	ClaudeToolCall,
 	ContentBlock, // Use the correct ContentBlock union type from your types.ts
 	ToolResult,
-} from './types';
+} from '../types';
 import { Op } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
 import Anthropic from '@anthropic-ai/sdk'; // Import Anthropic for MessageParam types
-import { sequelize } from '../../config/database';
+import { sequelize } from '../../../config/database';
 
 // Configuration (ensure these are defined or imported)
-const HISTORY_TOKEN_LIMIT = 100000;
+// const HISTORY_TOKEN_LIMIT = 100000; Previously used now updated.
 const CHARACTER_TO_TOKEN_RATIO = 4;
-const MIN_HISTORY_MESSAGES = 3;
+const HISTORY_TOKEN_LIMIT = 8000; // Or 10000, 12000 etc. A much smaller, more reasonable number.
+const MIN_HISTORY_MESSAGES = 6; // Maybe keep a few more recent turns for flow
 
 function estimateTokens(text: string): number {
 	if (!text) return 0;

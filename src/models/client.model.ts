@@ -21,6 +21,7 @@ interface ClientAttributes {
 	email: string;
 	phoneNumber: string;
 	annualIncome?: number;
+	birthDate?: Date;
 	creditScore?: number;
 	employmentStatus?: string;
 	desiredPropertyType?: string;
@@ -121,6 +122,13 @@ export class Client extends Model<ClientAttributes> {
 		field: 'phone_number',
 	})
 	phoneNumber!: string;
+
+	@Column({
+		type: DataType.DATE,
+		allowNull: true,
+		field: 'birth_date',
+	})
+	birthDate?: Date;
 
 	@Column({
 		type: DataType.DECIMAL(12, 2),

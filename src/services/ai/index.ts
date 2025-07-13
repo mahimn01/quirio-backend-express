@@ -5,7 +5,7 @@
 
 import * as intentClassificationService from './intentClassificationService';
 import * as expertPromptService from './expertPromptService';
-import threadManagerService from './threadManagerService';
+import threadManagerService from './memory/threadManagerService';
 import { isListingAttachment, isFileAttachment, isLinkAttachment } from './types';
 
 // Export types

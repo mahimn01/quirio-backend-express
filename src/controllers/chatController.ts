@@ -11,7 +11,7 @@ import assistantService from '../services/ai/assistantService';
 import {
     MessageAttachment,
 } from '../services/ai/types';
-import threadManager from '../services/ai/threadManagerService';
+import threadManager from '../services/ai/memory/threadManagerService';
 import logger from '../lib/logger';
 import websocketService from '../services/websocketService';
 import { AuthenticatedRequest } from '../middleware/auth';

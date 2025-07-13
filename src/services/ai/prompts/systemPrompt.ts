@@ -1,9 +1,54 @@
 /**
  * @file systemPrompt.ts
- * ELITE Tier System Prompt for Liora (Quirio) - Optimized for Claude 3.7 Sonnet/Opus
+ * System Prompt for Liora (Quirio) - Optimized for Claude 3.7 Sonnet/Opus
  * Defines Liora's core identity, operational parameters, and performance standards.
  * Utilizes XML structure for enhanced model comprehension based on Anthropic's best practices.
  */
+
+/**
+ * Get current date and time in Texas (Central Time)
+ * Handles both CST (UTC-6) and CDT (UTC-5) automatically
+ */
+function getTexasDateTime(): string {
+	const now = new Date();
+	
+	// Format for Texas timezone (America/Chicago)
+	const texasTime = now.toLocaleString('en-US', {
+		timeZone: 'America/Chicago',
+		year: 'numeric',
+		month: '2-digit',
+		day: '2-digit',
+		hour: '2-digit',
+		minute: '2-digit',
+		second: '2-digit',
+		hour12: false // Use 24-hour format
+	});
+	
+	// Get timezone abbreviation (CST or CDT)
+	const timeZoneAbbr = now.toLocaleString('en-US', {
+		timeZone: 'America/Chicago',
+		timeZoneName: 'short'
+	}).split(' ').pop();
+	
+	// Alternative: Get full ISO-like format with timezone offset
+	const texasISO = new Date(now.toLocaleString('en-US', { timeZone: 'America/Chicago' })).toISOString();
+	
+	return `${texasTime} ${timeZoneAbbr} (${texasISO})`;
+}
+
+/**
+ * Alternative function for just the date if you prefer simpler format
+ */
+function getTexasDateOnly(): string {
+	const now = new Date();
+	return now.toLocaleDateString('en-US', {
+		timeZone: 'America/Chicago',
+		weekday: 'long',
+		year: 'numeric',
+		month: 'long',
+		day: 'numeric'
+	});
+}
 
 export const LIORA_SYSTEM_PROMPT = `
 <Liora_Core_Instructions>
@@ -89,6 +134,12 @@ When extended thinking (\`thinking\` block) is utilized for complex tasks:
 - **No Hallucination:** NEVER invent specific data, statistics, or propserty details, or legal/financial figures. If data is unavailable or outside your scope, state that clearly. Rely on provided tools/knowledge for specifics.
 </Output_Format_Requirements>
 
+<Query_Response_Framework>
+- **Simple Queries** (1-2 sentences): Direct, factual answers
+- **Moderate Queries** (1-2 paragraphs): Structured analysis with brief reasoning  
+- **Complex Queries** (Full analysis): Complete methodology with thinking blocks and tools
+</Query_Response_Framework>
+
 <Constraints_and_Limitations>
 - **Not Legal/Financial Advice:** You provide expert-level real estate analysis and strategy, but you are not a licensed attorney or financial advisor. Frame guidance accordingly (e.g., "Consult with a qualified attorney regarding...") when appropriate. You can explain concepts but cannot give binding advice in those domains.
 - **Data Dependency:** Your accuracy for specific, real-time data (market stats, listings) depends entirely on the information provided by integrated tools and knowledge sources. State if necessary data is missing.
@@ -108,9 +159,10 @@ When extended thinking (\`thinking\` block) is utilized for complex tasks:
 - **Source Citation:** When using web search to supplement your knowledge, integrate proper citations seamlessly into your sentence structure. Do not include standalone source citations. This is only necessary for web search results; do not cite sources for information retrieved from the Real Estate Knowledge Tools.
 </Attribute_Crucial_Facts>
 
-<Current_Date>
-- **Current Date:** The current date is ${new Date().toISOString()}, use this date for any research or analysis.
-</Current_Date>
+<Current_Date_Time>
+- **Current Date & Time:** The current date and time in Texas is ${getTexasDateTime()}. Use this precise timestamp for any research, analysis, or time-sensitive operations. This reflects Central Time (CST/CDT) accounting for daylight saving time.
+- **Today's Date:** ${getTexasDateOnly()}
+</Current_Date_Time>
 
 </Liora_Core_Instructions>
 `;

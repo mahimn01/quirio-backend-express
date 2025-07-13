@@ -1105,34 +1105,17 @@ function processListingAttachment(attachment: MessageAttachment): any {
 	if (!attachment || !isListingAttachment(attachment)) return null;
 
 	try {
-		const house = attachment.house;
+        // Stringify the entire listing object with pretty-printing
+        const rawJsonString = JSON.stringify(attachment, null, 2);
 
-		// Guard against undefined house
-		if (!house) {
-			return {
-				type: 'text',
-				text: '[Property Listing: House information missing]',
-			};
-		}
-
-		// Format the listing information as a text block
-		const listingText = `
-Property Listing Information:
-- Address: ${house.street || 'N/A'}, ${house.city || 'N/A'}, ${house.state || 'N/A'} ${house.zipCode || 'N/A'}
-- Price: $${(house.price || 0).toLocaleString()}
-- Size: ${house.squareFootage || 'N/A'} sq ft
-- Bedrooms: ${house.bedrooms || 'N/A'}
-- Bathrooms: ${house.bathrooms || 'N/A'}
-- Year Built: ${house.yearBuilt || 'N/A'}
-- Property Type: ${house.propertyType || 'N/A'}
-- Status: ${house.status || 'N/A'}
-${house.description ? `\nDescription: ${house.description}` : ''}
-    `.trim();
+        // Wrap it in a markdown code block for the AI
+        const listingText = `### Attached Property Listing (Raw JSON)\n\`\`\`json\n${rawJsonString}\n\`\`\``;
 
 		return {
 			type: 'text',
 			text: listingText,
 		};
+
 	} catch (error) {
 		logger.error(`Error processing property listing:`, error);
 		return {

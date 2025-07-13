@@ -3,6 +3,7 @@
  * Formats user messages and attachments for the Claude API
  */
 
+import Home from '@/models/home.model';
 import logger from '../../../lib/logger';
 import type { MessageAttachment } from '../../../models/message.model';
 import {
@@ -12,91 +13,82 @@ import {
 	ListingAttachment,
 	FileAttachment,
 	LinkAttachment,
-	House,
 } from '../types';
 import type { ChatCompletionMessageParam } from '../types';
 
 /**
- * Format a property listing in a readable way for the AI
- * @param listing - Property listing attachment
- * @param index - Index of the listing in the attachments array
- * @returns Formatted property listing text
+ * Format a property listing by simply stringifying the entire object
+ * This provides all property data to the AI in a structured JSON format
  */
-function formatPropertyListing(
-	listing: ListingAttachment,
-	index: number,
-): string {
-	let formattedText = '';
-
-	try {
-		// Check if house data exists and is valid
-		const house: House = listing.house;
-		if (!house || typeof house !== 'object') {
-			logger.warn(
-				`Property listing ${index} has no house data or invalid data`,
-			);
-			return `Property ${index + 1}: [Incomplete property data]\n\n`;
-		}
-
-		// Format address
-		const address = [
-			house.street || 'No address',
-			house.city || 'No city',
-			house.state || 'No state',
-			house.zipCode || 'No ZIP',
-		].join(', ');
-
-		formattedText += `Property ${index + 1}: ${address}\n`;
-
-		// Collect property details
-		const details: string[] = [];
-
-		// Add bedroom/bathroom info
-		if (
-			typeof house.bedrooms === 'number' &&
-			typeof house.bathrooms === 'number'
-		) {
-			details.push(`${house.bedrooms} bed, ${house.bathrooms} bath`);
-		}
-
-		// Add square footage
-		if (typeof house.squareFootage === 'number') {
-			details.push(`${house.squareFootage.toLocaleString()} sq ft`);
-		}
-
-		// Add collected details
-		if (details.length > 0) {
-			formattedText += `- ${details.join(', ')}\n`;
-		}
-
-		// Add price with formatting
-		if (house.price !== undefined) {
-			const priceText =
-				typeof house.price === 'number'
-					? `$${house.price.toLocaleString()}`
-					: String(house.price);
-			formattedText += `- ${priceText}\n`;
-		}
-
-		// Add year built
-		if (house.yearBuilt) {
-			formattedText += `- Built in ${house.yearBuilt}\n`;
-		}
-
-		// Add architectural style
-		if (house.architecturalStyle) {
-			formattedText += `- ${house.architecturalStyle} style\n`;
-		}
-
-		// Add property ID
-		formattedText += `- Property ID: ${house.id || 'Unknown'}\n\n`;
-	} catch (error) {
-		logger.error(`Error formatting property listing ${index}:`, error);
-		formattedText = `Property ${index + 1}: [Error formatting property data]\n\n`;
-	}
-
-	return formattedText;
+function formatPropertyListing(listing: ListingAttachment, index: number): string {
+  try {
+    // Stringify the entire listing object with pretty-printing
+    return `### Property ${index + 1} (Raw JSON Data)\n\`\`\`json\n${JSON.stringify(
+      {
+        ...listing,
+        // Add any additional metadata if needed
+        _formattedAt: new Date().toISOString(),
+      },
+      null,  // Replacer function (null for no filtering)
+      2      // Indentation for pretty-printing
+    )}\n\`\`\``;
+  } catch (error) {
+    logger.error('Error formatting property listing:', error);
+    return `### Property ${index + 1} [Error formatting property data]`;
+  }
 }
+
+// Helper function to format numbers with commas
+function formatNumber(num: number): string {
+  return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+// Helper function to format dates
+function formatDate(dateString: string): string {
+  try {
+    return new Date(dateString).toLocaleDateString();
+  } catch (e) {
+    return dateString;
+  }
+}
+
+// Helper function to convert House to PropertyDetail if needed
+// function convertHouseToPropertyDetail(house: House): PropertyDetail {
+//   return {
+//     _id: house.id || '',
+//     address: {
+//       houseNumber: house.houseNumber || '',
+//       street: house.street || '',
+//       city: house.city || '',
+//       state: house.state || '',
+//       zip: house.zipCode || '',
+//       latitude: house.latitude,
+//       longitude: house.longitude,
+//     },
+//     building: {
+//       livingAreaSquareFeet: house.squareFootage,
+//       yearBuilt: house.yearBuilt,
+//       bedrooms: house.bedrooms,
+//       bathroomCount: house.bathrooms,
+//     },
+//     mls: {
+//       status: house.status,
+//       listingPrice: house.price,
+//       listingDate: house.listingDate,
+//     },
+//     valuation: {
+//       estimatedValue: house.estimatedValue,
+//       equityPercent: house.equityPercent,
+//     },
+//     general: {
+//       propertyTypeCategory: house.propertyType,
+//     },
+//     owner: {
+//       ownerOccupied: house.ownerOccupied,
+//     },
+//     // Add other fields as needed
+//   };
+// }
 
 /**
  * Format a file attachment in a readable way for the AI

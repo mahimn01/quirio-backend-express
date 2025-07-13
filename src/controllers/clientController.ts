@@ -11,50 +11,69 @@ interface AuthenticatedRequest extends Request {
 
 const clientController = {
 	// Create a new client
-	async createClient(req: AuthenticatedRequest, res: Response): Promise<void> {
-        try {
-            if (!req.user || !req.user.userId) {
-                res.status(401).json({ error: 'Unauthorized' });
-                return;
-            }
+	async createClient(
+		req: AuthenticatedRequest,
+		res: Response,
+	): Promise<void> {
+		try {
+			if (!req.user || !req.user.userId) {
+				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
 
-            const { error: validationError } = clientValidators.createClientSchema.validate(req.body, { abortEarly: false });
-            if (validationError) {
-                res.status(400).json({
-                    error: 'Validation failed',
-                    details: validationError.details.map((detail) => detail.message),
-                });
-                return;
-            }
+			const { error: validationError } =
+				clientValidators.createClientSchema.validate(req.body, {
+					abortEarly: false,
+				});
+			if (validationError) {
+				res.status(400).json({
+					error: 'Validation failed',
+					details: validationError.details.map(
+						(detail) => detail.message,
+					),
+				});
+				return;
+			}
 
-            const existingClient = await db.Client.findOne({ where: { email: req.body.email } });
-            if (existingClient) {
-                res.status(409).json({
-                    error: 'A client with this email already exists',
-                    field: 'email',
-                });
-                return;
-            }
+			const existingClient = await db.Client.findOne({
+				where: { email: req.body.email },
+			});
+			if (existingClient) {
+				res.status(409).json({
+					error: 'A client with this email already exists',
+					field: 'email',
+				});
+				return;
+			}
 
-            const newClient = await db.Client.create({
-                ...req.body,
-                realtorId: req.user.userId,
-            });
+			const newClient = await db.Client.create({
+				...req.body,
+				realtorId: req.user.userId,
+			});
 
-            // Return the client object directly
-            res.status(201).json(newClient);
+			// Return the client object directly
+			res.status(201).json(newClient);
 		} catch (error: unknown) {
 			console.error('Error creating client:', error);
-			const err = error as { name?: string; errors?: { path: string; value: unknown }[] };
+			const err = error as {
+				name?: string;
+				errors?: { path: string; value: unknown }[];
+			};
 			if (err.name === 'SequelizeUniqueConstraintError' && err.errors) {
 				res.status(409).json({
 					error: 'Unique constraint violation',
-					details: err.errors.map((e: { path: string; value: unknown }) => `${e.path}: ${String(e.value)} is already taken`),
+					details: err.errors.map(
+						(e: { path: string; value: unknown }) =>
+							`${e.path}: ${String(e.value)} is already taken`,
+					),
 				});
 			} else if (err.name === 'SequelizeValidationError' && err.errors) {
 				res.status(400).json({
 					error: 'Database validation error',
-					details: err.errors.map((e: { path: string; value: unknown }) => `${e.path}: ${String(e.value)} is already taken`),
+					details: err.errors.map(
+						(e: { path: string; value: unknown }) =>
+							`${e.path}: ${String(e.value)} is already taken`,
+					),
 				});
 			} else if (err.name === 'SequelizeForeignKeyConstraintError') {
 				res.status(400).json({
@@ -67,7 +86,7 @@ const clientController = {
 				});
 			}
 		}
-    },
+	},
 
 	// Get all clients for a realtor
 	async getClientsForRealtor(
@@ -139,6 +158,21 @@ const clientController = {
 		try {
 			if (!req.user) {
 				res.status(401).json({ error: 'Unauthorized' });
+				return;
+			}
+
+			// Assuming you created an 'updateClientSchema' in your validators
+			const { error: validationError } =
+				clientValidators.updateClientSchema.validate(req.body, {
+					abortEarly: false,
+				});
+			if (validationError) {
+				res.status(400).json({
+					error: 'Validation failed',
+					details: validationError.details.map(
+						(detail) => detail.message,
+					),
+				});
 				return;
 			}
 

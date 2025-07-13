@@ -8,7 +8,7 @@
 
 import logger from '../../lib/logger';
 import { v4 as uuidv4 } from 'uuid';
-import threadManager from './threadManagerService';
+import threadManager from './memory/threadManagerService';
 import {
 	classifyIntent,
 	IntentClassification,
