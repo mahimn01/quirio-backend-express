@@ -64,3 +64,6 @@ assets # If these are source assets and not needed directly by the running built
 # OS specific
 .DS_Store
 Thumbs.db
+
+
+.kiro

@@ -26,3 +26,6 @@ logs/
 # Docker
 docker-compose.yml
 docker-compose.yaml
+
+
+.kiro
