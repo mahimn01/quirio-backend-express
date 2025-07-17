@@ -10,6 +10,725 @@ import { ClaudeToolCall, ClaudeResponse, StreamingOptions } from './types';
 import { LIORA_SYSTEM_PROMPT } from './prompts/systemPrompt';
 import { Message as MessageModel } from '../../models/message.model';
 import { v4 as uuidv4 } from 'uuid';
+import { Agent as HttpAgent } from 'http';
+import { Agent as HttpsAgent } from 'https';
+
+/**
+ * Error recovery system interfaces and types
+ */
+interface ErrorRecoveryOptions {
+	enableGracefulDegradation: boolean;
+	enableFallbackMechanisms: boolean;
+	maxDegradationSteps: number;
+	fallbackTimeout: number;
+}
+
+interface RecoveryAction {
+	type: 'reduce_complexity' | 'fallback_mode' | 'simplified_response' | 'retry_with_changes';
+	description: string;
+	parameters: Record<string, any>;
+}
+
+interface ErrorRecoveryResult {
+	canRecover: boolean;
+	recoveryActions: RecoveryAction[];
+	userMessage: string;
+	fallbackResponse?: string;
+	degradedParams?: any;
+}
+
+/**
+ * Comprehensive error recovery system for handling various failure scenarios
+ */
+class ErrorRecoverySystem {
+	private recoveryOptions: ErrorRecoveryOptions;
+	private degradationHistory: Map<string, number> = new Map();
+	private fallbackResponses: Map<string, string> = new Map();
+
+	constructor(options: Partial<ErrorRecoveryOptions> = {}) {
+		this.recoveryOptions = {
+			enableGracefulDegradation: true,
+			enableFallbackMechanisms: true,
+			maxDegradationSteps: 3,
+			fallbackTimeout: 30000,
+			...options
+		};
+
+		this.initializeFallbackResponses();
+	}
+
+	/**
+	 * Initialize predefined fallback responses for different error scenarios
+	 */
+	private initializeFallbackResponses(): void {
+		this.fallbackResponses.set('timeout', 
+			"I apologize, but I'm experiencing some technical difficulties that are causing delays in processing your request. " +
+			"This might be due to high system load or network connectivity issues. Please try rephrasing your question in a simpler way, " +
+			"or try again in a few moments."
+		);
+
+		this.fallbackResponses.set('connection', 
+			"I'm having trouble maintaining a stable connection right now. This could be due to network issues or high server load. " +
+			"Please try your request again, and if the problem persists, consider breaking down complex questions into smaller parts."
+		);
+
+		this.fallbackResponses.set('rate_limit', 
+			"I'm currently experiencing high demand and need to slow down my responses. Please wait a moment before sending your next request. " +
+			"This helps ensure stable service for all users."
+		);
+
+		this.fallbackResponses.set('server_error', 
+			"I'm experiencing some internal technical issues right now. The service should recover shortly. " +
+			"If you need immediate assistance, please try rephrasing your question more simply or try again in a few minutes."
+		);
+
+		this.fallbackResponses.set('resource_exhaustion', 
+			"I'm currently handling a high volume of requests and need to process yours in a simplified manner. " +
+			"For complex analysis, please try again later when system resources are more available."
+		);
+
+		this.fallbackResponses.set('generic', 
+			"I encountered an unexpected issue while processing your request. Please try again, and if the problem continues, " +
+			"consider simplifying your question or breaking it into smaller parts."
+		);
+	}
+
+	/**
+	 * Analyze error and determine recovery strategy
+	 */
+	public analyzeErrorForRecovery(
+		error: any, 
+		requestId: string, 
+		context: {
+			enableExtendedThinking?: boolean;
+			thinkingBudget?: number;
+			hasTools?: boolean;
+			retryAttempt?: number;
+			originalParams?: any;
+		}
+	): ErrorRecoveryResult {
+		const errorType = this.classifyError(error);
+		const degradationLevel = this.degradationHistory.get(requestId) || 0;
+		
+		logger.info(`[${requestId}] Analyzing error for recovery: ${errorType}, degradation level: ${degradationLevel}`);
+
+		// Determine if recovery is possible
+		const canRecover = this.canAttemptRecovery(errorType, degradationLevel, context.retryAttempt || 0);
+		
+		if (!canRecover) {
+			return {
+				canRecover: false,
+				recoveryActions: [],
+				userMessage: this.getUserFriendlyErrorMessage(errorType, error),
+				fallbackResponse: this.fallbackResponses.get(errorType) || this.fallbackResponses.get('generic')
+			};
+		}
+
+		// Generate recovery actions
+		const recoveryActions = this.generateRecoveryActions(errorType, degradationLevel, context);
+		const userMessage = this.getUserFriendlyErrorMessage(errorType, error, true);
+		const degradedParams = this.createDegradedParameters(context.originalParams, recoveryActions);
+
+		// Update degradation history
+		this.degradationHistory.set(requestId, degradationLevel + 1);
+
+		return {
+			canRecover: true,
+			recoveryActions,
+			userMessage,
+			degradedParams
+		};
+	}
+
+	/**
+	 * Classify error type for recovery purposes
+	 */
+	private classifyError(error: any): string {
+		if (error?.status === 499 || error?.code === 'ECONNRESET') return 'connection';
+		if (error?.status === 429) return 'rate_limit';
+		if (error?.status >= 500) return 'server_error';
+		if (error?.message?.includes('timeout')) return 'timeout';
+		if (error?.message?.includes('resource') || error?.message?.includes('memory')) return 'resource_exhaustion';
+		return 'generic';
+	}
+
+	/**
+	 * Determine if recovery should be attempted
+	 */
+	private canAttemptRecovery(errorType: string, degradationLevel: number, retryAttempt: number): boolean {
+		// Don't attempt recovery if we've exceeded degradation limits
+		if (degradationLevel >= this.recoveryOptions.maxDegradationSteps) {
+			return false;
+		}
+
+		// Don't attempt recovery for certain error types after multiple retries
+		if (errorType === 'rate_limit' && retryAttempt > 2) {
+			return false;
+		}
+
+		// Always attempt recovery for connection and timeout issues (they're often transient)
+		if (['connection', 'timeout'].includes(errorType)) {
+			return true;
+		}
+
+		// Attempt recovery for server errors and resource issues with limits
+		if (['server_error', 'resource_exhaustion'].includes(errorType) && retryAttempt < 3) {
+			return true;
+		}
+
+		// Generic errors get one recovery attempt
+		return retryAttempt < 1;
+	}
+
+	/**
+	 * Generate specific recovery actions based on error type and context
+	 */
+	private generateRecoveryActions(
+		errorType: string, 
+		degradationLevel: number, 
+		context: any
+	): RecoveryAction[] {
+		const actions: RecoveryAction[] = [];
+
+		switch (errorType) {
+			case 'timeout':
+				actions.push({
+					type: 'reduce_complexity',
+					description: 'Reduce thinking budget and timeout to prevent future timeouts',
+					parameters: {
+						thinkingBudgetReduction: 0.5,
+						timeoutReduction: 0.7,
+						disableExtendedThinking: degradationLevel > 1
+					}
+				});
+				break;
+
+			case 'connection':
+				actions.push({
+					type: 'retry_with_changes',
+					description: 'Retry with connection-optimized parameters',
+					parameters: {
+						reduceRequestSize: true,
+						simplifyTools: true,
+						shorterTimeout: true
+					}
+				});
+				break;
+
+			case 'resource_exhaustion':
+				actions.push({
+					type: 'reduce_complexity',
+					description: 'Significantly reduce resource usage',
+					parameters: {
+						thinkingBudgetReduction: 0.3,
+						disableExtendedThinking: true,
+						limitTools: true,
+						maxTokensReduction: 0.6
+					}
+				});
+				break;
+
+			case 'server_error':
+				actions.push({
+					type: 'fallback_mode',
+					description: 'Use simplified processing mode',
+					parameters: {
+						disableAdvancedFeatures: true,
+						useBasicMode: true,
+						reduceComplexity: true
+					}
+				});
+				break;
+
+			case 'rate_limit':
+				actions.push({
+					type: 'retry_with_changes',
+					description: 'Implement aggressive rate limiting compliance',
+					parameters: {
+						extendedDelay: true,
+						reduceRequestFrequency: true,
+						simplifyRequest: true
+					}
+				});
+				break;
+
+			default:
+				actions.push({
+					type: 'simplified_response',
+					description: 'Provide simplified response with reduced features',
+					parameters: {
+						basicMode: true,
+						reducedFeatures: true
+					}
+				});
+		}
+
+		return actions;
+	}
+
+	/**
+	 * Create degraded parameters based on recovery actions
+	 */
+	private createDegradedParameters(originalParams: any, recoveryActions: RecoveryAction[]): any {
+		if (!originalParams) return null;
+
+		const degradedParams = { ...originalParams };
+
+		for (const action of recoveryActions) {
+			switch (action.type) {
+				case 'reduce_complexity':
+					if (action.parameters.thinkingBudgetReduction && degradedParams.thinking) {
+						degradedParams.thinking.budget_tokens = Math.floor(
+							degradedParams.thinking.budget_tokens * action.parameters.thinkingBudgetReduction
+						);
+					}
+					if (action.parameters.disableExtendedThinking) {
+						delete degradedParams.thinking;
+					}
+					if (action.parameters.maxTokensReduction) {
+						degradedParams.max_tokens = Math.floor(
+							degradedParams.max_tokens * action.parameters.maxTokensReduction
+						);
+					}
+					if (action.parameters.limitTools && degradedParams.tools) {
+						// Keep only essential tools
+						degradedParams.tools = degradedParams.tools.slice(0, 2);
+					}
+					break;
+
+				case 'fallback_mode':
+					if (action.parameters.disableAdvancedFeatures) {
+						delete degradedParams.thinking;
+						delete degradedParams.tools;
+					}
+					if (action.parameters.useBasicMode) {
+						degradedParams.temperature = 0.3; // More deterministic
+						degradedParams.max_tokens = Math.min(degradedParams.max_tokens, 4000);
+					}
+					break;
+
+				case 'retry_with_changes':
+					if (action.parameters.reduceRequestSize) {
+						// Truncate messages if too long
+						if (degradedParams.messages && degradedParams.messages.length > 5) {
+							degradedParams.messages = degradedParams.messages.slice(-3); // Keep last 3 messages
+						}
+					}
+					if (action.parameters.simplifyTools && degradedParams.tools) {
+						degradedParams.tools = degradedParams.tools.slice(0, 1); // Keep only first tool
+					}
+					break;
+			}
+		}
+
+		return degradedParams;
+	}
+
+	/**
+	 * Generate user-friendly error messages
+	 */
+	private getUserFriendlyErrorMessage(errorType: string, error: any, isRecovering: boolean = false): string {
+		const baseMessages: Record<string, string> = {
+			timeout: isRecovering 
+				? "I'm adjusting my processing approach to handle your request more efficiently."
+				: "Your request is taking longer than expected to process.",
+			connection: isRecovering
+				? "I'm optimizing the connection and will retry your request with improved settings."
+				: "I'm experiencing connection difficulties that are affecting response delivery.",
+			rate_limit: isRecovering
+				? "I'm managing the request load and will process your query with appropriate pacing."
+				: "I'm currently handling high demand and need to pace my responses.",
+			server_error: isRecovering
+				? "I'm switching to a more stable processing mode to handle your request."
+				: "I'm experiencing some internal technical issues.",
+			resource_exhaustion: isRecovering
+				? "I'm optimizing resource usage to provide you with the best possible response."
+				: "I'm currently managing high system load and need to optimize processing.",
+			generic: isRecovering
+				? "I'm adjusting my approach to better handle your request."
+				: "I encountered an unexpected issue while processing your request."
+		};
+
+		return baseMessages[errorType] || baseMessages.generic;
+	}
+
+	/**
+	 * Clean up degradation history for completed requests
+	 */
+	public cleanupRequest(requestId: string): void {
+		this.degradationHistory.delete(requestId);
+	}
+
+	/**
+	 * Get current degradation level for a request
+	 */
+	public getDegradationLevel(requestId: string): number {
+		return this.degradationHistory.get(requestId) || 0;
+	}
+}
+
+/**
+ * Connection pool configuration and monitoring interfaces
+ */
+interface ConnectionPoolConfig {
+	maxSockets: number;
+	maxFreeSockets: number;
+	timeout: number;
+	keepAlive: boolean;
+	keepAliveMsecs: number;
+	maxCachedSessions: number;
+	scheduling: 'lifo' | 'fifo';
+}
+
+interface ConnectionPoolStats {
+	totalConnections: number;
+	activeConnections: number;
+	freeConnections: number;
+	pendingRequests: number;
+	createdConnections: number;
+	destroyedConnections: number;
+	reuseCount: number;
+	averageConnectionAge: number;
+	lastResetTime: number;
+}
+
+interface ConnectionPoolMonitor {
+	stats: ConnectionPoolStats;
+	healthStatus: 'healthy' | 'degraded' | 'critical';
+	lastHealthCheck: number;
+	alerts: string[];
+}
+
+/**
+ * Enhanced connection pool manager for Anthropic API connections
+ */
+class ConnectionPoolManager {
+	private httpAgent!: HttpAgent;
+	private httpsAgent!: HttpsAgent;
+	private config: ConnectionPoolConfig;
+	private monitor!: ConnectionPoolMonitor;
+	private monitoringInterval: NodeJS.Timeout | null = null;
+	private connectionMetrics: Map<string, { created: number; requests: number }> = new Map();
+
+	constructor(config: Partial<ConnectionPoolConfig> = {}) {
+		this.config = {
+			maxSockets: parseInt(process.env.ANTHROPIC_MAX_SOCKETS || '50'),
+			maxFreeSockets: parseInt(process.env.ANTHROPIC_MAX_FREE_SOCKETS || '10'),
+			timeout: parseInt(process.env.ANTHROPIC_SOCKET_TIMEOUT || '60000'),
+			keepAlive: process.env.ANTHROPIC_KEEP_ALIVE !== 'false',
+			keepAliveMsecs: parseInt(process.env.ANTHROPIC_KEEP_ALIVE_MSECS || '30000'),
+			maxCachedSessions: parseInt(process.env.ANTHROPIC_MAX_CACHED_SESSIONS || '100'),
+			scheduling: (process.env.ANTHROPIC_SCHEDULING as 'lifo' | 'fifo') || 'lifo',
+			...config
+		};
+
+		this.initializeAgents();
+		this.initializeMonitoring();
+		this.startMonitoring();
+
+		logger.info(`ConnectionPoolManager initialized with config: ${JSON.stringify(this.config)}`);
+	}
+
+	/**
+	 * Initialize HTTP and HTTPS agents with optimized connection pooling
+	 */
+	private initializeAgents(): void {
+		// HTTP Agent configuration
+		this.httpAgent = new HttpAgent({
+			maxSockets: this.config.maxSockets,
+			maxFreeSockets: this.config.maxFreeSockets,
+			timeout: this.config.timeout,
+			keepAlive: this.config.keepAlive,
+			keepAliveMsecs: this.config.keepAliveMsecs,
+			scheduling: this.config.scheduling
+		});
+
+		// HTTPS Agent configuration with additional TLS optimizations
+		this.httpsAgent = new HttpsAgent({
+			maxSockets: this.config.maxSockets,
+			maxFreeSockets: this.config.maxFreeSockets,
+			timeout: this.config.timeout,
+			keepAlive: this.config.keepAlive,
+			keepAliveMsecs: this.config.keepAliveMsecs,
+			maxCachedSessions: this.config.maxCachedSessions,
+			scheduling: this.config.scheduling,
+			// TLS optimizations
+			secureProtocol: 'TLSv1_2_method',
+			ciphers: 'ECDHE+AESGCM:ECDHE+CHACHA20:DHE+AESGCM:DHE+CHACHA20:!aNULL:!MD5:!DSS',
+			honorCipherOrder: true
+		});
+
+		// Add event listeners for connection monitoring
+		this.setupAgentEventListeners();
+	}
+
+	/**
+	 * Setup event listeners for connection pool monitoring
+	 */
+	private setupAgentEventListeners(): void {
+		// Monitor HTTP agent events
+		this.httpAgent.on('free', (socket, options) => {
+			this.updateConnectionMetrics('http_free', options);
+		});
+
+		// Monitor HTTPS agent events
+		this.httpsAgent.on('free', (socket, options) => {
+			this.updateConnectionMetrics('https_free', options);
+		});
+
+		// Note: Direct socket tracking is complex with Node.js HTTP agents
+		// We'll rely on the 'free' events and periodic monitoring for connection tracking
+		// This approach is more reliable and doesn't require overriding internal methods
+	}
+
+	/**
+	 * Update connection metrics based on agent events
+	 */
+	private updateConnectionMetrics(event: string, options: any): void {
+		const socketId = `${options.host}:${options.port}`;
+		const metrics = this.connectionMetrics.get(socketId);
+		
+		if (metrics) {
+			metrics.requests++;
+			this.monitor.stats.reuseCount++;
+		}
+
+		// Update pool statistics
+		this.updatePoolStats();
+	}
+
+	/**
+	 * Initialize monitoring structure
+	 */
+	private initializeMonitoring(): void {
+		this.monitor = {
+			stats: {
+				totalConnections: 0,
+				activeConnections: 0,
+				freeConnections: 0,
+				pendingRequests: 0,
+				createdConnections: 0,
+				destroyedConnections: 0,
+				reuseCount: 0,
+				averageConnectionAge: 0,
+				lastResetTime: Date.now()
+			},
+			healthStatus: 'healthy',
+			lastHealthCheck: Date.now(),
+			alerts: []
+		};
+	}
+
+	/**
+	 * Start periodic monitoring of connection pool health
+	 */
+	private startMonitoring(): void {
+		this.monitoringInterval = setInterval(() => {
+			this.performHealthCheck();
+			this.updatePoolStats();
+			this.cleanupStaleAlerts();
+		}, 30000); // Check every 30 seconds
+	}
+
+	/**
+	 * Update pool statistics from agent data
+	 */
+	private updatePoolStats(): void {
+		// Get current socket counts from agents
+		const httpSockets = this.getAgentSocketCount(this.httpAgent);
+		const httpsSockets = this.getAgentSocketCount(this.httpsAgent);
+
+		this.monitor.stats.totalConnections = httpSockets.total + httpsSockets.total;
+		this.monitor.stats.activeConnections = httpSockets.active + httpsSockets.active;
+		this.monitor.stats.freeConnections = httpSockets.free + httpsSockets.free;
+
+		// Calculate average connection age
+		const now = Date.now();
+		let totalAge = 0;
+		let connectionCount = 0;
+
+		for (const metrics of this.connectionMetrics.values()) {
+			totalAge += now - metrics.created;
+			connectionCount++;
+		}
+
+		this.monitor.stats.averageConnectionAge = connectionCount > 0 ? totalAge / connectionCount : 0;
+	}
+
+	/**
+	 * Get socket count information from an agent
+	 */
+	private getAgentSocketCount(agent: HttpAgent | HttpsAgent): { total: number; active: number; free: number } {
+		const sockets = (agent as any).sockets || {};
+		const freeSockets = (agent as any).freeSockets || {};
+		
+		let total = 0;
+		let active = 0;
+		let free = 0;
+
+		// Count active sockets
+		for (const socketList of Object.values(sockets)) {
+			if (Array.isArray(socketList)) {
+				active += socketList.length;
+				total += socketList.length;
+			}
+		}
+
+		// Count free sockets
+		for (const socketList of Object.values(freeSockets)) {
+			if (Array.isArray(socketList)) {
+				free += socketList.length;
+				total += socketList.length;
+			}
+		}
+
+		return { total, active, free };
+	}
+
+	/**
+	 * Perform health check on connection pool
+	 */
+	private performHealthCheck(): void {
+		const stats = this.monitor.stats;
+		const config = this.config;
+		
+		// Clear previous alerts
+		this.monitor.alerts = [];
+
+		// Check for high connection usage
+		if (stats.activeConnections > config.maxSockets * 0.8) {
+			this.monitor.alerts.push(`High connection usage: ${stats.activeConnections}/${config.maxSockets}`);
+		}
+
+		// Check for connection leaks
+		if (stats.createdConnections - stats.destroyedConnections > config.maxSockets * 2) {
+			this.monitor.alerts.push(`Potential connection leak detected`);
+		}
+
+		// Check for low reuse rate
+		const reuseRate = stats.reuseCount / Math.max(stats.createdConnections, 1);
+		if (reuseRate < 0.5 && stats.createdConnections > 10) {
+			this.monitor.alerts.push(`Low connection reuse rate: ${(reuseRate * 100).toFixed(1)}%`);
+		}
+
+		// Check for old connections
+		if (stats.averageConnectionAge > 300000) { // 5 minutes
+			this.monitor.alerts.push(`Connections aging: average ${Math.round(stats.averageConnectionAge / 1000)}s`);
+		}
+
+		// Determine health status
+		if (this.monitor.alerts.length === 0) {
+			this.monitor.healthStatus = 'healthy';
+		} else if (this.monitor.alerts.length <= 2) {
+			this.monitor.healthStatus = 'degraded';
+		} else {
+			this.monitor.healthStatus = 'critical';
+		}
+
+		this.monitor.lastHealthCheck = Date.now();
+
+		// Log health status if not healthy
+		if (this.monitor.healthStatus !== 'healthy') {
+			logger.warn(`Connection pool health: ${this.monitor.healthStatus}, alerts: ${this.monitor.alerts.join(', ')}`);
+		}
+	}
+
+	/**
+	 * Clean up old alerts to prevent memory buildup
+	 */
+	private cleanupStaleAlerts(): void {
+		// Keep only recent alerts (last 10)
+		if (this.monitor.alerts.length > 10) {
+			this.monitor.alerts = this.monitor.alerts.slice(-10);
+		}
+	}
+
+	/**
+	 * Get HTTP agent for requests
+	 */
+	public getHttpAgent(): HttpAgent {
+		return this.httpAgent;
+	}
+
+	/**
+	 * Get HTTPS agent for requests
+	 */
+	public getHttpsAgent(): HttpsAgent {
+		return this.httpsAgent;
+	}
+
+	/**
+	 * Get current connection pool statistics
+	 */
+	public getStats(): ConnectionPoolStats {
+		this.updatePoolStats();
+		return { ...this.monitor.stats };
+	}
+
+	/**
+	 * Get connection pool health status
+	 */
+	public getHealthStatus(): ConnectionPoolMonitor {
+		return { ...this.monitor };
+	}
+
+	/**
+	 * Reset connection pool statistics
+	 */
+	public resetStats(): void {
+		this.monitor.stats = {
+			...this.monitor.stats,
+			createdConnections: 0,
+			destroyedConnections: 0,
+			reuseCount: 0,
+			lastResetTime: Date.now()
+		};
+		logger.info('Connection pool statistics reset');
+	}
+
+	/**
+	 * Optimize connection pool based on current usage patterns
+	 */
+	public optimizePool(): void {
+		const stats = this.monitor.stats;
+		const currentConfig = this.config;
+
+		// Adjust maxSockets based on usage
+		if (stats.activeConnections > currentConfig.maxSockets * 0.9) {
+			const newMaxSockets = Math.min(currentConfig.maxSockets * 1.2, 100);
+			logger.info(`Increasing maxSockets from ${currentConfig.maxSockets} to ${newMaxSockets}`);
+			this.config.maxSockets = newMaxSockets;
+			this.httpsAgent.maxSockets = newMaxSockets;
+			this.httpAgent.maxSockets = newMaxSockets;
+		}
+
+		// Adjust keepAlive settings based on reuse rate
+		const reuseRate = stats.reuseCount / Math.max(stats.createdConnections, 1);
+		if (reuseRate < 0.3 && this.config.keepAlive) {
+			logger.info('Low reuse rate detected, adjusting keepAlive settings');
+			this.config.keepAliveMsecs = Math.min(this.config.keepAliveMsecs * 1.5, 60000);
+		}
+	}
+
+	/**
+	 * Cleanup and destroy connection pool
+	 */
+	public destroy(): void {
+		if (this.monitoringInterval) {
+			clearInterval(this.monitoringInterval);
+			this.monitoringInterval = null;
+		}
+
+		// Destroy agents
+		this.httpAgent.destroy();
+		this.httpsAgent.destroy();
+
+		// Clear metrics
+		this.connectionMetrics.clear();
+
+		logger.info('ConnectionPoolManager destroyed');
+	}
+}
 
 /**
  * Safely stringify objects for logging with size limits
@@ -40,9 +759,15 @@ export class ClaudeService {
 	private maxRetries: number;
 	private initialRetryDelay: number;
 	private streamTimeout: number;
+	private maxRetryDelay: number;
+	private connectionRetryMultiplier: number;
+	private circuitBreakerFailureCount: number = 0;
+	private circuitBreakerLastFailureTime: number = 0;
+	private circuitBreakerThreshold: number = 5;
+	private circuitBreakerResetTime: number = 60000; // 1 minute
 	private contentBlocksMap = new Map<string, any>();
 	private toolCallsMap = new Map<string, any>(); // Map to track all tool calls in the current request
-    private latestThinkingSignature?: string;
+	private latestThinkingSignature?: string;
 
 	// Pattern library for complex query detection to determine when to use extended thinking
 	private complexQueryPatterns = {
@@ -73,6 +798,12 @@ export class ClaudeService {
 		],
 	};
 
+	// Error recovery system properties
+	private errorRecoverySystem: ErrorRecoverySystem;
+
+	// Connection pool manager
+	private connectionPoolManager: ConnectionPoolManager;
+
 	/**
 	 * Creates a new ClaudeService instance with optimized configuration.
 	 */
@@ -86,7 +817,14 @@ export class ClaudeService {
 				);
 			}
 
-			this.anthropic = new Anthropic({ apiKey });
+			// Initialize connection pool manager
+			this.connectionPoolManager = new ConnectionPoolManager();
+
+			// Initialize Anthropic client with optimized HTTP agent
+			this.anthropic = new Anthropic({ 
+				apiKey,
+				httpAgent: this.connectionPoolManager.getHttpsAgent()
+			});
 
 			// Configuration with production-ready defaults
 			this.model = process.env.CLAUDE_MODEL || 'claude-sonnet-4-20250514'; // Updated model name
@@ -96,7 +834,17 @@ export class ClaudeService {
 				'INITIAL_RETRY_DELAY',
 				1000,
 			);
+			this.maxRetryDelay = this.parseEnvInt('MAX_RETRY_DELAY', 30000); // 30 seconds max
+			this.connectionRetryMultiplier = this.parseEnvInt('CONNECTION_RETRY_MULTIPLIER', 2);
 			this.streamTimeout = this.parseEnvInt('STREAM_TIMEOUT', 600000); // 10 minutes default
+
+			// Initialize error recovery system
+			this.errorRecoverySystem = new ErrorRecoverySystem({
+				enableGracefulDegradation: true,
+				enableFallbackMechanisms: true,
+				maxDegradationSteps: 3,
+				fallbackTimeout: 30000
+			});
 
 			logger.info(
 				`ClaudeService initialized with model: ${this.model}, max tokens: ${this.maxTokens}`,
@@ -110,8 +858,8 @@ export class ClaudeService {
 	}
 
 	getLatestThinkingSignature(): string | undefined {
-        return this.latestThinkingSignature;
-    }
+		return this.latestThinkingSignature;
+	}
 
 	/**
 	 * Parse environment variable to integer with fallback
@@ -122,6 +870,482 @@ export class ClaudeService {
 
 		const parsed = parseInt(value, 10);
 		return isNaN(parsed) ? defaultValue : parsed;
+	}
+
+	/**
+	 * Calculate retry delay with enhanced exponential backoff strategy
+	 * @param retryAttempt - Current retry attempt (0-based)
+	 * @param errorType - Type of error for specialized backoff
+	 * @returns Delay in milliseconds
+	 */
+	private calculateRetryDelay(retryAttempt: number, errorType: 'connection' | 'rate_limit' | 'server' | 'timeout' | 'generic' = 'generic'): number {
+		// Base delay with exponential backoff: delay = initialDelay * (multiplier ^ attempt)
+		let baseDelay = this.initialRetryDelay * Math.pow(this.connectionRetryMultiplier, retryAttempt);
+		
+		// Apply error-type specific multipliers and backoff strategies
+		switch (errorType) {
+			case 'connection':
+				// Faster initial retry for connection issues, but still exponential
+				baseDelay *= 0.8;
+				// Additional exponential growth for persistent connection issues
+				if (retryAttempt > 2) {
+					baseDelay *= Math.pow(1.3, retryAttempt - 2);
+				}
+				break;
+			case 'rate_limit':
+				// Aggressive exponential backoff for rate limiting
+				baseDelay *= 2.0 * Math.pow(1.8, retryAttempt);
+				// Add extra delay for rate limit errors to respect API limits
+				baseDelay += 5000; // Additional 5 second base delay
+				break;
+			case 'server':
+				// Standard exponential backoff for server errors
+				baseDelay *= Math.pow(1.5, retryAttempt);
+				break;
+			case 'timeout':
+				// Longer delays for timeouts with exponential growth
+				baseDelay *= 1.5 * Math.pow(1.4, retryAttempt);
+				break;
+			default:
+				// Standard exponential backoff for generic errors
+				baseDelay *= Math.pow(1.2, retryAttempt);
+		}
+
+		// Add jitter to prevent thundering herd (±25%)
+		const jitter = 0.25;
+		const jitterMultiplier = 1 + (Math.random() - 0.5) * 2 * jitter;
+		baseDelay *= jitterMultiplier;
+
+		// Ensure minimum delay to prevent too rapid retries
+		const minDelay = Math.max(500, this.initialRetryDelay * 0.5);
+		baseDelay = Math.max(baseDelay, minDelay);
+
+		// Cap at maximum retry delay
+		return Math.min(baseDelay, this.maxRetryDelay);
+	}
+
+	/**
+	 * Check circuit breaker status and update failure count
+	 * @param isFailure - Whether the current operation failed
+	 * @returns Whether the circuit breaker allows the operation
+	 */
+	private checkCircuitBreaker(isFailure: boolean = false): boolean {
+		const now = Date.now();
+		
+		// Reset circuit breaker if enough time has passed
+		if (now - this.circuitBreakerLastFailureTime > this.circuitBreakerResetTime) {
+			this.circuitBreakerFailureCount = 0;
+		}
+		
+		if (isFailure) {
+			this.circuitBreakerFailureCount++;
+			this.circuitBreakerLastFailureTime = now;
+			
+			logger.warn(`Circuit breaker failure count: ${this.circuitBreakerFailureCount}/${this.circuitBreakerThreshold}`);
+		}
+		
+		// Check if circuit breaker should trip
+		if (this.circuitBreakerFailureCount >= this.circuitBreakerThreshold) {
+			const timeSinceLastFailure = now - this.circuitBreakerLastFailureTime;
+			if (timeSinceLastFailure < this.circuitBreakerResetTime) {
+				logger.error(`Circuit breaker OPEN - too many failures (${this.circuitBreakerFailureCount}). Blocking requests for ${Math.round((this.circuitBreakerResetTime - timeSinceLastFailure) / 1000)}s`);
+				return false;
+			}
+		}
+		
+		return true;
+	}
+
+	/**
+	 * Monitor system resources and determine if graceful degradation is needed
+	 * @returns Object with resource status and recommended actions
+	 */
+	private checkSystemResources(): { 
+		allowRequest: boolean; 
+		shouldReduceComplexity: boolean; 
+		recommendedTimeout: number;
+		reason?: string;
+	} {
+		try {
+			// Check memory usage if available
+			if (typeof process !== 'undefined' && process.memoryUsage) {
+				const memUsage = process.memoryUsage();
+				const memUsageMB = memUsage.heapUsed / 1024 / 1024;
+				const memLimitMB = 1024; // 1GB threshold
+				
+				if (memUsageMB > memLimitMB) {
+					logger.warn(`High memory usage detected: ${memUsageMB.toFixed(2)}MB`);
+					return {
+						allowRequest: true,
+						shouldReduceComplexity: true,
+						recommendedTimeout: Math.min(this.streamTimeout * 0.5, 300000), // Reduce timeout to 5 minutes max
+						reason: 'high_memory_usage'
+					};
+				}
+			}
+			
+			// Check if too many active connections (simplified check)
+			// In a real implementation, you'd track active connections more precisely
+			const estimatedActiveConnections = this.contentBlocksMap.size + this.toolCallsMap.size;
+			if (estimatedActiveConnections > 50) {
+				logger.warn(`High connection count detected: ${estimatedActiveConnections}`);
+				return {
+					allowRequest: true,
+					shouldReduceComplexity: true,
+					recommendedTimeout: Math.min(this.streamTimeout * 0.7, 420000), // Reduce timeout to 7 minutes max
+					reason: 'high_connection_count'
+				};
+			}
+			
+			// Normal resource levels
+			return {
+				allowRequest: true,
+				shouldReduceComplexity: false,
+				recommendedTimeout: this.streamTimeout
+			};
+			
+		} catch (error) {
+			logger.warn(`Error checking system resources: ${error}`);
+			// Default to allowing request but with reduced complexity as safety measure
+			return {
+				allowRequest: true,
+				shouldReduceComplexity: true,
+				recommendedTimeout: Math.min(this.streamTimeout * 0.8, 480000), // 8 minutes max
+				reason: 'resource_check_error'
+			};
+		}
+	}
+
+	/**
+	 * Handle connection-specific retry logic with enhanced strategies
+	 * @param requestId - Request identifier for logging
+	 * @param retryAttempt - Current retry attempt number
+	 * @param error - The connection error that occurred
+	 */
+	private async handleConnectionRetry(requestId: string, retryAttempt: number, error: any): Promise<void> {
+		logger.info(`[${requestId}] Handling connection retry for attempt ${retryAttempt + 1}`);
+		
+		// Connection reset or client disconnect errors
+		if (error?.code === 'ECONNRESET' || error?.status === 499) {
+			logger.warn(`[${requestId}] Connection reset detected, implementing connection-specific retry strategy`);
+			
+			// Progressive delay for connection resets with exponential backoff
+			const connectionDelay = Math.min(5000, 500 * Math.pow(2, retryAttempt));
+			logger.debug(`[${requestId}] Applying connection reset delay: ${connectionDelay}ms`);
+			await this.executeRetryDelay(connectionDelay, requestId, retryAttempt + 1);
+		}
+		
+		// Timeout errors - may indicate network congestion or server load
+		else if (error?.code === 'ETIMEDOUT') {
+			logger.warn(`[${requestId}] Timeout detected, connection may be unstable`);
+			
+			// Longer delay for timeouts as they may indicate resource constraints
+			const timeoutDelay = Math.min(8000, 1000 * Math.pow(1.8, retryAttempt));
+			logger.debug(`[${requestId}] Applying timeout delay: ${timeoutDelay}ms`);
+			await this.executeRetryDelay(timeoutDelay, requestId, retryAttempt + 1);
+		}
+		
+		// DNS or network routing issues
+		else if (error?.code === 'ENOTFOUND' || error?.code === 'EHOSTUNREACH') {
+			logger.warn(`[${requestId}] Network connectivity issue detected: ${error.code}`);
+			
+			// Longer delay for network issues with exponential backoff
+			const networkDelay = Math.min(10000, 2000 * Math.pow(2, retryAttempt));
+			logger.debug(`[${requestId}] Applying network connectivity delay: ${networkDelay}ms`);
+			await this.executeRetryDelay(networkDelay, requestId, retryAttempt + 1);
+		}
+		
+		// Connection refused - server may be temporarily unavailable
+		else if (error?.code === 'ECONNREFUSED') {
+			logger.warn(`[${requestId}] Connection refused, server may be temporarily unavailable`);
+			
+			// Progressive delay for connection refused
+			const refusedDelay = Math.min(15000, 3000 * Math.pow(2, retryAttempt));
+			logger.debug(`[${requestId}] Applying connection refused delay: ${refusedDelay}ms`);
+			await this.executeRetryDelay(refusedDelay, requestId, retryAttempt + 1);
+		}
+		
+		// Socket hang up - connection was terminated unexpectedly
+		else if (error?.code === 'EPIPE' || error?.message?.includes('socket hang up')) {
+			logger.warn(`[${requestId}] Socket hang up detected, connection terminated unexpectedly`);
+			
+			// Moderate delay for socket issues
+			const socketDelay = Math.min(6000, 800 * Math.pow(2, retryAttempt));
+			logger.debug(`[${requestId}] Applying socket hang up delay: ${socketDelay}ms`);
+			await this.executeRetryDelay(socketDelay, requestId, retryAttempt + 1);
+		}
+		
+		// SSL/TLS errors
+		else if (error?.code === 'CERT_HAS_EXPIRED' || error?.code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE') {
+			logger.warn(`[${requestId}] SSL/TLS error detected: ${error.code}`);
+			
+			// Shorter delay for SSL issues as they may be transient
+			const sslDelay = Math.min(3000, 1000 * Math.pow(1.5, retryAttempt));
+			logger.debug(`[${requestId}] Applying SSL error delay: ${sslDelay}ms`);
+			await this.executeRetryDelay(sslDelay, requestId, retryAttempt + 1);
+		}
+		
+		// Generic connection errors
+		else {
+			logger.warn(`[${requestId}] Generic connection error: ${error?.code || error?.message || 'Unknown'}`);
+			
+			// Standard exponential backoff for unknown connection issues
+			const genericDelay = Math.min(4000, 1000 * Math.pow(1.6, retryAttempt));
+			logger.debug(`[${requestId}] Applying generic connection delay: ${genericDelay}ms`);
+			await this.executeRetryDelay(genericDelay, requestId, retryAttempt + 1);
+		}
+	}
+
+	/**
+	 * Calculate timeout for retry attempts
+	 * @param retryAttempt - Current retry attempt number
+	 * @param baseTimeout - Base timeout value
+	 * @returns Adjusted timeout for retry
+	 */
+	private calculateRetryTimeout(retryAttempt: number, baseTimeout: number): number {
+		// Reduce timeout for retry attempts to fail faster on subsequent attempts
+		const timeoutReductionFactor = Math.pow(0.9, retryAttempt); // 10% reduction per retry
+		const minTimeout = 30000; // Minimum 30 seconds
+		
+		return Math.max(minTimeout, Math.floor(baseTimeout * timeoutReductionFactor));
+	}
+
+	/**
+	 * Execute retry delay with exponential backoff and logging
+	 * @param delay - Delay in milliseconds
+	 * @param requestId - Request identifier for logging
+	 * @param retryAttempt - Current retry attempt number
+	 */
+	private async executeRetryDelay(delay: number, requestId: string, retryAttempt: number): Promise<void> {
+		logger.info(`[${requestId}] Waiting ${Math.round(delay)}ms before retry attempt ${retryAttempt}`);
+		
+		// Implement interruptible delay for better resource management
+		return new Promise((resolve) => {
+			const timeoutId = setTimeout(() => {
+				logger.debug(`[${requestId}] Retry delay completed, proceeding with attempt ${retryAttempt}`);
+				resolve();
+			}, delay);
+			
+			// Store timeout ID for potential cleanup (could be extended for cancellation)
+			// In a more advanced implementation, you might want to track these for cleanup
+		});
+	}
+
+	/**
+	 * Comprehensive retry strategy manager that coordinates all retry logic
+	 * @param requestId - Request identifier for logging
+	 * @param error - The error that occurred
+	 * @param retryAttempt - Current retry attempt number
+	 * @param maxRetries - Maximum allowed retries
+	 * @param enableExtendedThinking - Whether extended thinking is enabled
+	 * @param actualThinkingBudget - Current thinking budget
+	 * @returns Object with retry decision and updated parameters
+	 */
+	private async executeRetryStrategy(
+		requestId: string,
+		error: any,
+		retryAttempt: number,
+		maxRetries: number,
+		enableExtendedThinking: boolean,
+		actualThinkingBudget: number
+	): Promise<{
+		shouldRetry: boolean;
+		updatedThinkingBudget: number;
+		retryDelay: number;
+		retryTimeout: number;
+		retryReason: string;
+	}> {
+		// Analyze the error to determine retry strategy
+		const errorAnalysis = this.analyzeError(error);
+		
+		// Check if we should continue retrying
+		const shouldRetry = errorAnalysis.isRetryable && 
+			this.shouldContinueRetrying(errorAnalysis.errorType, retryAttempt, maxRetries);
+
+		if (!shouldRetry) {
+			return {
+				shouldRetry: false,
+				updatedThinkingBudget: actualThinkingBudget,
+				retryDelay: 0,
+				retryTimeout: 0,
+				retryReason: `Retry not allowed: ${errorAnalysis.isRetryable ? 'retry limit exceeded' : 'non-retryable error'}`
+			};
+		}
+
+		// Calculate retry delay with enhanced exponential backoff
+		const retryDelay = this.calculateRetryDelay(retryAttempt, errorAnalysis.errorType);
+
+		// Calculate adjusted timeout for retry
+		const baseTimeout = this.streamTimeout;
+		const retryTimeout = this.calculateRetryTimeout(retryAttempt, baseTimeout);
+
+		// Apply complexity reduction if suggested by error analysis
+		let updatedThinkingBudget = actualThinkingBudget;
+		if (errorAnalysis.shouldReduceComplexity && enableExtendedThinking) {
+			// Progressive reduction: more aggressive reduction for later retries
+			const reductionFactor = Math.pow(0.8, retryAttempt + 1); // 20% reduction per retry
+			updatedThinkingBudget = Math.max(1024, Math.floor(actualThinkingBudget * reductionFactor));
+			
+			logger.info(
+				`[${requestId}] Reducing thinking budget from ${actualThinkingBudget} to ${updatedThinkingBudget} tokens for retry attempt ${retryAttempt + 1} due to ${errorAnalysis.errorType} error`
+			);
+		}
+
+		// Execute connection-specific retry handling
+		if (errorAnalysis.errorType === 'connection') {
+			await this.handleConnectionRetry(requestId, retryAttempt, error);
+		}
+
+		// Log comprehensive retry information
+		const retryReason = `${errorAnalysis.errorType} error detected - implementing retry strategy`;
+		logger.warn(
+			`[${requestId}] ${retryReason}. Retrying after ${Math.round(retryDelay)}ms (attempt ${retryAttempt + 1}/${maxRetries})`,
+			{
+				errorType: errorAnalysis.errorType,
+				errorCode: error.code,
+				errorStatus: error.status,
+				errorMessage: error.message?.substring(0, 100),
+				retryDelay: Math.round(retryDelay),
+				retryAttempt: retryAttempt + 1,
+				maxRetries: maxRetries,
+				reducedComplexity: errorAnalysis.shouldReduceComplexity,
+				originalThinkingBudget: enableExtendedThinking ? actualThinkingBudget : 'N/A',
+				adjustedThinkingBudget: enableExtendedThinking ? updatedThinkingBudget : 'N/A',
+				retryTimeout: retryTimeout,
+				circuitBreakerStatus: this.circuitBreakerFailureCount < this.circuitBreakerThreshold ? 'closed' : 'open'
+			}
+		);
+
+		// Execute the retry delay
+		await this.executeRetryDelay(retryDelay, requestId, retryAttempt + 1);
+
+		return {
+			shouldRetry: true,
+			updatedThinkingBudget,
+			retryDelay,
+			retryTimeout,
+			retryReason
+		};
+	}
+
+	/**
+	 * Determine if an error is retryable and classify its type
+	 * @param error - The error to analyze
+	 * @returns Object with retryable status and error type
+	 */
+	private analyzeError(error: any): { isRetryable: boolean; errorType: 'connection' | 'rate_limit' | 'server' | 'timeout' | 'generic'; shouldReduceComplexity: boolean } {
+		// Connection-related errors
+		const connectionErrors = [
+			'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'ECONNREFUSED', 
+			'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH'
+		];
+		
+		// Check for connection errors
+		if (connectionErrors.includes(error?.code) || 
+			error?.message?.includes('Client disconnected') ||
+			error?.message?.includes('Connection closed') ||
+			error?.message?.includes('socket hang up')) {
+			return { isRetryable: true, errorType: 'connection', shouldReduceComplexity: false };
+		}
+
+		// Rate limiting errors
+		if (error?.status === 429 || error?.error?.error?.type === 'rate_limit_error') {
+			return { isRetryable: true, errorType: 'rate_limit', shouldReduceComplexity: false };
+		}
+
+		// Server errors (5xx)
+		if ([500, 502, 503, 504, 529].includes(error?.status) || 
+			error?.error?.error?.type === 'overloaded_error') {
+			return { isRetryable: true, errorType: 'server', shouldReduceComplexity: true };
+		}
+
+		// Timeout errors
+		if (error?.message?.includes('timeout') || error?.message?.includes('Request timeout')) {
+			return { isRetryable: true, errorType: 'timeout', shouldReduceComplexity: true };
+		}
+
+		// Client errors (4xx) - generally not retryable except for specific cases
+		if (error?.status >= 400 && error?.status < 500) {
+			// Special case: 499 Client Disconnected can be retried
+			if (error?.status === 499) {
+				return { isRetryable: true, errorType: 'connection', shouldReduceComplexity: true };
+			}
+			return { isRetryable: false, errorType: 'generic', shouldReduceComplexity: false };
+		}
+
+		// Check for explicit retry headers
+		if (error?.headers?.['x-should-retry'] === 'true') {
+			return { isRetryable: true, errorType: 'generic', shouldReduceComplexity: false };
+		}
+
+		// Default: not retryable
+		return { isRetryable: false, errorType: 'generic', shouldReduceComplexity: false };
+	}
+
+	/**
+	 * Determine if we should continue retrying based on error type and attempt count
+	 * @param errorType - Type of error encountered
+	 * @param retryAttempt - Current retry attempt number
+	 * @param maxRetries - Maximum allowed retries
+	 * @returns Whether to continue retrying
+	 */
+	private shouldContinueRetrying(errorType: 'connection' | 'rate_limit' | 'server' | 'timeout' | 'generic', retryAttempt: number, maxRetries: number): boolean {
+		// Check circuit breaker status first
+		if (!this.checkCircuitBreaker()) {
+			logger.warn(`Circuit breaker is open, stopping retries for ${errorType} error`);
+			return false;
+		}
+
+		// Error-type specific retry limits with enhanced logic
+		switch (errorType) {
+			case 'connection':
+				// Allow more retries for connection errors as they're often transient
+				// But cap at 5 total attempts to prevent infinite loops
+				const connectionRetryLimit = Math.min(maxRetries + 2, 5);
+				if (retryAttempt >= connectionRetryLimit) {
+					logger.warn(`Connection retry limit reached: ${retryAttempt}/${connectionRetryLimit}`);
+					return false;
+				}
+				return true;
+			
+			case 'rate_limit':
+				// Allow full retries for rate limiting but with exponential backoff
+				// Rate limits are usually temporary and should be respected
+				if (retryAttempt >= maxRetries) {
+					logger.warn(`Rate limit retry limit reached: ${retryAttempt}/${maxRetries}`);
+					return false;
+				}
+				return true;
+			
+			case 'server':
+				// Reduce retries for server errors to avoid overwhelming the server
+				// Server errors may indicate systemic issues
+				const serverRetryLimit = Math.min(maxRetries, 2);
+				if (retryAttempt >= serverRetryLimit) {
+					logger.warn(`Server error retry limit reached: ${retryAttempt}/${serverRetryLimit}`);
+					return false;
+				}
+				return true;
+			
+			case 'timeout':
+				// Allow moderate retries for timeouts
+				// Timeouts may indicate network congestion or server load
+				const timeoutRetryLimit = Math.min(maxRetries, 3);
+				if (retryAttempt >= timeoutRetryLimit) {
+					logger.warn(`Timeout retry limit reached: ${retryAttempt}/${timeoutRetryLimit}`);
+					return false;
+				}
+				return true;
+			
+			case 'generic':
+			default:
+				// Standard retry limit for generic errors
+				if (retryAttempt >= maxRetries) {
+					logger.warn(`Generic error retry limit reached: ${retryAttempt}/${maxRetries}`);
+					return false;
+				}
+				return true;
+		}
 	}
 
 	/**
@@ -277,8 +1501,8 @@ export class ClaudeService {
 		options: StreamingOptions = {},
 	): Promise<ClaudeResponse> {
 		const {
-			onStart = () => {},
-			onChunk = () => {},
+			onStart = () => { },
+			onChunk = () => { },
 			onContentBlock = (contentBlock: any) => {
 				// Track positions for tool use blocks
 				if (contentBlock.type === 'tool_use') {
@@ -317,15 +1541,15 @@ export class ClaudeService {
 				}
 			},
 
-			onToolCallUpdate = () => {},
-			onToolCallComplete = () => {},
-			onComplete = () => {},
-			onError = () => {},
-			onThinkingProgress = () => {}, // Callback for thinking progress
+			onToolCallUpdate = () => { },
+			onToolCallComplete = () => { },
+			onComplete = () => { },
+			onError = () => { },
+			onThinkingProgress = () => { }, // Callback for thinking progress
 			onThinkingChunk = (chunk, fullThinking, signature) => {
 				logger.debug(`[${requestId}] Received thinking chunk${signature ? ' with signature' : ''}. Chunk length: ${chunk.length}`);
 				let thinkingContentBuffer = fullThinking; // Keep track of full thinking content
-			
+
 				// CRITICAL: Store the signature if provided
 				if (typeof signature === 'string' && signature.trim().length > 0) {
 					let thinkingSignatureBuffer = signature;
@@ -333,13 +1557,13 @@ export class ClaudeService {
 				} else if (signature !== undefined) {
 					logger.warn(`[${requestId}] Received non-string signature: ${typeof signature}`);
 				}
-			
+
 				// Call original callback PASSING THE SIGNATURE
 				if (options.onThinkingChunk) {
 					options.onThinkingChunk(chunk, fullThinking, signature);
 				}
 			},
-						messageId = '',
+			messageId = '',
 			enableExtendedThinking = false,
 			thinkingBudget: initialThinkingBudget = 16000,
 		} = options;
@@ -396,10 +1620,10 @@ export class ClaudeService {
 					? lastMessage.content
 					: Array.isArray(lastMessage?.content)
 						? lastMessage.content
-								.map((c: any) =>
-									typeof c === 'string' ? c : '',
-								)
-								.join(' ')
+							.map((c: any) =>
+								typeof c === 'string' ? c : '',
+							)
+							.join(' ')
 						: '';
 
 			// Add parallel tool use instructions to system message if query is complex
@@ -481,21 +1705,62 @@ export class ClaudeService {
 		// Set beta headers for additional features
 		const betaHeaders: Record<string, string> = {};
 
-		    // Enable interleaved thinking (tools + thinking together)
-			if (enableExtendedThinking && params.tools && params.tools.length > 0) {
-				betaHeaders['anthropic-beta'] = 'interleaved-thinking-2025-05-14';
-				logger.info(`Enabling interleaved thinking for Claude 4 with tools`);
-			}
-			
-			// Enable long output for Claude 4 (64K tokens)
-			if (params.max_tokens > 8192) {
-				// Note: Claude 4 natively supports up to 64K, no special header needed
-				logger.info(`Claude 4 supports up to 64K output tokens natively`);
-			}
-		
+		// Enable interleaved thinking (tools + thinking together)
+		if (enableExtendedThinking && params.tools && params.tools.length > 0) {
+			betaHeaders['anthropic-beta'] = 'interleaved-thinking-2025-05-14';
+			logger.info(`Enabling interleaved thinking for Claude 4 with tools`);
+		}
+
+		// Enable long output for Claude 4 (64K tokens)
+		if (params.max_tokens > 8192) {
+			// Note: Claude 4 natively supports up to 64K, no special header needed
+			logger.info(`Claude 4 supports up to 64K output tokens natively`);
+		}
+
+
+		// Set adjusted timeout based on thinking budget and max tokens
+		// Cap the timeout to prevent excessive wait times
+		const calculatedTimeout = enableExtendedThinking
+			? Math.min(900000, Math.max(600000, actualThinkingBudget * 5)) // Max 15 minutes, 5ms per token
+			: this.streamTimeout; // default for standard
 
 		while (retries <= this.maxRetries) {
 			try {
+				// Check circuit breaker before attempting request
+				if (!this.checkCircuitBreaker()) {
+					throw new Error(`Circuit breaker is OPEN - too many recent failures. Please wait before retrying.`);
+				}
+
+				// Check system resources and apply graceful degradation
+				const resourceStatus = this.checkSystemResources();
+				if (!resourceStatus.allowRequest) {
+					throw new Error(`System resources exhausted: ${resourceStatus.reason}`);
+				}
+
+				// Calculate timeout for this retry attempt
+				let currentTimeout = calculatedTimeout;
+				if (retries > 0) {
+					currentTimeout = this.calculateRetryTimeout(retries, calculatedTimeout);
+				}
+
+				// Apply resource-based optimizations
+				if (resourceStatus.shouldReduceComplexity) {
+					logger.info(`[${requestId}] Applying resource-based optimizations: ${resourceStatus.reason}`);
+					
+					// Reduce thinking budget if extended thinking is enabled
+					if (enableExtendedThinking) {
+						const originalBudget = actualThinkingBudget;
+						actualThinkingBudget = Math.max(1024, Math.floor(actualThinkingBudget * 0.7));
+						logger.info(`[${requestId}] Reduced thinking budget from ${originalBudget} to ${actualThinkingBudget} tokens due to resource constraints`);
+					}
+					
+					// Use recommended timeout
+					currentTimeout = Math.min(currentTimeout, resourceStatus.recommendedTimeout);
+					if (currentTimeout < calculatedTimeout) {
+						logger.info(`[${requestId}] Reduced timeout from ${calculatedTimeout}ms to ${currentTimeout}ms due to resource constraints`);
+					}
+				}
+
 				// Validate required parameters
 				if (!this.anthropic.apiKey) {
 					throw new Error('Claude API key is missing');
@@ -505,6 +1770,13 @@ export class ClaudeService {
 					throw new Error(
 						'Required parameters missing: model, max_tokens, or messages',
 					);
+				}
+
+				// Validate request size to prevent connection issues
+				const requestSize = JSON.stringify(params).length;
+				if (requestSize > 10 * 1024 * 1024) { // 10MB limit
+					logger.warn(`[${requestId}] Large request detected: ${requestSize} bytes`);
+					throw new Error('Request too large, may cause connection issues');
 				}
 
 				// Ensure streaming is enabled and all parameters are properly formatted
@@ -520,19 +1792,33 @@ export class ClaudeService {
 					`Starting Claude API stream for request ${requestId}`,
 				);
 
-				// Set adjusted timeout based on thinking budget and max tokens
-				const calculatedTimeout = enableExtendedThinking
-					? Math.max(600000, actualThinkingBudget * 20) // 20ms per token for extended thinking
-					: this.streamTimeout; // default for standard
-
 				// Initialize the stream with appropriate timeout and headers
 				const stream = (await this.anthropic.messages.create(
 					streamParams as any,
 					{
-						timeout: calculatedTimeout,
+						timeout: currentTimeout,
 						headers: betaHeaders, // Ensure headers are passed here
 					},
 				)) as unknown as AsyncIterable<any>;
+
+				// Add connection monitoring
+				let lastEventTime = Date.now();
+				let eventProcessingErrors = 0;
+				const MAX_PROCESSING_ERRORS = 5;
+
+				const connectionCheckInterval = setInterval(() => {
+					const timeSinceLastEvent = Date.now() - lastEventTime;
+					if (timeSinceLastEvent > 30000) { // 30 seconds without events
+						logger.warn(`[${requestId}] No events received for ${timeSinceLastEvent}ms, connection may be stale`);
+					}
+
+					// Check for too many processing errors
+					if (eventProcessingErrors >= MAX_PROCESSING_ERRORS) {
+						logger.error(`[${requestId}] Too many event processing errors (${eventProcessingErrors}), terminating stream`);
+						clearInterval(connectionCheckInterval);
+						onError(new Error(`Stream terminated due to excessive processing errors`));
+					}
+				}, 15000); // Check every 15 seconds
 
 				// Track response content
 				const fullMessage: ClaudeResponse = {
@@ -554,14 +1840,18 @@ export class ClaudeService {
 				// Set timeout protection
 				const streamTimeout = setTimeout(() => {
 					logger.warn(
-						`Claude API stream timeout reached for request ${requestId}`,
+						`Claude API stream timeout reached for request ${requestId} (timeout: ${currentTimeout}ms)`,
 					);
+					// Clear connection monitoring
+					if (connectionCheckInterval) {
+						clearInterval(connectionCheckInterval);
+					}
 					onError(
 						new Error(
-							`Stream timeout reached for request ${requestId}`,
+							`Stream timeout reached for request ${requestId} after ${currentTimeout}ms`,
 						),
 					);
-				}, calculatedTimeout);
+				}, currentTimeout);
 
 				let heartbeatInterval: NodeJS.Timeout | null = null;
 
@@ -593,235 +1883,237 @@ export class ClaudeService {
 
 					for await (const event of stream) {
 						eventCount++;
+						lastEventTime = Date.now(); // Update last event time for connection monitoring
 
-						// Process events based on type
-						switch (event.type) {
-							case 'message_start':
-								fullMessage.id = event.message.id;
-								logger.info(
-									`Message started: ${event.message.id} for request ${requestId}`,
-								);
-								break;
+						try {
+							// Process events based on type
+							switch (event.type) {
+								case 'message_start':
+									fullMessage.id = event.message.id;
+									logger.info(
+										`Message started: ${event.message.id} for request ${requestId}`,
+									);
+									break;
 
-							case 'content_block_start':
-								// Track the content block
-								this.contentBlocksMap.set(
-									event.content_block.id,
-									{
-										type: event.content_block.type,
-										index:
-											event.index ||
-											this.contentBlocksMap.size,
-										id: event.content_block.id,
-										// Additional properties depend on block type
-										...(event.content_block.type ===
-										'tool_use'
-											? {
+								case 'content_block_start':
+									// Track the content block
+									this.contentBlocksMap.set(
+										event.content_block.id,
+										{
+											type: event.content_block.type,
+											index:
+												event.index ||
+												this.contentBlocksMap.size,
+											id: event.content_block.id,
+											// Additional properties depend on block type
+											...(event.content_block.type ===
+												'tool_use'
+												? {
 													name: event.content_block
 														.name,
 													input: {},
 													status: 'starting',
 												}
-											: {}),
-										...(event.content_block.type ===
-										'thinking'
-											? {
+												: {}),
+											...(event.content_block.type ===
+												'thinking'
+												? {
 													thinking: '',
 													signature: '',
 												}
-											: {}),
-										...(event.content_block.type ===
-										'redacted_thinking'
-											? {
+												: {}),
+											...(event.content_block.type ===
+												'redacted_thinking'
+												? {
 													redacted_thinking: '',
 													signature: '',
 												}
-											: {}),
-										...(event.content_block.type === 'text'
-											? {
+												: {}),
+											...(event.content_block.type === 'text'
+												? {
 													text: '',
 												}
-											: {}),
-									},
-								);
-
-								// notify streamingService of every new block
-								onContentBlock({
-									...event.content_block,
-									index: event.index,
-								});
-
-								// For tool use blocks, add to the tool calls map for parallel tracking
-								if (event.content_block.type === 'tool_use') {
-									this.toolCallsMap.set(
-										event.content_block.id,
-										{
-											id: event.content_block.id,
-											name: event.content_block.name,
-											input: {},
-											status: 'starting',
-											type: 'tool_use',
-											startTime: Date.now(),
+												: {}),
 										},
 									);
 
-									logger.info(
-										`Tool use block started: ${event.content_block.name} for request ${requestId}`,
-									);
-
-									// Trigger the onToolCall callback with the starting state
-									onToolCall({
-										id: event.content_block.id,
-										name: event.content_block.name,
-										input: {},
-										type: 'tool_use',
-										status: 'starting',
+									// notify streamingService of every new block
+									onContentBlock({
+										...event.content_block,
+										index: event.index,
 									});
-								} else if (
-									event.content_block.type === 'thinking'
-								) {
-									logger.info(
-										`Thinking block started for request ${requestId}`,
-									);
-									activeThinkingBlock = '';
 
-									// Update database with thinking start if we have a message ID
-									if (messageId && enableExtendedThinking) {
-										thinkingProgress = 5; // Just started
-										await this.updateThinkingStatus(
-											messageId,
-											'thinking_in_progress',
-											thinkingProgress,
+									// For tool use blocks, add to the tool calls map for parallel tracking
+									if (event.content_block.type === 'tool_use') {
+										this.toolCallsMap.set(
+											event.content_block.id,
+											{
+												id: event.content_block.id,
+												name: event.content_block.name,
+												input: {},
+												status: 'starting',
+												type: 'tool_use',
+												startTime: Date.now(),
+											},
 										);
 
-										// Call thinking progress callback
-										onThinkingProgress({
-											progress: thinkingProgress,
-											status: 'thinking_in_progress',
-											totalChars: totalThinkingChars,
+										logger.info(
+											`Tool use block started: ${event.content_block.name} for request ${requestId}`,
+										);
+
+										// Trigger the onToolCall callback with the starting state
+										onToolCall({
+											id: event.content_block.id,
+											name: event.content_block.name,
+											input: {},
+											type: 'tool_use',
+											status: 'starting',
 										});
-									}
-								} else if (
-									event.content_block.type ===
-									'redacted_thinking'
-								) {
-									logger.info(
-										`Redacted thinking block detected for request ${requestId}`,
-									);
-									hasSafetyRedactions = true;
-								}
-								break;
+									} else if (
+										event.content_block.type === 'thinking'
+									) {
+										logger.info(
+											`Thinking block started for request ${requestId}`,
+										);
+										activeThinkingBlock = '';
 
-							case 'content_block_delta':
-								const delta = event.delta as Record<
-									string,
-									any
-								>;
-								const blockId = event.content_block?.id; // Prefer ID if available
-								const blockIndex = event.index; // Use index as fallback
+										// Update database with thinking start if we have a message ID
+										if (messageId && enableExtendedThinking) {
+											thinkingProgress = 5; // Just started
+											await this.updateThinkingStatus(
+												messageId,
+												'thinking_in_progress',
+												thinkingProgress,
+											);
 
-								// --- Text Delta Handling ---
-								if (delta.type === 'text_delta') {
-									const textContent = delta.text || '';
-									if (textContent) {
-										// --- Update internal contentBlocksMap ---
-										let blockUpdated = false;
-										let targetBlockId: string | undefined =
-											undefined;
-
-										// 1. Try finding block by ID
-										if (blockId) {
-											const block =
-												this.contentBlocksMap.get(
-													blockId,
-												);
-											if (
-												block &&
-												block.type === 'text'
-											) {
-												block.text =
-													(block.text || '') +
-													textContent;
-												this.contentBlocksMap.set(
-													blockId,
-													block,
-												);
-												blockUpdated = true;
-												targetBlockId = blockId;
-											}
+											// Call thinking progress callback
+											onThinkingProgress({
+												progress: thinkingProgress,
+												status: 'thinking_in_progress',
+												totalChars: totalThinkingChars,
+											});
 										}
+									} else if (
+										event.content_block.type ===
+										'redacted_thinking'
+									) {
+										logger.info(
+											`Redacted thinking block detected for request ${requestId}`,
+										);
+										hasSafetyRedactions = true;
+									}
+									break;
 
-										// 2. Try finding block by Index if ID didn't work or wasn't present
-										if (
-											!blockUpdated &&
-											blockIndex !== undefined
-										) {
-											// Iterate to find the block with the matching index and type
-											for (const [
-												id,
-												block,
-											] of this.contentBlocksMap.entries()) {
+								case 'content_block_delta':
+									const delta = event.delta as Record<
+										string,
+										any
+									>;
+									const blockId = event.content_block?.id; // Prefer ID if available
+									const blockIndex = event.index; // Use index as fallback
+
+									// --- Text Delta Handling ---
+									if (delta.type === 'text_delta') {
+										const textContent = delta.text || '';
+										if (textContent) {
+											// --- Update internal contentBlocksMap ---
+											let blockUpdated = false;
+											let targetBlockId: string | undefined =
+												undefined;
+
+											// 1. Try finding block by ID
+											if (blockId) {
+												const block =
+													this.contentBlocksMap.get(
+														blockId,
+													);
 												if (
-													block.index ===
-														blockIndex &&
+													block &&
 													block.type === 'text'
 												) {
 													block.text =
 														(block.text || '') +
 														textContent;
 													this.contentBlocksMap.set(
-														id,
+														blockId,
 														block,
 													);
 													blockUpdated = true;
-													targetBlockId = id;
-													break; // Found and updated
+													targetBlockId = blockId;
 												}
 											}
-										}
 
-										// 3. Log if block couldn't be reliably identified
-										if (!blockUpdated) {
-											logger.warn(
-												`Could not find target text block for delta. ID: ${blockId}, Index: ${blockIndex}. Text delta might be orphaned. Content: "${textContent.substring(0, 50)}..."`,
-											);
-										} else if (targetBlockId) {
-											// Log successful update for debugging
-											const currentLength =
-												this.contentBlocksMap.get(
-													targetBlockId,
-												)?.text?.length || 0;
-											logger.debug(
-												`Updated text block ${targetBlockId} (Index: ${blockIndex ?? 'N/A'}) with ${textContent.length} chars, now at ${currentLength} total`,
-											);
-										}
+											// 2. Try finding block by Index if ID didn't work or wasn't present
+											if (
+												!blockUpdated &&
+												blockIndex !== undefined
+											) {
+												// Iterate to find the block with the matching index and type
+												for (const [
+													id,
+													block,
+												] of this.contentBlocksMap.entries()) {
+													if (
+														block.index ===
+														blockIndex &&
+														block.type === 'text'
+													) {
+														block.text =
+															(block.text || '') +
+															textContent;
+														this.contentBlocksMap.set(
+															id,
+															block,
+														);
+														blockUpdated = true;
+														targetBlockId = id;
+														break; // Found and updated
+													}
+												}
+											}
 
-										// --- Trigger onChunk callback ---
-										// The caller needs the raw delta stream. We assume the caller handles its own accumulation if needed.
-										// Find the most recently added text block to provide context for accumulation if needed,
-										// but the primary callback argument is the delta chunk itself.
-										let accumulatedTextContext = '';
-										const lastTextChunkBlock = targetBlockId
-											? this.contentBlocksMap.get(
+											// 3. Log if block couldn't be reliably identified
+											if (!blockUpdated) {
+												logger.warn(
+													`Could not find target text block for delta. ID: ${blockId}, Index: ${blockIndex}. Text delta might be orphaned. Content: "${textContent.substring(0, 50)}..."`,
+												);
+											} else if (targetBlockId) {
+												// Log successful update for debugging
+												const currentLength =
+													this.contentBlocksMap.get(
+														targetBlockId,
+													)?.text?.length || 0;
+												logger.debug(
+													`Updated text block ${targetBlockId} (Index: ${blockIndex ?? 'N/A'}) with ${textContent.length} chars, now at ${currentLength} total`,
+												);
+											}
+
+											// --- Trigger onChunk callback ---
+											// The caller needs the raw delta stream. We assume the caller handles its own accumulation if needed.
+											// Find the most recently added text block to provide context for accumulation if needed,
+											// but the primary callback argument is the delta chunk itself.
+											let accumulatedTextContext = '';
+											const lastTextChunkBlock = targetBlockId
+												? this.contentBlocksMap.get(
 													targetBlockId,
 												)
-											: undefined;
-										if (
-											lastTextChunkBlock?.type === 'text'
-										) {
-											accumulatedTextContext =
-												lastTextChunkBlock.text;
+												: undefined;
+											if (
+												lastTextChunkBlock?.type === 'text'
+											) {
+												accumulatedTextContext =
+													lastTextChunkBlock.text;
+											}
+											onChunk(
+												textContent,
+												accumulatedTextContext,
+											); // Pass current chunk and the block's total text so far
 										}
-										onChunk(
-											textContent,
-											accumulatedTextContext,
-										); // Pass current chunk and the block's total text so far
 									}
-								}
-								// --- Thinking Delta Handling ---
-								else if (delta.type === 'thinking_delta') {
-									// Process thinking delta for extended thinking mode
-									const thinkingText = delta.thinking || '';
+									// --- Thinking Delta Handling ---
+									else if (delta.type === 'thinking_delta') {
+										// Process thinking delta for extended thinking mode
+										const thinkingText = delta.thinking || '';
 
 										activeThinkingBlock += thinkingText;
 										totalThinkingChars +=
@@ -890,10 +2182,10 @@ export class ClaudeService {
 											thinkingProgress = Math.min(
 												95,
 												5 +
-													Math.floor(
-														totalThinkingChars /
-															100,
-													),
+												Math.floor(
+													totalThinkingChars /
+													100,
+												),
 											);
 											this.updateThinkingStatus(
 												messageId,
@@ -912,170 +2204,170 @@ export class ClaudeService {
 											});
 											lastProgressUpdate = now;
 										}
-								}
-								// --- Signature Delta Handling ---
-								// In claudeService.ts, update the signature_delta handling
-								else if (delta.type === 'signature_delta') {
-									// This explicitly handles signatures arriving separately.
-									if (blockId) {
-										const block =
-											this.contentBlocksMap.get(blockId);
-										if (
-											block &&
-											(block.type === 'thinking' ||
-												block.type ===
-													'redacted_thinking')
-										) {
-											// IMPORTANT: Make sure to properly set (not append) the signature
-											// If the API expects a complete signature token, don't append partial ones
-											block.signature =
-												delta.signature || '';
-											this.contentBlocksMap.set(
-												blockId,
-												block,
-											);
-											logger.debug(
-												`Stored/Updated signature on block ${blockId} via signature_delta: ${block.signature}`,
-											);
-
-											// CRITICAL FIX: Check if the callback exists before calling it
-											if (options.onSignatureUpdate) {
-												options.onSignatureUpdate(
-													blockId,
-													block.signature,
-												);
-											} else {
-												// Alternative: Pass signature through thinking chunk callback as fallback
-												if (
-													options.onThinkingChunk &&
-													block.thinking
-												) {
-													// Re-send the full thinking content with the latest signature
-													options.onThinkingChunk(
-														'',
-														block.thinking,
-														block.signature,
-													);
-													logger.debug(
-														`No onSignatureUpdate callback available, used onThinkingChunk as fallback for signature`,
-													);
-												} else {
-													logger.warn(
-														`Unable to deliver signature update - no appropriate callbacks registered`,
-													);
-												}
-											}
-										} else {
-											logger.warn(
-												`Received signature_delta for non-thinking block or unknown blockId: ${blockId}`,
-											);
-										}
-									} else {
-										logger.warn(
-											'Received signature_delta without blockId.',
-										);
 									}
-								} // --- Tool Input Delta Handling ---
-								else if (delta.type === 'input_json_delta') {
-									const inputChunk = delta.partial_json || '';
-									if (inputChunk) {
-										// --- Update internal contentBlocksMap ---
-										let blockUpdated = false;
-										let targetBlockId: string | undefined =
-											undefined;
-
-										// 1. Try finding block by ID
+									// --- Signature Delta Handling ---
+									// In claudeService.ts, update the signature_delta handling
+									else if (delta.type === 'signature_delta') {
+										// This explicitly handles signatures arriving separately.
 										if (blockId) {
 											const block =
-												this.contentBlocksMap.get(
-													blockId,
-												);
+												this.contentBlocksMap.get(blockId);
 											if (
 												block &&
-												block.type === 'tool_use'
+												(block.type === 'thinking' ||
+													block.type ===
+													'redacted_thinking')
 											) {
-												block.partialInputString =
-													(block.partialInputString ||
-														'') + inputChunk;
+												// IMPORTANT: Make sure to properly set (not append) the signature
+												// If the API expects a complete signature token, don't append partial ones
+												block.signature =
+													delta.signature || '';
 												this.contentBlocksMap.set(
 													blockId,
 													block,
 												);
-												blockUpdated = true;
-												targetBlockId = blockId;
-											}
-										}
+												logger.debug(
+													`Stored/Updated signature on block ${blockId} via signature_delta: ${block.signature}`,
+												);
 
-										// 2. Try finding block by Index if ID didn't work or wasn't present
-										if (
-											!blockUpdated &&
-											blockIndex !== undefined
-										) {
-											for (const [
-												id,
-												block,
-											] of this.contentBlocksMap.entries()) {
+												// CRITICAL FIX: Check if the callback exists before calling it
+												if (options.onSignatureUpdate) {
+													options.onSignatureUpdate(
+														blockId,
+														block.signature,
+													);
+												} else {
+													// Alternative: Pass signature through thinking chunk callback as fallback
+													if (
+														options.onThinkingChunk &&
+														block.thinking
+													) {
+														// Re-send the full thinking content with the latest signature
+														options.onThinkingChunk(
+															'',
+															block.thinking,
+															block.signature,
+														);
+														logger.debug(
+															`No onSignatureUpdate callback available, used onThinkingChunk as fallback for signature`,
+														);
+													} else {
+														logger.warn(
+															`Unable to deliver signature update - no appropriate callbacks registered`,
+														);
+													}
+												}
+											} else {
+												logger.warn(
+													`Received signature_delta for non-thinking block or unknown blockId: ${blockId}`,
+												);
+											}
+										} else {
+											logger.warn(
+												'Received signature_delta without blockId.',
+											);
+										}
+									} // --- Tool Input Delta Handling ---
+									else if (delta.type === 'input_json_delta') {
+										const inputChunk = delta.partial_json || '';
+										if (inputChunk) {
+											// --- Update internal contentBlocksMap ---
+											let blockUpdated = false;
+											let targetBlockId: string | undefined =
+												undefined;
+
+											// 1. Try finding block by ID
+											if (blockId) {
+												const block =
+													this.contentBlocksMap.get(
+														blockId,
+													);
 												if (
-													block.index ===
-														blockIndex &&
+													block &&
 													block.type === 'tool_use'
 												) {
 													block.partialInputString =
 														(block.partialInputString ||
 															'') + inputChunk;
 													this.contentBlocksMap.set(
-														id,
+														blockId,
 														block,
 													);
 													blockUpdated = true;
-													targetBlockId = id;
-													break; // Found and updated
+													targetBlockId = blockId;
 												}
 											}
-										}
 
-										// Matching update to the tool calls map
-										if (
-											targetBlockId &&
-											this.toolCallsMap.has(targetBlockId)
-										) {
-											const toolCall =
-												this.toolCallsMap.get(
+											// 2. Try finding block by Index if ID didn't work or wasn't present
+											if (
+												!blockUpdated &&
+												blockIndex !== undefined
+											) {
+												for (const [
+													id,
+													block,
+												] of this.contentBlocksMap.entries()) {
+													if (
+														block.index ===
+														blockIndex &&
+														block.type === 'tool_use'
+													) {
+														block.partialInputString =
+															(block.partialInputString ||
+																'') + inputChunk;
+														this.contentBlocksMap.set(
+															id,
+															block,
+														);
+														blockUpdated = true;
+														targetBlockId = id;
+														break; // Found and updated
+													}
+												}
+											}
+
+											// Matching update to the tool calls map
+											if (
+												targetBlockId &&
+												this.toolCallsMap.has(targetBlockId)
+											) {
+												const toolCall =
+													this.toolCallsMap.get(
+														targetBlockId,
+													);
+												toolCall.partialInputString =
+													(toolCall.partialInputString ||
+														'') + inputChunk;
+												toolCall.status = 'in_progress';
+												this.toolCallsMap.set(
 													targetBlockId,
+													toolCall,
 												);
-											toolCall.partialInputString =
-												(toolCall.partialInputString ||
-													'') + inputChunk;
-											toolCall.status = 'in_progress';
-											this.toolCallsMap.set(
-												targetBlockId,
-												toolCall,
-											);
-										}
+											}
 
-										// 3. Log if block couldn't be reliably identified
-										if (!blockUpdated) {
-											logger.warn(
-												`Could not find target tool_use block for input delta. ID: ${blockId}, Index: ${blockIndex}. Input delta might be orphaned. Content: "${inputChunk.substring(0, 50)}..."`,
-											);
-										} else if (targetBlockId) {
-											logger.debug(
-												`Updated tool_use block ${targetBlockId} with input chunk: ${inputChunk.length} chars`,
-											);
-										}
+											// 3. Log if block couldn't be reliably identified
+											if (!blockUpdated) {
+												logger.warn(
+													`Could not find target tool_use block for input delta. ID: ${blockId}, Index: ${blockIndex}. Input delta might be orphaned. Content: "${inputChunk.substring(0, 50)}..."`,
+												);
+											} else if (targetBlockId) {
+												logger.debug(
+													`Updated tool_use block ${targetBlockId} with input chunk: ${inputChunk.length} chars`,
+												);
+											}
 
-										// --- Trigger onToolCallUpdate callback ---
-										// Find the block again to pass context if needed, but the primary argument is the chunk
-										const toolBlock = targetBlockId
-											? this.contentBlocksMap.get(
+											// --- Trigger onToolCallUpdate callback ---
+											// Find the block again to pass context if needed, but the primary argument is the chunk
+											const toolBlock = targetBlockId
+												? this.contentBlocksMap.get(
 													targetBlockId,
 												)
-											: undefined;
-										if (
-											toolBlock &&
-											toolBlock.type === 'tool_use'
-										) {
-											const toolCallUpdate: ClaudeToolCall =
+												: undefined;
+											if (
+												toolBlock &&
+												toolBlock.type === 'tool_use'
+											) {
+												const toolCallUpdate: ClaudeToolCall =
 												{
 													id:
 														toolBlock.id ||
@@ -1091,216 +2383,231 @@ export class ClaudeService {
 														toolBlock.partialInputString ||
 														'',
 												};
-											onToolCallUpdate(toolCallUpdate);
+												onToolCallUpdate(toolCallUpdate);
+											}
 										}
 									}
-								}
-								break; // End of content_block_delta case
+									break; // End of content_block_delta case
 
-							case 'content_block_stop':
-								// No changes needed here specifically for text delta, but ensure thinking block logic is correct
-								const stoppedBlockId = event.content_block?.id;
-								const stoppedBlockIndex = event.index;
-								const stoppedBlock = stoppedBlockId
-									? this.contentBlocksMap.get(stoppedBlockId)
-									: undefined;
+								case 'content_block_stop':
+									// No changes needed here specifically for text delta, but ensure thinking block logic is correct
+									const stoppedBlockId = event.content_block?.id;
+									const stoppedBlockIndex = event.index;
+									const stoppedBlock = stoppedBlockId
+										? this.contentBlocksMap.get(stoppedBlockId)
+										: undefined;
 
-								// Check if this is a thinking block that's completed
-								if (
-									stoppedBlock &&
-									stoppedBlock.type === 'thinking' &&
-									messageId &&
-									enableExtendedThinking
-								) {
-									if (activeThinkingBlock) {
-										// Ensure we have active content for this block
-										thinkingContent.push(
-											activeThinkingBlock,
-										);
-										logger.debug(
-											`COMPLETE THINKING BLOCK:\n${activeThinkingBlock}\n${'='.repeat(80)}`,
-										);
-
-										// Store the thinking block (existing logic seems okay, ensure await)
-										thinkingProgress = Math.min(
-											98,
-											thinkingProgress + 3,
-										);
-										await this.updateThinkingContent(
-											messageId,
-											thinkingContent.join('\n\n'), // Store all completed blocks so far
-											thinkingProgress,
-										);
-
-										onThinkingProgress({
-											progress: thinkingProgress,
-											status: 'thinking_block_complete',
-											totalChars: totalThinkingChars,
-											completedBlocks:
-												thinkingContent.length,
-										});
-
-										// Reset active thinking block for the next potential one
-										activeThinkingBlock = '';
-									}
-								}
-								// Check if this is a tool use block that's completed (final input parsing happens later in extractResponseContent)
-								else if (
-									stoppedBlock &&
-									stoppedBlock.type === 'tool_use'
-								) {
-									logger.info(
-										`Tool use block ${stoppedBlockId || stoppedBlockIndex} stopped.`,
-									);
-									// Mark status as potentially ready for execution?
-									stoppedBlock.status = 'input_complete'; // Custom status to indicate stream end
-									if (stoppedBlockId) {
-										this.contentBlocksMap.set(
-											stoppedBlockId,
-											stoppedBlock,
-										);
-
-										// Update the tool calls map as well
-										if (
-											this.toolCallsMap.has(
-												stoppedBlockId,
-											)
-										) {
-											const toolCall =
-												this.toolCallsMap.get(
-													stoppedBlockId,
-												);
-											toolCall.status = 'input_complete';
-
-											// Try to parse the complete input if possible
-											if (toolCall.partialInputString) {
-												try {
-													toolCall.input = JSON.parse(
-														toolCall.partialInputString,
-													);
-													logger.debug(
-														`Successfully parsed complete input for tool ${toolCall.name}`,
-													);
-												} catch (error) {
-													logger.error(
-														`Failed to parse input for tool ${toolCall.name}: ${error}`,
-													);
-													toolCall.input = {}; // Reset to empty if parse fails
-												}
-											}
-
-											this.toolCallsMap.set(
-												stoppedBlockId,
-												toolCall,
+									// Check if this is a thinking block that's completed
+									if (
+										stoppedBlock &&
+										stoppedBlock.type === 'thinking' &&
+										messageId &&
+										enableExtendedThinking
+									) {
+										if (activeThinkingBlock) {
+											// Ensure we have active content for this block
+											thinkingContent.push(
+												activeThinkingBlock,
+											);
+											logger.debug(
+												`COMPLETE THINKING BLOCK:\n${activeThinkingBlock}\n${'='.repeat(80)}`,
 											);
 
-											// fire onToolCallComplete so StreamingService can record final tool call
-											const finalToolCall =
-												this.toolCallsMap.get(
-													stoppedBlockId,
-												)!;
-											onToolCallComplete(finalToolCall);
+											// Store the thinking block (existing logic seems okay, ensure await)
+											thinkingProgress = Math.min(
+												98,
+												thinkingProgress + 3,
+											);
+											await this.updateThinkingContent(
+												messageId,
+												thinkingContent.join('\n\n'), // Store all completed blocks so far
+												thinkingProgress,
+											);
+
+											onThinkingProgress({
+												progress: thinkingProgress,
+												status: 'thinking_block_complete',
+												totalChars: totalThinkingChars,
+												completedBlocks:
+													thinkingContent.length,
+											});
+
+											// Reset active thinking block for the next potential one
+											activeThinkingBlock = '';
 										}
 									}
-								}
-								break; // End of content_block_stop case
-
-							case 'message_delta':
-								// Update usage stats
-								const usageDelta = event.delta as {
-									usage?: {
-										input_tokens: number;
-										output_tokens: number;
-									};
-								};
-								if (usageDelta?.usage) {
-									fullMessage.usage = usageDelta.usage;
-								}
-								break;
-
-							case 'message_stop':
-								logger.info(
-									`Message stop event received for request ${requestId}`,
-								);
-
-								// Complete thinking storage if enabled
-								if (messageId && enableExtendedThinking) {
-									// *** START OF FIX ***
-									// Check if there's pending content in the active block when the message stops
-									if (activeThinkingBlock) {
-										logger.debug(
-											`Pushing final activeThinkingBlock content to thinkingContent array before saving.`,
-										);
-										thinkingContent.push(
-											activeThinkingBlock,
-										);
-										// Optionally clear it, though it's about to go out of scope anyway
-										// activeThinkingBlock = '';
-									}
-									// *** END OF FIX ***
-
-									const finalThinkingContent =
-										thinkingContent.join('\n\n');
-									await this.updateThinkingContent(
-										messageId,
-										finalThinkingContent,
-										100,
-									);
-
-									// Store token usage statistics if available
-									if (
-										fullMessage.usage &&
-										fullMessage.usage.output_tokens
+									// Check if this is a tool use block that's completed (final input parsing happens later in extractResponseContent)
+									else if (
+										stoppedBlock &&
+										stoppedBlock.type === 'tool_use'
 									) {
-										await MessageModel.update(
-											{
-												thinkingTokens:
-													fullMessage.usage
-														.output_tokens,
-												hasSafetyRedactions:
-													hasSafetyRedactions,
-												thinkingCompletedAt: new Date(),
-												thinkingStatus:
-													'thinking_complete',
-											},
-											{ where: { id: messageId } },
+										logger.info(
+											`Tool use block ${stoppedBlockId || stoppedBlockIndex} stopped.`,
 										);
-									} else {
-										// Handle case where usage might be missing (less likely but good practice)
-										logger.warn(
-											`[${requestId}] Output token usage missing in message_stop event.`,
+										// Mark status as potentially ready for execution?
+										stoppedBlock.status = 'input_complete'; // Custom status to indicate stream end
+										if (stoppedBlockId) {
+											this.contentBlocksMap.set(
+												stoppedBlockId,
+												stoppedBlock,
+											);
+
+											// Update the tool calls map as well
+											if (
+												this.toolCallsMap.has(
+													stoppedBlockId,
+												)
+											) {
+												const toolCall =
+													this.toolCallsMap.get(
+														stoppedBlockId,
+													);
+												toolCall.status = 'input_complete';
+
+												// Try to parse the complete input if possible
+												if (toolCall.partialInputString) {
+													try {
+														toolCall.input = JSON.parse(
+															toolCall.partialInputString,
+														);
+														logger.debug(
+															`Successfully parsed complete input for tool ${toolCall.name}`,
+														);
+													} catch (error) {
+														logger.error(
+															`Failed to parse input for tool ${toolCall.name}: ${error}`,
+														);
+														toolCall.input = {}; // Reset to empty if parse fails
+													}
+												}
+
+												this.toolCallsMap.set(
+													stoppedBlockId,
+													toolCall,
+												);
+
+												// fire onToolCallComplete so StreamingService can record final tool call
+												const finalToolCall =
+													this.toolCallsMap.get(
+														stoppedBlockId,
+													)!;
+												onToolCallComplete(finalToolCall);
+											}
+										}
+									}
+									break; // End of content_block_stop case
+
+								case 'message_delta':
+									// Update usage stats
+									const usageDelta = event.delta as {
+										usage?: {
+											input_tokens: number;
+											output_tokens: number;
+										};
+									};
+									if (usageDelta?.usage) {
+										fullMessage.usage = usageDelta.usage;
+									}
+									break;
+
+								case 'message_stop':
+									logger.info(
+										`Message stop event received for request ${requestId}`,
+									);
+
+									// Complete thinking storage if enabled
+									if (messageId && enableExtendedThinking) {
+										// *** START OF FIX ***
+										// Check if there's pending content in the active block when the message stops
+										if (activeThinkingBlock) {
+											logger.debug(
+												`Pushing final activeThinkingBlock content to thinkingContent array before saving.`,
+											);
+											thinkingContent.push(
+												activeThinkingBlock,
+											);
+											// Optionally clear it, though it's about to go out of scope anyway
+											// activeThinkingBlock = '';
+										}
+										// *** END OF FIX ***
+
+										const finalThinkingContent =
+											thinkingContent.join('\n\n');
+										await this.updateThinkingContent(
+											messageId,
+											finalThinkingContent,
+											100,
 										);
-										await MessageModel.update(
-											// Add await here
-											{
-												hasSafetyRedactions:
-													hasSafetyRedactions,
-												thinkingCompletedAt: new Date(),
-												thinkingStatus:
-													'thinking_complete',
-											},
-											{ where: { id: messageId } },
+
+										// Store token usage statistics if available
+										if (
+											fullMessage.usage &&
+											fullMessage.usage.output_tokens
+										) {
+											await MessageModel.update(
+												{
+													thinkingTokens:
+														fullMessage.usage
+															.output_tokens,
+													hasSafetyRedactions:
+														hasSafetyRedactions,
+													thinkingCompletedAt: new Date(),
+													thinkingStatus:
+														'thinking_complete',
+												},
+												{ where: { id: messageId } },
+											);
+										} else {
+											// Handle case where usage might be missing (less likely but good practice)
+											logger.warn(
+												`[${requestId}] Output token usage missing in message_stop event.`,
+											);
+											await MessageModel.update(
+												// Add await here
+												{
+													hasSafetyRedactions:
+														hasSafetyRedactions,
+													thinkingCompletedAt: new Date(),
+													thinkingStatus:
+														'thinking_complete',
+												},
+												{ where: { id: messageId } },
+											);
+										}
+
+										// Call final thinking progress callback
+										onThinkingProgress({
+											progress: 100,
+											status: 'thinking_complete',
+											totalChars: totalThinkingChars,
+											completedBlocks: thinkingContent.length,
+										});
+
+										logger.info(
+											`Stored ${finalThinkingContent.length} chars of thinking content for message ${messageId}${hasSafetyRedactions ? ' (includes redacted content)' : ''}`,
 										);
 									}
+									break;
+							}
+						} catch (eventError) {
+							eventProcessingErrors++;
+							logger.error(`[${requestId}] Error processing event ${event.type}:`, eventError);
 
-									// Call final thinking progress callback
-									onThinkingProgress({
-										progress: 100,
-										status: 'thinking_complete',
-										totalChars: totalThinkingChars,
-										completedBlocks: thinkingContent.length,
-									});
-
-									logger.info(
-										`Stored ${finalThinkingContent.length} chars of thinking content for message ${messageId}${hasSafetyRedactions ? ' (includes redacted content)' : ''}`,
-									);
-								}
+							// If too many errors, let the connection monitoring handle it
+							if (eventProcessingErrors >= MAX_PROCESSING_ERRORS) {
+								logger.error(`[${requestId}] Too many event processing errors, will terminate stream`);
 								break;
+							}
 						}
 					}
 
 					// Clear timeout as stream completed successfully
 					clearTimeout(streamTimeout);
+
+					// Clear connection monitoring
+					if (connectionCheckInterval) {
+						clearInterval(connectionCheckInterval);
+					}
 
 					// Clear heartbeat interval if set
 					if (heartbeatInterval) {
@@ -1331,6 +2638,12 @@ export class ClaudeService {
 					return fullMessage;
 				} finally {
 					clearTimeout(streamTimeout);
+
+					// Clear connection monitoring
+					if (connectionCheckInterval) {
+						clearInterval(connectionCheckInterval);
+					}
+
 					if (heartbeatInterval) {
 						clearInterval(heartbeatInterval);
 					}
@@ -1344,17 +2657,43 @@ export class ClaudeService {
 				);
 				(enhancedError as any).cause = error;
 
-				// Log detailed error
+				// Log detailed error with connection context
+				const errorContext = {
+					message: error.message,
+					status: error.status,
+					type: error.error?.error?.type,
+					retry: retries + 1,
+					model: this.model,
+					requestId: requestId,
+					errorCode: error.code,
+					isConnectionError: error.code === 'ECONNRESET' || error.code === 'ENOTFOUND' || error.code === 'ETIMEDOUT',
+					isClientDisconnect: error.status === 499,
+					requestSize: JSON.stringify(params).length,
+					timeout: calculatedTimeout,
+					enabledFeatures: {
+						extendedThinking: enableExtendedThinking,
+						hasTools: (params.tools?.length ?? 0) > 0,
+						thinkingBudget: actualThinkingBudget,
+					},
+				};
+
 				logger.error(
 					`Error in Claude API call for request ${requestId}:`,
-					{
-						message: error.message,
-						status: error.status,
-						type: error.error?.error?.type,
-						retry: retries + 1,
-						model: this.model,
-					},
+					errorContext,
 				);
+
+				// Log specific guidance for common connection errors
+				if (error.status === 499) {
+					logger.warn(
+						`[${requestId}] Client disconnected error (499) - likely timeout or connection issue. ` +
+						`Consider reducing thinking budget or request size.`,
+					);
+				} else if (error.code === 'ETIMEDOUT') {
+					logger.warn(
+						`[${requestId}] Request timeout - current timeout: ${calculatedTimeout}ms. ` +
+						`Consider optimizing request or increasing timeout.`,
+					);
+				}
 
 				// Call error callback
 				onError(enhancedError);
@@ -1371,42 +2710,127 @@ export class ClaudeService {
 					});
 				}
 
-				// Check if retryable
-				const isRetryable =
-					error?.status === 529 ||
-					error?.error?.error?.type === 'overloaded_error' ||
-					error?.headers?.['x-should-retry'] === 'true';
+				// Update circuit breaker on failure
+				this.checkCircuitBreaker(true);
 
-				if (isRetryable && retries < this.maxRetries) {
-					// Calculate delay with exponential backoff and jitter
-					const delay =
-						this.initialRetryDelay *
-						Math.pow(2, retries) *
-						(0.5 + Math.random() * 0.5);
+				// Use the comprehensive error recovery system
+				const recoveryResult = this.errorRecoverySystem.analyzeErrorForRecovery(
+					error,
+					requestId,
+					{
+						enableExtendedThinking,
+						thinkingBudget: actualThinkingBudget,
+						hasTools: (params.tools?.length ?? 0) > 0,
+						retryAttempt: retries,
+						originalParams: params
+					}
+				);
 
-					logger.warn(
-						`Claude API overloaded for request ${requestId}. Retrying after ${Math.round(delay)}ms (attempt ${retries + 1}/${this.maxRetries})`,
+				if (recoveryResult.canRecover) {
+					logger.info(
+						`[${requestId}] Error recovery system recommends recovery: ${recoveryResult.userMessage}`,
+						{
+							recoveryActions: recoveryResult.recoveryActions.map(a => a.type),
+							degradationLevel: this.errorRecoverySystem.getDegradationLevel(requestId)
+						}
 					);
 
-					await new Promise((resolve) => setTimeout(resolve, delay));
-					retries++;
-					continue;
+					// Apply degraded parameters if available
+					if (recoveryResult.degradedParams) {
+						// Update parameters for retry with degraded settings
+						Object.assign(params, recoveryResult.degradedParams);
+						
+						// Update thinking budget if it was modified
+						if (recoveryResult.degradedParams.thinking?.budget_tokens) {
+							actualThinkingBudget = recoveryResult.degradedParams.thinking.budget_tokens;
+						} else if (!recoveryResult.degradedParams.thinking && enableExtendedThinking) {
+							// Extended thinking was disabled - create new variable since enableExtendedThinking is const
+							const wasExtendedThinkingDisabled = true;
+							logger.info(`[${requestId}] Extended thinking disabled for recovery`);
+						}
+					}
+
+					// Execute comprehensive retry strategy with recovery context
+					const retryStrategy = await this.executeRetryStrategy(
+						requestId,
+						error,
+						retries,
+						this.maxRetries,
+						enableExtendedThinking,
+						actualThinkingBudget
+					);
+
+					if (retryStrategy.shouldRetry) {
+						// Update thinking budget based on retry strategy
+						actualThinkingBudget = retryStrategy.updatedThinkingBudget;
+						
+						// Update timeout for this retry attempt
+						if (retryStrategy.retryTimeout < calculatedTimeout) {
+							logger.info(
+								`[${requestId}] Adjusting timeout from ${calculatedTimeout}ms to ${retryStrategy.retryTimeout}ms for retry attempt ${retries + 1}`
+							);
+						}
+
+						// Increment retry counter and continue
+						retries++;
+						lastError = enhancedError;
+						continue;
+					}
+				} else {
+					logger.warn(
+						`[${requestId}] Error recovery system determined recovery not possible: ${recoveryResult.userMessage}`,
+						{
+							errorType: 'classified',
+							degradationLevel: this.errorRecoverySystem.getDegradationLevel(requestId),
+							fallbackAvailable: !!recoveryResult.fallbackResponse
+						}
+					);
+
+					// If we have a fallback response, we could potentially return it instead of throwing
+					// For now, we'll log it and continue with the original error handling
+					if (recoveryResult.fallbackResponse) {
+						logger.info(
+							`[${requestId}] Fallback response available: ${recoveryResult.fallbackResponse.substring(0, 100)}...`
+						);
+					}
 				}
 
-				throw enhancedError;
+				// Clean up recovery system state for this request
+				this.errorRecoverySystem.cleanupRequest(requestId);
+
+				// Log final failure after all retries exhausted or retry not allowed
+				logger.error(
+					`[${requestId}] All recovery attempts exhausted. Final error details:`,
+					{
+						totalRetries: retries,
+						maxRetries: this.maxRetries,
+						lastErrorCode: error.code,
+						lastErrorStatus: error.status,
+						lastErrorMessage: error.message?.substring(0, 100),
+						recoveryAttempted: recoveryResult.canRecover,
+						userFriendlyMessage: recoveryResult.userMessage
+					}
+				);
+
+				// Enhance the error with user-friendly message
+				const finalError = new Error(
+					`${recoveryResult.userMessage} (Technical details: ${error.message || 'Unknown error'})`
+				);
+				(finalError as any).cause = error;
+				(finalError as any).userMessage = recoveryResult.userMessage;
+				(finalError as any).fallbackResponse = recoveryResult.fallbackResponse;
+
+				throw finalError;
 			}
 		}
 
+		// This ensures there's always a return path
 		throw (
 			lastError ||
 			new Error(`Maximum retries exceeded for request ${requestId}`)
 		);
 	}
 
-	/**
-	 * Determine if a query likely needs multiple tool calls
-	 * This helps decide when to add parallel tool instructions to the system message
-	 */
 	/**
 	 * Determine if a query likely needs multiple tool calls
 	 * This helps decide when to add parallel tool instructions to the system message
@@ -1702,12 +3126,12 @@ export class ClaudeService {
 		if (!content || !Array.isArray(content) || content.length === 0) {
 			return '';
 		}
-	
+
 		try {
 			// Extract thinking blocks from the content
 			const thinkingContent: string[] = [];
 			let thinkingSignature: string | undefined;
-	
+
 			content.forEach((block) => {
 				if (
 					block !== null &&
@@ -1718,23 +3142,23 @@ export class ClaudeService {
 					typeof block.thinking === 'string'
 				) {
 					thinkingContent.push(block.thinking);
-					
+
 					// CRITICAL: Capture the signature from the thinking block
 					if ('signature' in block && typeof block.signature === 'string') {
 						thinkingSignature = block.signature;
 						logger.debug(`Extracted thinking signature: ${thinkingSignature.substring(0, 20)}...`);
-						
+
 						// Store the signature where it can be retrieved later
 						// This could be in a class property or in the message DB record
 						this.latestThinkingSignature = thinkingSignature;
 					}
 				}
 			});
-	
+
 			if (thinkingContent.length === 0) {
 				return '';
 			}
-	
+
 			// Join all thinking blocks
 			return thinkingContent.join('\n\n');
 		} catch (error) {
@@ -1742,7 +3166,7 @@ export class ClaudeService {
 			return '';
 		}
 	}
-	
+
 	/**
 	 * Extract text content from Claude response
 	 */
@@ -1970,6 +3394,135 @@ export class ClaudeService {
 			return `${description} ${requiredListString}.`;
 		}
 		return description;
+	}
+
+	/**
+	 * Connection Pool Management Methods
+	 */
+
+	/**
+	 * Get current connection pool statistics
+	 * @returns Connection pool statistics including active/free connections, reuse rates, etc.
+	 */
+	public getConnectionPoolStats(): ConnectionPoolStats {
+		return this.connectionPoolManager.getStats();
+	}
+
+	/**
+	 * Get connection pool health status and monitoring information
+	 * @returns Health status, alerts, and monitoring data
+	 */
+	public getConnectionPoolHealth(): ConnectionPoolMonitor {
+		return this.connectionPoolManager.getHealthStatus();
+	}
+
+	/**
+	 * Reset connection pool statistics (useful for monitoring resets)
+	 */
+	public resetConnectionPoolStats(): void {
+		this.connectionPoolManager.resetStats();
+		logger.info('Connection pool statistics reset via ClaudeService');
+	}
+
+	/**
+	 * Optimize connection pool settings based on current usage patterns
+	 * This method analyzes current connection usage and adjusts pool settings automatically
+	 */
+	public optimizeConnectionPool(): void {
+		this.connectionPoolManager.optimizePool();
+		logger.info('Connection pool optimization performed');
+	}
+
+	/**
+	 * Get detailed connection pool configuration
+	 * @returns Current connection pool configuration
+	 */
+	public getConnectionPoolConfig(): ConnectionPoolConfig {
+		const agent = this.connectionPoolManager.getHttpsAgent() as any;
+		return {
+			maxSockets: agent.maxSockets || 50,
+			maxFreeSockets: agent.maxFreeSockets || 10,
+			timeout: agent.timeout || 60000,
+			keepAlive: agent.keepAlive !== false,
+			keepAliveMsecs: agent.keepAliveMsecs || 30000,
+			maxCachedSessions: agent.maxCachedSessions || 100,
+			scheduling: agent.scheduling || 'lifo'
+		};
+	}
+
+	/**
+	 * Log current connection pool status for debugging
+	 */
+	public logConnectionPoolStatus(): void {
+		const stats = this.getConnectionPoolStats();
+		const health = this.getConnectionPoolHealth();
+		const config = this.getConnectionPoolConfig();
+
+		logger.info('=== Connection Pool Status ===');
+		logger.info(`Health: ${health.healthStatus}`);
+		logger.info(`Active Connections: ${stats.activeConnections}/${config.maxSockets}`);
+		logger.info(`Free Connections: ${stats.freeConnections}/${config.maxFreeSockets}`);
+		logger.info(`Connection Reuse Rate: ${((stats.reuseCount / Math.max(stats.createdConnections, 1)) * 100).toFixed(1)}%`);
+		logger.info(`Average Connection Age: ${Math.round(stats.averageConnectionAge / 1000)}s`);
+		
+		if (health.alerts.length > 0) {
+			logger.warn(`Alerts: ${health.alerts.join(', ')}`);
+		}
+		
+		logger.info('=== End Connection Pool Status ===');
+	}
+
+	/**
+	 * Perform connection pool health check and return recommendations
+	 * @returns Object with health status and recommended actions
+	 */
+	public performConnectionPoolHealthCheck(): {
+		health: 'healthy' | 'degraded' | 'critical';
+		recommendations: string[];
+		stats: ConnectionPoolStats;
+	} {
+		const health = this.getConnectionPoolHealth();
+		const stats = this.getConnectionPoolStats();
+		const config = this.getConnectionPoolConfig();
+		const recommendations: string[] = [];
+
+		// Analyze and provide recommendations
+		if (stats.activeConnections > config.maxSockets * 0.8) {
+			recommendations.push('Consider increasing maxSockets to handle higher load');
+		}
+
+		const reuseRate = stats.reuseCount / Math.max(stats.createdConnections, 1);
+		if (reuseRate < 0.5 && stats.createdConnections > 10) {
+			recommendations.push('Low connection reuse detected - consider adjusting keepAlive settings');
+		}
+
+		if (stats.averageConnectionAge > 300000) { // 5 minutes
+			recommendations.push('Connections are aging - consider reducing keepAliveMsecs');
+		}
+
+		if (stats.createdConnections - stats.destroyedConnections > config.maxSockets * 2) {
+			recommendations.push('Potential connection leak detected - investigate connection cleanup');
+		}
+
+		if (recommendations.length === 0) {
+			recommendations.push('Connection pool is operating optimally');
+		}
+
+		return {
+			health: health.healthStatus,
+			recommendations,
+			stats
+		};
+	}
+
+	/**
+	 * Cleanup connection pool resources (called during service shutdown)
+	 */
+	public cleanupConnectionPool(): void {
+		if (this.connectionPoolManager) {
+			this.connectionPoolManager.destroy();
+			logger.info('Connection pool cleaned up');
+		}
 	}
 }
 

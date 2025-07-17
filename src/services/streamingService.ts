@@ -48,6 +48,12 @@ interface ActiveStream {
 	thinkingContent?: string;
 	thinkingStatus?: string;
 	thinkingStartTime?: number;
+
+	// Connection health tracking
+	connectionStartTime?: number;
+	lastActivityTime?: number;
+	connectionHealth?: 'healthy' | 'stale' | 'error';
+	eventCount?: number;
 	thinkingCompletedAt?: number;
 	thinkingSignature?: string;
 	contentBlocks?: Map<string, any>;
@@ -153,9 +159,90 @@ class StreamingService extends EventEmitter {
 	constructor() {
 		super();
 		this.setupEventListeners();
+		this.setupMemoryMonitoring();
 		logger.info(
 			'Enhanced StreamingService initialized with extended thinking and parallel tool call support',
 		);
+	}
+
+	/**
+	 * Setup memory monitoring for streaming service
+	 */
+	private setupMemoryMonitoring(): void {
+		// Monitor memory usage every 5 minutes
+		setInterval(() => {
+			const memoryStats = {
+				activeStreams: this.activeStreams.size,
+				streamingPhases: this.streamingPhases.size,
+				knowledgePromises: this.knowledgeCompletionPromises.size,
+				toolCallBlocks: this.toolCallContentBlocks.size,
+				knowledgeComplete: this.knowledgeGatheringComplete.size,
+			};
+
+			// Log warning if memory usage is high
+			if (memoryStats.activeStreams > 20) {
+				logger.warn(
+					`[STREAM MEMORY] High memory usage detected: ${JSON.stringify(memoryStats)}`,
+				);
+
+				// Clean up stale streams
+				this.cleanupStaleStreams();
+			} else {
+				logger.debug(
+					`[STREAM MEMORY] Current usage: ${JSON.stringify(memoryStats)}`,
+				);
+			}
+		}, 300000); // 5 minutes
+	}
+
+	/**
+	 * Clean up stale streams that may be causing memory leaks
+	 */
+	private cleanupStaleStreams(): void {
+		const now = Date.now();
+		const staleThreshold = 30 * 60 * 1000; // 30 minutes
+		let cleanedCount = 0;
+
+		for (const [messageId, stream] of this.activeStreams.entries()) {
+			const timeSinceLastActivity = now - (stream.lastActivityTime || stream.connectionStartTime || now);
+
+			if (timeSinceLastActivity > staleThreshold) {
+				logger.warn(
+					`[STREAM MEMORY] Cleaning up stale stream ${messageId} (inactive for ${Math.round(timeSinceLastActivity / 60000)} minutes)`,
+				);
+				this.cleanupStreamingResources(messageId);
+				cleanedCount++;
+			}
+		}
+
+		if (cleanedCount > 0) {
+			logger.info(`[STREAM MEMORY] Cleaned up ${cleanedCount} stale streams`);
+		}
+	}
+
+	/**
+	 * Update connection activity for a stream to track connection health
+	 */
+	private updateConnectionActivity(messageId: string): void {
+		const stream = this.activeStreams.get(messageId);
+		if (stream) {
+			stream.lastActivityTime = Date.now();
+			stream.eventCount = (stream.eventCount || 0) + 1;
+
+			// Update connection health based on activity
+			const timeSinceStart = Date.now() - (stream.connectionStartTime || Date.now());
+			const timeSinceLastActivity = Date.now() - stream.lastActivityTime;
+
+			if (timeSinceLastActivity > 30000) { // 30 seconds without activity
+				stream.connectionHealth = 'stale';
+			} else if (timeSinceStart > 600000) { // 10 minutes total
+				stream.connectionHealth = 'stale';
+			} else {
+				stream.connectionHealth = 'healthy';
+			}
+
+			this.activeStreams.set(messageId, stream);
+		}
 	}
 
 	/**
@@ -211,6 +298,12 @@ class StreamingService extends EventEmitter {
 				interleavedThinkingActive: isInterleavedThinking,
 				thinkingDuringTools: false,
 				interleavedSegments: [],
+
+				// Initialize connection health tracking
+				connectionStartTime: Date.now(),
+				lastActivityTime: Date.now(),
+				connectionHealth: 'healthy',
+				eventCount: 0,
 			};
 			this.activeStreams.set(messageId, stream);
 		} else {
@@ -246,6 +339,9 @@ class StreamingService extends EventEmitter {
 				position?: number,
 				// Request ID is now passed directly to handleTextChunk
 			) => {
+				// Update connection activity
+				this.updateConnectionActivity(messageId);
+
 				// Handle text chunks
 				if (isKnowledgePhase || isSynthesisPhase) {
 					// Still log silently if needed, but don't process for UI
@@ -1126,7 +1222,7 @@ class StreamingService extends EventEmitter {
 							// Calculate which paragraph should get this tool
 							const paragraphIndex = Math.floor(
 								((paragraphs.length - 1) * (index + 1)) /
-									(remainingTools.length + 1),
+								(remainingTools.length + 1),
 							);
 							const paragraph = paragraphs[paragraphIndex];
 
@@ -1146,7 +1242,7 @@ class StreamingService extends EventEmitter {
 						remainingTools.forEach((tool, index) => {
 							const position = Math.floor(
 								(fullText.length * (index + 1)) /
-									(remainingTools.length + 1),
+								(remainingTools.length + 1),
 							);
 							positionMap.set(tool.id, position);
 							logger.debug(
@@ -2765,6 +2861,14 @@ class StreamingService extends EventEmitter {
 	 */
 	private cleanupStreamingResources(messageId: string): void {
 		try {
+			// Get resource counts before cleanup for logging
+			const resourceCounts = {
+				activeStreams: this.activeStreams.size,
+				streamingPhases: this.streamingPhases.size,
+				knowledgePromises: this.knowledgeCompletionPromises.size,
+				toolCallBlocks: this.toolCallContentBlocks.size,
+			};
+
 			// Remove from active streams
 			this.activeStreams.delete(messageId);
 
@@ -2781,8 +2885,16 @@ class StreamingService extends EventEmitter {
 			this.toolCallContentBlocks.delete(messageId);
 
 			logger.debug(
-				`[STREAM] Cleaned up all streaming resources for message ${messageId}`,
+				`[STREAM] Cleaned up all streaming resources for message ${messageId}. ` +
+				`Resource counts before cleanup: ${JSON.stringify(resourceCounts)}`,
 			);
+
+			// Log warning if too many resources are still active
+			if (this.activeStreams.size > 10) {
+				logger.warn(
+					`[STREAM] High number of active streams: ${this.activeStreams.size}. Potential memory leak?`,
+				);
+			}
 		} catch (error) {
 			logger.error(
 				`[STREAM] Error cleaning up streaming resources: ${error}`,
@@ -3020,127 +3132,276 @@ class StreamingService extends EventEmitter {
 	/**
 	 * Handle stream errors with graceful recovery
 	 */
-	// --- _handleStreamError - More Robust ---
-	// Add a return type to signal if cleanup happened or should be deferred
+	// --- _handleStreamError - Enhanced with Comprehensive Error Recovery ---
 	private async _handleStreamError(
 		messageId: string,
 		chatId: string,
 		error: Error | any,
 		phase?: MessagePhase, // Phase when error occurred
-	): Promise<{ cleanedUp: boolean; errorHandled: boolean }> {
-		// <-- Return object
+	): Promise<{ cleanedUp: boolean; errorHandled: boolean; userMessage?: string; fallbackResponse?: string }> {
 		const errorTimestamp = Date.now();
-		const errorMessage =
-			error instanceof Error ? error.message : String(error);
-		const isRateLimitError =
-			error?.status === 429 || error?.cause?.status === 429; // Check for rate limit
+		const errorMessage = error instanceof Error ? error.message : String(error);
+
+		// Classify error type for better handling
+		const errorType = this.classifyStreamError(error);
+		const isRetryableError = this.isRetryableStreamError(errorType, error);
 
 		logger.error(
-			`[STREAM ERROR] Handling error for message ${messageId} (Chat: ${chatId}, Phase: ${phase || 'Unknown'}). Error: ${errorMessage}`,
-			error,
+			`[STREAM ERROR] Handling ${errorType} error for message ${messageId} (Chat: ${chatId}, Phase: ${phase || 'Unknown'}). Error: ${errorMessage}`,
+			{
+				errorType,
+				isRetryable: isRetryableError,
+				errorCode: error?.code,
+				errorStatus: error?.status,
+				phase: phase || 'Unknown'
+			}
 		);
 
+		// Generate user-friendly error message
+		const userFriendlyMessage = this.generateUserFriendlyErrorMessage(errorType, error, phase);
+		const fallbackResponse = this.getFallbackResponse(errorType, phase);
+
 		// Default to ERROR phase if not provided or standard
-		const finalPhaseOnError =
-			phase && phase !== MessagePhase.STANDARD
-				? phase
-				: MessagePhase.ERROR;
+		const finalPhaseOnError = phase && phase !== MessagePhase.STANDARD ? phase : MessagePhase.ERROR;
 
 		try {
-			// --- Database Updates (always attempt) ---
-			const [updateCount] = await Message.update(
-				{
-					status: MessageStatus.ERROR,
-					error: errorMessage,
-					// Don't mark complete immediately if retryable? Maybe only if retries fail?
-					// Let's keep marking complete for now, but the key is preserving state IF retry happens.
-					streamComplete: true,
-					processingComplete: true,
-					phase: finalPhaseOnError,
-				},
-				{ where: { id: messageId } },
-			);
+			// Determine if we should attempt graceful degradation
+			const shouldAttemptRecovery = this.shouldAttemptStreamRecovery(errorType, messageId, phase);
 
-			if (updateCount > 0) {
-				logger.info(
-					`[STREAM ERROR] Updated message ${messageId} status to ERROR in DB.`,
-				);
-			} else {
-				logger.warn(
-					`[STREAM ERROR] Message ${messageId} not found or already updated during error handling.`,
-				);
-			}
+			if (shouldAttemptRecovery) {
+				logger.info(`[STREAM ERROR] Attempting graceful recovery for ${errorType} error on message ${messageId}`);
 
-			// Clear active streaming ID from chat (this seems safe)
-			await Chat.update(
-				{ activeStreamingId: null, lastActivity: new Date() },
-				{ where: { id: chatId } },
-			);
-			logger.info(
-				`[STREAM ERROR] Cleared activeStreamingId for chat ${chatId}.`,
-			);
-
-			// --- Conditional Cleanup ---
-			let cleanedUp = false;
-			// Clean up ONLY if it's NOT a potentially retryable error like rate limiting
-			// OR if the caller explicitly tells us it's the final error after retries failed.
-			// For now, let's assume rate limit errors might be retried by the caller.
-			if (!isRateLimitError) {
-				logger.info(
-					`[STREAM ERROR] Non-retryable error or final failure. Cleaning up resources for ${messageId}.`,
-				);
-				this.cleanupStreamingResources(messageId);
-				cleanedUp = true;
-			} else {
-				logger.warn(
-					`[STREAM ERROR] Potentially retryable error (Rate Limit) for ${messageId}. Deferring full cleanup.`,
-				);
-				// We might still want to clear timers or specific parts of the state,
-				// but crucially, DO NOT delete the activeStreams entry here.
+				// Try to preserve partial progress and provide helpful feedback
 				const stream = this.activeStreams.get(messageId);
 				if (stream) {
-					stream.status = MessageStatus.ERROR; // Mark as error internally
+					// Update stream with error state but preserve progress
+					stream.status = MessageStatus.ERROR;
 					stream.phase = MessagePhase.ERROR;
-					this.activeStreams.set(messageId, stream); // Keep the entry!
+					stream.metadata = {
+						...stream.metadata,
+						errorType,
+						errorMessage: userFriendlyMessage,
+						partialProgress: true,
+						recoveryAttempted: true
+					};
+					this.activeStreams.set(messageId, stream);
 				}
-			}
 
-			// --- Signal Knowledge Completion Failure (if applicable) ---
-			if (this.knowledgeCompletionResolvers.has(messageId)) {
-				logger.info(
-					`[STREAM ERROR] Signaling knowledge completion failure for ${messageId}.`,
+				// Update database with graceful error state
+				const [updateCount] = await Message.update(
+					{
+						status: MessageStatus.ERROR,
+						error: userFriendlyMessage, // Use user-friendly message
+						phase: finalPhaseOnError,
+						// Don't mark as complete if retryable - allow for potential recovery
+						streamComplete: !isRetryableError,
+						processingComplete: !isRetryableError,
+						// Preserve any partial content that was generated
+						...(stream?.text && { text: stream.text }),
+						...(stream?.thinkingContent && { thinkingContent: stream.thinkingContent }),
+						...(stream?.thinkingProgress && { thinkingProgress: stream.thinkingProgress })
+					},
+					{ where: { id: messageId } },
 				);
-				// Use await here as signalKnowledgeCompletion is async
-				await this.signalKnowledgeCompletion(messageId, false);
+
+				// Emit enhanced WebSocket update with recovery information
+				websocketService.emitMessageUpdate(chatId, messageId, {
+					status: MessageStatus.ERROR,
+					phase: MessagePhase.ERROR,
+					errorMessage: userFriendlyMessage,
+					errorType: errorType,
+					isRetryable: isRetryableError,
+					complete: !isRetryableError,
+					timestamp: errorTimestamp,
+					fallbackResponse: fallbackResponse,
+					partialProgress: !!stream?.text
+				});
+
+				// Conditional cleanup based on error type
+				let cleanedUp = false;
+				if (!isRetryableError) {
+					logger.info(`[STREAM ERROR] Non-retryable ${errorType} error. Cleaning up resources for ${messageId}.`);
+					this.cleanupStreamingResources(messageId);
+					cleanedUp = true;
+				} else {
+					logger.info(`[STREAM ERROR] Retryable ${errorType} error. Preserving stream state for potential recovery.`);
+				}
+
+				return {
+					cleanedUp,
+					errorHandled: true,
+					userMessage: userFriendlyMessage,
+					fallbackResponse
+				};
+			} else {
+				// Standard error handling for non-recoverable errors
+				logger.warn(`[STREAM ERROR] No recovery possible for ${errorType} error on message ${messageId}`);
+
+				// --- Database Updates ---
+				const [updateCount] = await Message.update(
+					{
+						status: MessageStatus.ERROR,
+						error: userFriendlyMessage,
+						streamComplete: true,
+						processingComplete: true,
+						phase: finalPhaseOnError,
+					},
+					{ where: { id: messageId } },
+				);
+
+				// Clear active streaming ID from chat
+				await Chat.update(
+					{ activeStreamingId: null, lastActivity: new Date() },
+					{ where: { id: chatId } },
+				);
+
+				// Full cleanup for non-recoverable errors
+				this.cleanupStreamingResources(messageId);
+
+				// --- Signal Knowledge Completion Failure (if applicable) ---
+				if (this.knowledgeCompletionResolvers.has(messageId)) {
+					await this.signalKnowledgeCompletion(messageId, false);
+				}
+
+				// --- Emit WebSocket Updates ---
+				websocketService.emitMessageUpdate(chatId, messageId, {
+					status: MessageStatus.ERROR,
+					phase: MessagePhase.ERROR,
+					errorMessage: userFriendlyMessage,
+					errorType: errorType,
+					complete: true,
+					timestamp: errorTimestamp,
+					fallbackResponse: fallbackResponse
+				});
+
+				websocketService.emitToChat(chatId, 'message:error', {
+					messageId,
+					error: userFriendlyMessage,
+					errorType: errorType,
+					timestamp: errorTimestamp,
+					fallbackResponse: fallbackResponse
+				});
+
+				return {
+					cleanedUp: true,
+					errorHandled: true,
+					userMessage: userFriendlyMessage,
+					fallbackResponse
+				};
 			}
-
-			// --- Emit WebSocket Updates ---
-			websocketService.emitMessageUpdate(chatId, messageId, {
-				status: MessageStatus.ERROR,
-				phase: MessagePhase.ERROR,
-				errorMessage: errorMessage,
-				complete: true, // Signal processing stopped (due to error)
-				timestamp: errorTimestamp,
-			});
-			websocketService.emitToChat(chatId, 'message:error', {
-				messageId,
-				error: errorMessage,
-				timestamp: errorTimestamp,
-			});
-
-			logger.info(
-				`[STREAM ERROR] Graceful error handling completed for message ${messageId}. Cleanup deferred: ${!cleanedUp}`,
-			);
-			return { cleanedUp: cleanedUp, errorHandled: true }; // <-- Return status
 		} catch (recoveryError) {
 			logger.error(
 				`[STREAM ERROR] CRITICAL FAILURE during error recovery for message ${messageId}:`,
 				recoveryError,
 			);
-			// Still attempt cleanup as a last resort
+
+			// Emergency cleanup
 			this.cleanupStreamingResources(messageId);
-			return { cleanedUp: true, errorHandled: false }; // Indicate cleanup happened, but handling failed
+
+			// Emit critical error notification
+			websocketService.emitMessageUpdate(chatId, messageId, {
+				status: MessageStatus.ERROR,
+				phase: MessagePhase.ERROR,
+				errorMessage: "A critical error occurred during processing. Please try again.",
+				complete: true,
+				timestamp: errorTimestamp
+			});
+
+			return {
+				cleanedUp: true,
+				errorHandled: false,
+				userMessage: "A critical error occurred during processing. Please try again."
+			};
 		}
+	}
+
+	/**
+	 * Classify stream error types for better handling
+	 */
+	private classifyStreamError(error: any): string {
+		if (error?.status === 499 || error?.code === 'ECONNRESET') return 'connection';
+		if (error?.status === 429) return 'rate_limit';
+		if (error?.status >= 500) return 'server_error';
+		if (error?.message?.includes('timeout')) return 'timeout';
+		if (error?.message?.includes('resource') || error?.message?.includes('memory')) return 'resource_exhaustion';
+		if (error?.message?.includes('thinking')) return 'thinking_error';
+		if (error?.message?.includes('tool')) return 'tool_error';
+		return 'generic';
+	}
+
+	/**
+	 * Determine if a stream error is retryable
+	 */
+	private isRetryableStreamError(errorType: string, error: any): boolean {
+		const retryableTypes = ['connection', 'timeout', 'server_error', 'resource_exhaustion'];
+		return retryableTypes.includes(errorType) && (error?.status !== 400);
+	}
+
+	/**
+	 * Determine if we should attempt stream recovery
+	 */
+	private shouldAttemptStreamRecovery(errorType: string, messageId: string, phase?: MessagePhase): boolean {
+		// Always attempt recovery for connection and timeout issues
+		if (['connection', 'timeout'].includes(errorType)) {
+			return true;
+		}
+
+		// Attempt recovery for server errors and resource issues
+		if (['server_error', 'resource_exhaustion'].includes(errorType)) {
+			return true;
+		}
+
+		// Don't attempt recovery for client errors or authentication issues
+		if (['rate_limit', 'auth_error', 'validation_error'].includes(errorType)) {
+			return false;
+		}
+
+		// For thinking and tool errors, attempt recovery if we're not too far into the process
+		if (['thinking_error', 'tool_error'].includes(errorType)) {
+			const stream = this.activeStreams.get(messageId);
+			return !stream || !stream.text || stream.text.length < 1000; // Only if minimal progress
+		}
+
+		return false;
+	}
+
+	/**
+	 * Generate user-friendly error messages for different error types and phases
+	 */
+	private generateUserFriendlyErrorMessage(errorType: string, error: any, phase?: MessagePhase): string {
+		const phaseContext = phase ? ` during ${phase.toLowerCase()} phase` : '';
+
+		const messages: Record<string, string> = {
+			connection: `I'm experiencing connection difficulties${phaseContext}. This might be due to network issues or high server load. Please try your request again.`,
+			timeout: `Your request is taking longer than expected to process${phaseContext}. This might be due to high system load. Please try again, or consider simplifying your question.`,
+			rate_limit: `I'm currently experiencing high demand and need to pace my responses. Please wait a moment before sending your next request.`,
+			server_error: `I'm experiencing some internal technical issues${phaseContext}. The service should recover shortly. Please try again in a few moments.`,
+			resource_exhaustion: `I'm currently handling a high volume of requests${phaseContext}. Please try again in a few moments, or consider simplifying your request.`,
+			thinking_error: `I encountered an issue while processing your request${phaseContext}. Please try rephrasing your question or try again.`,
+			tool_error: `I had trouble accessing some information sources${phaseContext}. Please try your request again.`,
+			generic: `I encountered an unexpected issue while processing your request${phaseContext}. Please try again.`
+		};
+
+		return messages[errorType] || messages.generic;
+	}
+
+	/**
+	 * Get fallback responses for different error types
+	 */
+	private getFallbackResponse(errorType: string, phase?: MessagePhase): string | undefined {
+		if (errorType === 'timeout' && phase === MessagePhase.THINKING) {
+			return "I was working on analyzing your request in detail, but ran into processing limits. I can still help with a more direct approach - please let me know what specific information you need.";
+		}
+
+		if (errorType === 'resource_exhaustion') {
+			return "I'm currently managing high system load. For immediate assistance, please try asking a more specific question, and I'll do my best to help efficiently.";
+		}
+
+		if (errorType === 'tool_error') {
+			return "I had trouble accessing some data sources, but I can still help based on my general knowledge. Please let me know what information you're looking for.";
+		}
+
+		return undefined;
 	}
 
 	/**

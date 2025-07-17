@@ -4,7 +4,6 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import logger from '../lib/logger';
 import { v4 as uuidv4 } from 'uuid';
-import { QueryTypes } from 'sequelize';
 import documentProcessingService from './ai/rag/documentProcessingService';
 import vectorDatabaseService, {
 	DocumentMetadata,
