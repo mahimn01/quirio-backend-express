@@ -46,7 +46,7 @@ describe('ClaudeService Error Recovery System', () => {
 		test('should classify connection errors correctly', () => {
 			const connectionError = { code: 'ECONNRESET', message: 'Connection reset' };
 			const errorRecoverySystem = (claudeService as any).errorRecoverySystem;
-			
+
 			const result = errorRecoverySystem.analyzeErrorForRecovery(
 				connectionError,
 				'test-request-id',
@@ -60,7 +60,7 @@ describe('ClaudeService Error Recovery System', () => {
 		test('should classify timeout errors correctly', () => {
 			const timeoutError = { message: 'Request timeout', code: 'ETIMEDOUT' };
 			const errorRecoverySystem = (claudeService as any).errorRecoverySystem;
-			
+
 			const result = errorRecoverySystem.analyzeErrorForRecovery(
 				timeoutError,
 				'test-request-id',
@@ -76,7 +76,7 @@ describe('ClaudeService Error Recovery System', () => {
 		test('should classify rate limit errors correctly', () => {
 			const rateLimitError = { status: 429, message: 'Rate limit exceeded' };
 			const errorRecoverySystem = (claudeService as any).errorRecoverySystem;
-			
+
 			const result = errorRecoverySystem.analyzeErrorForRecovery(
 				rateLimitError,
 				'test-request-id',
@@ -90,7 +90,7 @@ describe('ClaudeService Error Recovery System', () => {
 		test('should classify server errors correctly', () => {
 			const serverError = { status: 500, message: 'Internal server error' };
 			const errorRecoverySystem = (claudeService as any).errorRecoverySystem;
-			
+
 			const result = errorRecoverySystem.analyzeErrorForRecovery(
 				serverError,
 				'test-request-id',
@@ -106,13 +106,13 @@ describe('ClaudeService Error Recovery System', () => {
 		test('should generate complexity reduction actions for timeout errors', () => {
 			const timeoutError = { message: 'timeout', code: 'ETIMEDOUT' };
 			const errorRecoverySystem = (claudeService as any).errorRecoverySystem;
-			
+
 			const result = errorRecoverySystem.analyzeErrorForRecovery(
 				timeoutError,
 				'test-request-id',
-				{ 
-					enableExtendedThinking: true, 
-					thinkingBudget: 32000, 
+				{
+					enableExtendedThinking: true,
+					thinkingBudget: 32000,
 					retryAttempt: 0,
 					originalParams: {
 						thinking: { budget_tokens: 32000 },
@@ -130,12 +130,12 @@ describe('ClaudeService Error Recovery System', () => {
 		test('should generate fallback mode actions for server errors', () => {
 			const serverError = { status: 500, message: 'Internal server error' };
 			const errorRecoverySystem = (claudeService as any).errorRecoverySystem;
-			
+
 			const result = errorRecoverySystem.analyzeErrorForRecovery(
 				serverError,
 				'test-request-id',
-				{ 
-					enableExtendedThinking: true, 
+				{
+					enableExtendedThinking: true,
 					retryAttempt: 0,
 					originalParams: {
 						thinking: { budget_tokens: 16000 },
@@ -153,12 +153,12 @@ describe('ClaudeService Error Recovery System', () => {
 		test('should limit tools for resource exhaustion', () => {
 			const resourceError = { message: 'resource exhaustion detected' };
 			const errorRecoverySystem = (claudeService as any).errorRecoverySystem;
-			
+
 			const result = errorRecoverySystem.analyzeErrorForRecovery(
 				resourceError,
 				'test-request-id',
-				{ 
-					enableExtendedThinking: true, 
+				{
+					enableExtendedThinking: true,
 					retryAttempt: 0,
 					originalParams: {
 						thinking: { budget_tokens: 16000 },
@@ -178,10 +178,10 @@ describe('ClaudeService Error Recovery System', () => {
 		test('should prevent recovery after max degradation steps', () => {
 			const error = { message: 'timeout' };
 			const errorRecoverySystem = (claudeService as any).errorRecoverySystem;
-			
+
 			// Simulate multiple degradation attempts
 			errorRecoverySystem.degradationHistory.set('test-request-id', 3);
-			
+
 			const result = errorRecoverySystem.analyzeErrorForRecovery(
 				error,
 				'test-request-id',
@@ -195,7 +195,7 @@ describe('ClaudeService Error Recovery System', () => {
 		test('should prevent recovery for rate limits after multiple retries', () => {
 			const rateLimitError = { status: 429, message: 'Rate limit exceeded' };
 			const errorRecoverySystem = (claudeService as any).errorRecoverySystem;
-			
+
 			const result = errorRecoverySystem.analyzeErrorForRecovery(
 				rateLimitError,
 				'test-request-id',
@@ -210,7 +210,7 @@ describe('ClaudeService Error Recovery System', () => {
 		test('should provide helpful messages for connection errors', () => {
 			const connectionError = { code: 'ECONNRESET' };
 			const errorRecoverySystem = (claudeService as any).errorRecoverySystem;
-			
+
 			const result = errorRecoverySystem.analyzeErrorForRecovery(
 				connectionError,
 				'test-request-id',
@@ -224,7 +224,7 @@ describe('ClaudeService Error Recovery System', () => {
 		test('should provide different messages for recovery vs non-recovery', () => {
 			const timeoutError = { message: 'timeout' };
 			const errorRecoverySystem = (claudeService as any).errorRecoverySystem;
-			
+
 			const recoveryResult = errorRecoverySystem.analyzeErrorForRecovery(
 				timeoutError,
 				'test-request-id-1',
@@ -247,11 +247,11 @@ describe('ClaudeService Error Recovery System', () => {
 	describe('Fallback Responses', () => {
 		test('should provide fallback responses for different error types', () => {
 			const errorRecoverySystem = (claudeService as any).errorRecoverySystem;
-			
+
 			// Force no recovery by setting max degradation
 			errorRecoverySystem.degradationHistory.set('test-request-id', 3);
 			errorRecoverySystem.degradationHistory.set('test-request-id-2', 3);
-			
+
 			const timeoutResult = errorRecoverySystem.analyzeErrorForRecovery(
 				{ message: 'timeout' },
 				'test-request-id',
@@ -327,16 +327,16 @@ describe('ClaudeService Error Recovery System', () => {
 	describe('Memory Management', () => {
 		test('should clean up degradation history', () => {
 			const errorRecoverySystem = (claudeService as any).errorRecoverySystem;
-			
+
 			// Add some degradation history
 			errorRecoverySystem.degradationHistory.set('request-1', 2);
 			errorRecoverySystem.degradationHistory.set('request-2', 1);
-			
+
 			expect(errorRecoverySystem.getDegradationLevel('request-1')).toBe(2);
-			
+
 			// Clean up specific request
 			errorRecoverySystem.cleanupRequest('request-1');
-			
+
 			expect(errorRecoverySystem.getDegradationLevel('request-1')).toBe(0);
 			expect(errorRecoverySystem.getDegradationLevel('request-2')).toBe(1);
 		});

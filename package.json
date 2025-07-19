@@ -15,23 +15,18 @@
     "prepush": "npm run lint",
     "test": "jest --coverage --runInBand --detectOpenHandles --forceExit --no-watchman",
     "test:watch": "jest --watch",
-
     "migrate:up": "sequelize-cli db:migrate",
     "migrate:down": "sequelize-cli db:migrate:undo",
     "migrate:down:all": "sequelize-cli db:migrate:undo:all",
     "migrate:status": "sequelize-cli db:migrate:status",
     "migrate:create": "sequelize-cli migration:generate",
-    
     "seed:up": "sequelize-cli db:seed:all",
     "seed:down": "sequelize-cli db:seed:undo:all",
     "seed:create": "sequelize-cli seed:generate",
-    
     "db:create": "sequelize-cli db:create",
     "db:drop": "sequelize-cli db:drop",
-
     "deploy:migrate": "NODE_ENV=production npm run migrate:up",
     "deploy:check": "NODE_ENV=production npm run migrate:status"
-    
   },
   "author": "Santosh Shinde",
   "license": "Apache-2.0",
@@ -132,6 +127,7 @@
     "prettier": "^3.3.3",
     "semantic-release": "^24.2.3",
     "sequelize-cli": "^6.6.3",
+    "socket.io-client": "^4.8.1",
     "supertest": "^7.0.0",
     "ts-jest": "^29.2.5",
     "ts-node": "^10.9.2",

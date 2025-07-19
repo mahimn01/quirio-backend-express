@@ -194,6 +194,7 @@ export class assistantService {
 					initialQuery: text,
 					status: MessageStatus.PROCESSING, // Initial processing status
 					phase: MessagePhase.SETUP, // Initial setup phase
+					requestId: requestId, // Store requestId for stream tracking and cancellation
 					// Initialize all relevant fields to avoid null issues later
 					attachments: [],
 					toolCalls: [],
@@ -573,6 +574,7 @@ export class assistantService {
 						toolResults: [],
 						error: '',
 					},
+					requestId, // Pass requestId for stream tracking
 				);
 			logger.info(
 				`[${requestId}] Response Generator completed. Thinking Used: ${responseResult.thinkingUsed}, ` +

@@ -116,6 +116,7 @@ export interface StreamingOptions {
 	onError?: (error: any) => void;
 	phase?: 'knowledge' | 'response' | 'thinking'; // Add thinking phase possibility
 	messageId?: string;
+	requestId?: string; // Add requestId for stream tracking and cancellation
 	enableExtendedThinking?: boolean;
 	thinkingBudget?: number;
 	enableInterleavedThinking?: boolean;

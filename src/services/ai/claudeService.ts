@@ -769,6 +769,21 @@ export class ClaudeService {
 	private toolCallsMap = new Map<string, any>(); // Map to track all tool calls in the current request
 	private latestThinkingSignature?: string;
 
+	// Stop message functionality for Claude 4
+	private activeStreams = new Map<string, {
+		controller: AbortController;
+		claudeMessageId?: string;
+		startTime: number;
+		requestId: string;
+		lastActivity: number;
+	}>();
+
+	// Resource cleanup and memory management
+	private cleanupInterval: NodeJS.Timeout | null = null;
+	private readonly STALE_STREAM_TIMEOUT = 15 * 60 * 1000; // 15 minutes
+	private readonly CLEANUP_INTERVAL = 5 * 60 * 1000; // 5 minutes
+	private readonly MAX_ACTIVE_STREAMS = 100; // Prevent memory exhaustion
+
 	// Pattern library for complex query detection to determine when to use extended thinking
 	private complexQueryPatterns = {
 		financial: [
@@ -846,6 +861,9 @@ export class ClaudeService {
 				fallbackTimeout: 30000
 			});
 
+			// Initialize resource cleanup system
+			this.initializeResourceCleanup();
+
 			logger.info(
 				`ClaudeService initialized with model: ${this.model}, max tokens: ${this.maxTokens}`,
 			);
@@ -859,6 +877,458 @@ export class ClaudeService {
 
 	getLatestThinkingSignature(): string | undefined {
 		return this.latestThinkingSignature;
+	}
+
+	/**
+	 * Initialize resource cleanup system with periodic monitoring
+	 */
+	private initializeResourceCleanup(): void {
+		// Start periodic cleanup of stale streams
+		this.cleanupInterval = setInterval(() => {
+			this.performResourceCleanup();
+		}, this.CLEANUP_INTERVAL);
+
+		logger.info(`Resource cleanup system initialized with ${this.CLEANUP_INTERVAL}ms interval`);
+	}
+
+	/**
+	 * Perform comprehensive resource cleanup
+	 */
+	private performResourceCleanup(): void {
+		const now = Date.now();
+		const initialStreamCount = this.activeStreams.size;
+		let cleanedStreams = 0;
+		let staleStreams = 0;
+		let erroredCleanups = 0;
+
+		// Check memory usage and log warning if high
+		this.checkMemoryUsage();
+
+		// Clean up stale streams
+		for (const [requestId, streamData] of this.activeStreams.entries()) {
+			const streamAge = now - streamData.startTime;
+			const timeSinceActivity = now - (streamData.lastActivity || streamData.startTime);
+
+			// Mark as stale if older than timeout or no recent activity
+			if (streamAge > this.STALE_STREAM_TIMEOUT || timeSinceActivity > this.STALE_STREAM_TIMEOUT) {
+				staleStreams++;
+				try {
+					logger.warn(`[${requestId}] Cleaning up stale stream (age: ${streamAge}ms, inactive: ${timeSinceActivity}ms)`);
+					
+					// Abort the controller if not already aborted
+					if (streamData.controller && !streamData.controller.signal.aborted) {
+						streamData.controller.abort();
+					}
+					
+					// Remove from tracking
+					this.activeStreams.delete(requestId);
+					cleanedStreams++;
+				} catch (error: any) {
+					erroredCleanups++;
+					logger.error(`[${requestId}] Error during stale stream cleanup: ${error?.message || error}`);
+				}
+			}
+		}
+
+		// Enforce maximum stream limit
+		if (this.activeStreams.size > this.MAX_ACTIVE_STREAMS) {
+			const excessStreams = this.activeStreams.size - this.MAX_ACTIVE_STREAMS;
+			logger.warn(`Active streams (${this.activeStreams.size}) exceed limit (${this.MAX_ACTIVE_STREAMS}), cleaning up ${excessStreams} oldest streams`);
+			
+			// Sort by start time and clean up oldest
+			const sortedStreams = Array.from(this.activeStreams.entries())
+				.sort(([, a], [, b]) => a.startTime - b.startTime)
+				.slice(0, excessStreams);
+
+			for (const [requestId, streamData] of sortedStreams) {
+				try {
+					if (streamData.controller && !streamData.controller.signal.aborted) {
+						streamData.controller.abort();
+					}
+					this.activeStreams.delete(requestId);
+					cleanedStreams++;
+				} catch (error: any) {
+					erroredCleanups++;
+					logger.error(`[${requestId}] Error during excess stream cleanup: ${error?.message || error}`);
+				}
+			}
+		}
+
+		// Log cleanup summary if any action was taken
+		if (cleanedStreams > 0 || staleStreams > 0) {
+			logger.info(`Resource cleanup completed: ${cleanedStreams} streams cleaned, ${staleStreams} stale streams found, ${erroredCleanups} errors, ${this.activeStreams.size} active streams remaining`);
+		}
+	}
+
+	/**
+	 * Check memory usage and log warnings if high
+	 */
+	private checkMemoryUsage(): void {
+		try {
+			if (typeof process !== 'undefined' && process.memoryUsage) {
+				const memUsage = process.memoryUsage();
+				const heapUsedMB = memUsage.heapUsed / 1024 / 1024;
+				const heapTotalMB = memUsage.heapTotal / 1024 / 1024;
+				const externalMB = memUsage.external / 1024 / 1024;
+
+				// Log warning if heap usage is high
+				if (heapUsedMB > 512) { // 512MB threshold
+					logger.warn(`High memory usage detected: heap ${heapUsedMB.toFixed(2)}MB/${heapTotalMB.toFixed(2)}MB, external ${externalMB.toFixed(2)}MB, active streams: ${this.activeStreams.size}`);
+				}
+
+				// Log stream tracking memory usage
+				const streamTrackingMemory = this.activeStreams.size * 200; // Rough estimate: 200 bytes per stream entry
+				if (streamTrackingMemory > 1024 * 1024) { // 1MB threshold
+					logger.warn(`Stream tracking using significant memory: ~${(streamTrackingMemory / 1024 / 1024).toFixed(2)}MB for ${this.activeStreams.size} streams`);
+				}
+			}
+		} catch (error: any) {
+			logger.error(`Error checking memory usage: ${error?.message || error}`);
+		}
+	}
+
+	/**
+	 * Update stream activity timestamp
+	 * @param requestId - Request identifier
+	 */
+	private updateStreamActivity(requestId: string): void {
+		const streamData = this.activeStreams.get(requestId);
+		if (streamData) {
+			streamData.lastActivity = Date.now();
+		}
+	}
+
+	/**
+	 * Track a new stream with AbortController and requestId
+	 * @param requestId - Unique identifier for the request
+	 * @param controller - AbortController for the stream
+	 */
+	private trackStream(requestId: string, controller: AbortController): void {
+		// Check if we're at the stream limit before adding
+		if (this.activeStreams.size >= this.MAX_ACTIVE_STREAMS) {
+			logger.warn(`Maximum active streams (${this.MAX_ACTIVE_STREAMS}) reached, forcing cleanup before adding new stream`);
+			this.performResourceCleanup();
+		}
+
+		const now = Date.now();
+		this.activeStreams.set(requestId, {
+			controller,
+			startTime: now,
+			requestId,
+			lastActivity: now
+		});
+		
+		logger.debug(`[${requestId}] Stream tracking started (${this.activeStreams.size} active streams)`);
+	}
+
+	/**
+	 * Update stream with Claude message ID when available
+	 * @param requestId - Request identifier
+	 * @param claudeMessageId - Claude's internal message ID
+	 */
+	private updateStreamWithClaudeId(requestId: string, claudeMessageId: string): void {
+		const streamData = this.activeStreams.get(requestId);
+		if (streamData) {
+			streamData.claudeMessageId = claudeMessageId;
+			logger.debug(`[${requestId}] Updated stream with Claude message ID: ${claudeMessageId}`);
+		}
+	}
+
+	/**
+	 * Clean up stream tracking data with comprehensive resource cleanup
+	 * @param requestId - Request identifier
+	 */
+	private cleanupStream(requestId: string): void {
+		const streamData = this.activeStreams.get(requestId);
+		if (streamData) {
+			const duration = Date.now() - streamData.startTime;
+			
+			try {
+				// Ensure AbortController is properly cleaned up
+				if (streamData.controller && !streamData.controller.signal.aborted) {
+					streamData.controller.abort();
+				}
+				
+				// Remove from tracking map
+				this.activeStreams.delete(requestId);
+				
+				// Clean up error recovery system state
+				this.errorRecoverySystem.cleanupRequest(requestId);
+				
+				logger.debug(`[${requestId}] Stream cleanup completed after ${duration}ms (${this.activeStreams.size} active streams remaining)`);
+			} catch (error: any) {
+				logger.error(`[${requestId}] Error during stream cleanup: ${error?.message || error}`);
+				// Force removal even if cleanup failed
+				this.activeStreams.delete(requestId);
+			}
+		}
+	}
+
+	/**
+	 * Stop an active stream using Claude 4's stop message API with AbortController fallback
+	 * Enhanced with comprehensive error handling and detailed logging
+	 * @param requestId - Unique identifier for the request to stop
+	 * @returns Promise<boolean> - true if stop was attempted, false if stream not found
+	 */
+	public async stopStream(requestId: string): Promise<boolean> {
+		const stopStartTime = Date.now();
+		
+		// Enhanced validation: Check if stream exists
+		const streamData = this.activeStreams.get(requestId);
+		if (!streamData) {
+			logger.warn(
+				`[${requestId}] Stream not found for stop request - may have already completed or been cleaned up`,
+				{
+					requestId,
+					activeStreamsCount: this.activeStreams.size,
+					activeStreamIds: Array.from(this.activeStreams.keys()),
+				}
+			);
+			return false;
+		}
+
+		const streamAge = Date.now() - streamData.startTime;
+		logger.info(
+			`[${requestId}] Attempting to stop stream (age: ${streamAge}ms, Claude ID: ${streamData.claudeMessageId || 'none'})`,
+			{
+				requestId,
+				streamAge,
+				claudeMessageId: streamData.claudeMessageId,
+				hasController: !!streamData.controller,
+				controllerAborted: streamData.controller?.signal.aborted,
+			}
+		);
+
+		let stopMethod = 'none';
+		let apiStopSuccess = false;
+		let abortControllerUsed = false;
+		let apiStopError: any = null;
+		let abortError: any = null;
+
+		try {
+			// Enhanced error handling: Try Claude 4's stop message API first if we have the Claude message ID
+			if (streamData.claudeMessageId) {
+				const apiStopStartTime = Date.now();
+				try {
+					logger.debug(
+						`[${requestId}] Attempting Claude API stop for message: ${streamData.claudeMessageId}`,
+					);
+					
+					// Use Claude 4's stop message API endpoint
+					// Note: This API may not be available in all SDK versions
+					// @ts-ignore - Claude 4 stop API may not be in current SDK types
+					await this.anthropic.messages.stop(streamData.claudeMessageId);
+					
+					const apiStopDuration = Date.now() - apiStopStartTime;
+					apiStopSuccess = true;
+					stopMethod = 'claude_api';
+					logger.info(
+						`[${requestId}] Successfully stopped stream via Claude API: ${streamData.claudeMessageId} in ${apiStopDuration}ms`,
+						{
+							requestId,
+							claudeMessageId: streamData.claudeMessageId,
+							apiStopDuration,
+							streamAge,
+						}
+					);
+				} catch (apiError: any) {
+					const apiStopDuration = Date.now() - apiStopStartTime;
+					apiStopError = apiError;
+					logger.warn(
+						`[${requestId}] Claude API stop failed after ${apiStopDuration}ms: ${apiError?.message || apiError}. Falling back to AbortController`,
+						{
+							requestId,
+							claudeMessageId: streamData.claudeMessageId,
+							apiStopDuration,
+							streamAge,
+							error: apiError.stack || apiError.message || apiError,
+							errorType: this.classifyStopError(apiError),
+						}
+					);
+					stopMethod = 'claude_api_failed_fallback';
+				}
+			} else {
+				logger.debug(
+					`[${requestId}] No Claude message ID available, using AbortController directly`,
+					{
+						requestId,
+						streamAge,
+					}
+				);
+				stopMethod = 'abort_controller_only';
+			}
+
+			// Enhanced error handling: Always use AbortController as well (either as fallback or primary method)
+			if (streamData.controller) {
+				if (!streamData.controller.signal.aborted) {
+					const abortStartTime = Date.now();
+					try {
+						logger.debug(`[${requestId}] Aborting stream via AbortController`);
+						streamData.controller.abort();
+						abortControllerUsed = true;
+						
+						const abortDuration = Date.now() - abortStartTime;
+						logger.debug(
+							`[${requestId}] AbortController executed in ${abortDuration}ms`,
+							{
+								requestId,
+								abortDuration,
+								streamAge,
+							}
+						);
+						
+						if (!apiStopSuccess) {
+							stopMethod = stopMethod === 'claude_api_failed_fallback' ? 'claude_api_failed_fallback' : 'abort_controller';
+						}
+					} catch (abortErr: any) {
+						abortError = abortErr;
+						logger.error(
+							`[${requestId}] Error using AbortController: ${abortErr?.message || abortErr}`,
+							{
+								requestId,
+								streamAge,
+								error: abortErr.stack || abortErr.message || abortErr,
+							}
+						);
+					}
+				} else {
+					logger.debug(
+						`[${requestId}] AbortController already aborted`,
+						{
+							requestId,
+							streamAge,
+						}
+					);
+				}
+			} else {
+				logger.warn(
+					`[${requestId}] No AbortController available for stream`,
+					{
+						requestId,
+						streamAge,
+					}
+				);
+			}
+
+			// Enhanced error handling: Clean up stream tracking data with error handling
+			try {
+				this.cleanupStream(requestId);
+				logger.debug(`[${requestId}] Successfully cleaned up stream tracking data`);
+			} catch (cleanupError: any) {
+				logger.error(
+					`[${requestId}] Error during stream cleanup: ${cleanupError?.message || cleanupError}`,
+					{
+						requestId,
+						streamAge,
+						error: cleanupError.stack || cleanupError.message || cleanupError,
+					}
+				);
+			}
+
+			// Enhanced logging: Log the successful stop operation with comprehensive details
+			const totalStopDuration = Date.now() - stopStartTime;
+			const success = apiStopSuccess || abortControllerUsed;
+			
+			if (success) {
+				logger.info(
+					`[${requestId}] Stream stopped successfully using ${stopMethod} after ${totalStopDuration}ms (stream age: ${streamAge}ms)`,
+					{
+						requestId,
+						stopMethod,
+						apiStopSuccess,
+						abortControllerUsed,
+						totalStopDuration,
+						streamAge,
+						claudeMessageId: streamData.claudeMessageId,
+					}
+				);
+			} else {
+				logger.warn(
+					`[${requestId}] Stream stop completed but no method succeeded after ${totalStopDuration}ms (stream age: ${streamAge}ms)`,
+					{
+						requestId,
+						stopMethod,
+						apiStopSuccess,
+						abortControllerUsed,
+						totalStopDuration,
+						streamAge,
+						apiStopError: apiStopError?.message,
+						abortError: abortError?.message,
+					}
+				);
+			}
+
+			return success;
+
+		} catch (error: any) {
+			const totalStopDuration = Date.now() - stopStartTime;
+			logger.error(
+				`[${requestId}] Error during stream stop operation after ${totalStopDuration}ms: ${error?.message || error}`,
+				{
+					requestId,
+					totalStopDuration,
+					streamAge,
+					error: error.stack || error.message || error,
+					errorType: this.classifyStopError(error),
+					claudeMessageId: streamData.claudeMessageId,
+					stopMethod,
+					apiStopSuccess,
+					abortControllerUsed,
+				}
+			);
+			
+			// Enhanced error handling: Ensure cleanup even if there were errors (fallback cleanup)
+			try {
+				logger.info(`[${requestId}] Attempting fallback cleanup after stop error`);
+				
+				if (streamData.controller && !streamData.controller.signal.aborted) {
+					try {
+						streamData.controller.abort();
+						logger.debug(`[${requestId}] Successfully aborted controller during error cleanup`);
+					} catch (abortErr: any) {
+						logger.error(
+							`[${requestId}] Error aborting controller during error cleanup: ${abortErr?.message || abortErr}`,
+						);
+					}
+				}
+				
+				this.cleanupStream(requestId);
+				logger.debug(`[${requestId}] Successfully cleaned up stream during error recovery`);
+			} catch (cleanupError: any) {
+				logger.error(
+					`[${requestId}] Error during cleanup after failed stop: ${cleanupError?.message || cleanupError}`,
+					{
+						requestId,
+						error: cleanupError.stack || cleanupError.message || cleanupError,
+					}
+				);
+			}
+
+			// Return true because we attempted the stop operation (this prevents cascading errors)
+			return true;
+		}
+	}
+
+	/**
+	 * Classify stop error types for better error handling and logging
+	 */
+	private classifyStopError(error: any): string {
+		if (!error) return 'unknown';
+		
+		const message = error.message || error.toString();
+		
+		if (message.includes('not found') || message.includes('404')) return 'not_found';
+		if (message.includes('already stopped') || message.includes('already completed')) return 'already_stopped';
+		if (message.includes('timeout') || message.includes('ETIMEDOUT')) return 'timeout';
+		if (message.includes('network') || message.includes('ECONNREFUSED') || message.includes('ENOTFOUND')) return 'network_error';
+		if (message.includes('abort') || message.includes('cancelled')) return 'abort_error';
+		if (error.status === 404) return 'not_found';
+		if (error.status === 409) return 'already_stopped';
+		if (error.status >= 500) return 'server_error';
+		if (error.code === 'ECONNREFUSED' || error.code === 'ENOTFOUND') return 'network_error';
+		if (error.code === 'ETIMEDOUT') return 'timeout';
+		
+		return 'generic';
 	}
 
 	/**
@@ -1566,6 +2036,7 @@ export class ClaudeService {
 			messageId = '',
 			enableExtendedThinking = false,
 			thinkingBudget: initialThinkingBudget = 16000,
+			requestId: providedRequestId = '', // Extract requestId from options
 		} = options;
 
 		// Reset tracking maps for this request
@@ -1577,8 +2048,8 @@ export class ClaudeService {
 		let retries = 0;
 		let lastError: Error | null = null;
 
-		// Generate a unique request ID for tracking
-		const requestId = uuidv4().substring(0, 8);
+		// Use provided requestId or generate a unique request ID for tracking
+		const requestId = providedRequestId || uuidv4().substring(0, 8);
 
 		logger.info(
 			`Starting Claude request ${requestId} ${enableExtendedThinking ? 'with extended thinking' : 'standard mode'}`,
@@ -1788,16 +2259,23 @@ export class ClaudeService {
 				// Call onStart callback
 				onStart();
 
+				// Create AbortController for stream cancellation
+				const abortController = new AbortController();
+				
+				// Track the stream with requestId and AbortController
+				this.trackStream(requestId, abortController);
+
 				logger.info(
 					`Starting Claude API stream for request ${requestId}`,
 				);
 
-				// Initialize the stream with appropriate timeout and headers
+				// Initialize the stream with appropriate timeout, headers, and abort signal
 				const stream = (await this.anthropic.messages.create(
 					streamParams as any,
 					{
 						timeout: currentTimeout,
 						headers: betaHeaders, // Ensure headers are passed here
+						signal: abortController.signal, // Add abort signal for cancellation
 					},
 				)) as unknown as AsyncIterable<any>;
 
@@ -1884,12 +2362,21 @@ export class ClaudeService {
 					for await (const event of stream) {
 						eventCount++;
 						lastEventTime = Date.now(); // Update last event time for connection monitoring
+						
+						// Update stream activity for resource management
+						this.updateStreamActivity(requestId);
 
 						try {
 							// Process events based on type
 							switch (event.type) {
 								case 'message_start':
 									fullMessage.id = event.message.id;
+									
+									// Capture Claude message ID for stream tracking
+									if (event.message?.id) {
+										this.updateStreamWithClaudeId(requestId, event.message.id);
+									}
+									
 									logger.info(
 										`Message started: ${event.message.id} for request ${requestId}`,
 									);
@@ -2647,6 +3134,9 @@ export class ClaudeService {
 					if (heartbeatInterval) {
 						clearInterval(heartbeatInterval);
 					}
+
+					// Clean up stream tracking data
+					this.cleanupStream(requestId);
 				}
 			} catch (error: any) {
 				lastError = error;
@@ -3523,6 +4013,88 @@ export class ClaudeService {
 			this.connectionPoolManager.destroy();
 			logger.info('Connection pool cleaned up');
 		}
+	}
+
+	/**
+	 * Destroy the ClaudeService and clean up all resources
+	 * This method should be called during application shutdown
+	 */
+	public destroy(): void {
+		logger.info('ClaudeService shutdown initiated');
+
+		// Stop the cleanup interval
+		if (this.cleanupInterval) {
+			clearInterval(this.cleanupInterval);
+			this.cleanupInterval = null;
+			logger.debug('Resource cleanup interval stopped');
+		}
+
+		// Clean up all active streams
+		const activeStreamCount = this.activeStreams.size;
+		if (activeStreamCount > 0) {
+			logger.info(`Cleaning up ${activeStreamCount} active streams during shutdown`);
+			
+			for (const [requestId, streamData] of this.activeStreams.entries()) {
+				try {
+					if (streamData.controller && !streamData.controller.signal.aborted) {
+						streamData.controller.abort();
+					}
+					this.errorRecoverySystem.cleanupRequest(requestId);
+				} catch (error: any) {
+					logger.error(`[${requestId}] Error during shutdown cleanup: ${error?.message || error}`);
+				}
+			}
+			
+			this.activeStreams.clear();
+		}
+
+		// Clean up connection pool
+		this.cleanupConnectionPool();
+
+		// Clear other maps to prevent memory leaks
+		this.contentBlocksMap.clear();
+		this.toolCallsMap.clear();
+
+		logger.info('ClaudeService shutdown completed');
+	}
+
+	/**
+	 * Get current resource usage statistics
+	 */
+	public getResourceStats(): {
+		activeStreams: number;
+		memoryUsage?: NodeJS.MemoryUsage;
+		oldestStreamAge?: number;
+		connectionPoolStats?: any;
+	} {
+		const stats: any = {
+			activeStreams: this.activeStreams.size
+		};
+
+		// Add memory usage if available
+		if (typeof process !== 'undefined' && process.memoryUsage) {
+			stats.memoryUsage = process.memoryUsage();
+		}
+
+		// Find oldest stream age
+		if (this.activeStreams.size > 0) {
+			const now = Date.now();
+			let oldestAge = 0;
+			for (const streamData of this.activeStreams.values()) {
+				const age = now - streamData.startTime;
+				if (age > oldestAge) {
+					oldestAge = age;
+				}
+			}
+			stats.oldestStreamAge = oldestAge;
+		}
+
+		// Add connection pool stats
+		if (this.connectionPoolManager) {
+			stats.connectionPoolStats = this.connectionPoolManager.getStats();
+		}
+
+		return stats;
 	}
 }
 

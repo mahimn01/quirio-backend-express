@@ -102,11 +102,12 @@ export class responseGeneratorService {
 		messageId?: string,
 		knowledgeResult?: KnowledgeResult,
 		homeResult?: HomeResult,
+		requestId?: string, // Accept requestId parameter for stream tracking
 	): Promise<ThreadResponse> {
-		const requestId = uuidv4().substring(0, 8);
+		const finalRequestId = requestId || uuidv4().substring(0, 8); // Use provided requestId or generate new one
 		const startTime = Date.now();
 		logger.info(
-			`[${requestId}] Generating enhanced Claude response with extended thinking - ${new Date().toISOString()}`,
+			`[${finalRequestId}] Generating enhanced Claude response with extended thinking - ${new Date().toISOString()}`,
 		);
 
 		// LONG-TERM BRAIN - MEMORY RETRIEVAL ---
@@ -135,7 +136,7 @@ export class responseGeneratorService {
 			// PHASE 1: Check if knowledge gathering has been completed
 			if (messageId) {
 				logger.info(
-					`[${requestId}] Checking knowledge gathering status for message ${messageId}`,
+					`[${finalRequestId}] Checking knowledge gathering status for message ${messageId}`,
 				);
 
 				const knowledgeComplete =
@@ -145,7 +146,7 @@ export class responseGeneratorService {
 
 				if (knowledgeComplete) {
 					logger.info(
-						`[${requestId}] Knowledge gathering complete for message ${messageId}`,
+						`[${finalRequestId}] Knowledge gathering complete for message ${messageId}`,
 					);
 
 					const knowledgeData =
@@ -528,6 +529,7 @@ export class responseGeneratorService {
 							},
 
 							messageId: messageId, // Ensure messageId is passed for DB updates within claudeService
+							requestId: finalRequestId, // Pass requestId for stream tracking and cancellation
 						};
 
 						// Prepare messages, filtering out any invalid ones (e.g., empty content)

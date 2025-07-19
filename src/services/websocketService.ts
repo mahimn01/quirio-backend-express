@@ -12,11 +12,17 @@ import { Server as WebSocketServer } from 'socket.io';
 import auth, { verifyToken } from '../middleware/auth';
 import logger from '../lib/logger';
 import {
+	Message,
 	MessagePhase,
 	MessageStatus,
 	KnowledgeSource,
 } from '../models/message.model';
 import { ClaudeToolCall, ToolCallPosition, ThinkingProgress } from './ai/types';
+
+// Import StreamingService type for proper typing
+interface StreamingServiceType {
+	cancelStream(messageId: string, chatId: string): Promise<void>;
+}
 
 /**
  * Enhanced interface for tracking tool positions in messages
@@ -285,6 +291,179 @@ class WebSocketService {
 				},
 			);
 
+			// Handle stop message requests
+			socket.on('stop:message', async (data: { messageId: string; chatId: string }) => {
+				const requestStartTime = Date.now();
+				const requestId = `stop-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+				
+				try {
+					logger.info(
+						`[SOCKET] [${requestId}] User ${userId} requesting to stop message ${data.messageId} in chat ${data.chatId}`,
+					);
+
+					// Validate request data exists
+					if (!data || typeof data !== 'object') {
+						logger.warn(
+							`[SOCKET] [${requestId}] Invalid stop message request from user ${userId}: invalid data object`,
+						);
+						socket.emit('message:error', {
+							error: 'Invalid request: data object is required',
+							timestamp: Date.now(),
+							requestId,
+						});
+						return;
+					}
+
+					// Validate messageId is provided and not empty
+					if (!data.messageId || typeof data.messageId !== 'string' || data.messageId.trim().length === 0) {
+						logger.warn(
+							`[SOCKET] [${requestId}] Invalid messageId from user ${userId}: ${data.messageId}`,
+						);
+						socket.emit('message:error', {
+							messageId: data.messageId,
+							chatId: data.chatId,
+							error: typeof data.messageId !== 'string' ? 'Invalid messageId format' : 'Invalid request: messageId and chatId are required',
+							timestamp: Date.now(),
+							requestId,
+						});
+						return;
+					}
+
+					// Validate chatId is provided and not empty
+					if (!data.chatId || typeof data.chatId !== 'string' || data.chatId.trim().length === 0) {
+						logger.warn(
+							`[SOCKET] [${requestId}] Invalid chatId from user ${userId}: ${data.chatId}`,
+						);
+						socket.emit('message:error', {
+							messageId: data.messageId,
+							chatId: data.chatId,
+							error: typeof data.chatId !== 'string' ? 'Invalid chatId format' : 'Invalid request: messageId and chatId are required',
+							timestamp: Date.now(),
+							requestId,
+						});
+						return;
+					}
+
+					// Enhanced validation: Check if message exists and get its current status
+					const message = await Message.findByPk(data.messageId);
+					
+					if (!message) {
+						logger.warn(
+							`[SOCKET] [${requestId}] Stop request for non-existent message ${data.messageId} from user ${userId}`,
+						);
+						socket.emit('message:error', {
+							messageId: data.messageId,
+							chatId: data.chatId,
+							error: 'Message not found',
+							type: 'message_not_found',
+							timestamp: Date.now(),
+							requestId,
+						});
+						return;
+					}
+
+					// Enhanced validation: Check if message is already completed
+					const completedStatuses = ['SENT', 'COMPLETE', 'ERROR', 'CANCELLED'];
+					if (completedStatuses.includes(message.status)) {
+						logger.info(
+							`[SOCKET] [${requestId}] No-op: Stop request for already completed message ${data.messageId} (status: ${message.status}) from user ${userId}`,
+						);
+						
+						// Emit a no-op completion event instead of an error
+						this.emitCancellationComplete(
+							data.chatId,
+							data.messageId,
+							'no_op_already_complete',
+							false,
+							{
+								originalStatus: message.status,
+								reason: `Message already in ${message.status} status`,
+								requestId,
+							}
+						);
+						return;
+					}
+
+					// Enhanced validation: Check for duplicate stop requests
+					const { default: streamingService } = await import('./streamingService');
+					if (streamingService.isDuplicateStopRequest && streamingService.isDuplicateStopRequest(data.messageId)) {
+						logger.warn(
+							`[SOCKET] [${requestId}] Duplicate stop request detected for message ${data.messageId} from user ${userId}`,
+						);
+						socket.emit('message:error', {
+							messageId: data.messageId,
+							chatId: data.chatId,
+							error: 'Stop request already in progress',
+							type: 'duplicate_request',
+							timestamp: Date.now(),
+							requestId,
+						});
+						return;
+					}
+
+					// Emit immediate feedback to indicate cancellation is starting
+					this.emitCancellationStart(data.chatId, data.messageId, userId);
+
+					logger.info(
+						`[SOCKET] [${requestId}] Emitted cancelling event for message ${data.messageId}, forwarding to StreamingService`,
+					);
+
+					// Forward stop request to StreamingService with enhanced context
+					await streamingService.cancelStream(data.messageId, data.chatId, {
+						requestId,
+						userId,
+						requestStartTime,
+						source: 'websocket',
+					});
+
+					const requestDuration = Date.now() - requestStartTime;
+					logger.info(
+						`[SOCKET] [${requestId}] Successfully processed stop request for message ${data.messageId} in ${requestDuration}ms`,
+					);
+
+				} catch (error: any) {
+					const requestDuration = Date.now() - requestStartTime;
+					logger.error(
+						`[SOCKET] [${requestId}] Error handling stop message request from user ${userId} after ${requestDuration}ms: ${error.message || error}`,
+						{
+							messageId: data?.messageId,
+							chatId: data?.chatId,
+							userId,
+							requestId,
+							duration: requestDuration,
+							error: error.stack || error.message || error,
+						}
+					);
+
+					// Enhanced error handling with proper context
+					if (data?.chatId && data?.messageId) {
+						this.emitCancellationError(
+							data.chatId, 
+							data.messageId, 
+							this.getErrorMessage(error),
+							{ 
+								userId,
+								requestId,
+								duration: requestDuration,
+								originalError: error.message || error,
+								errorType: this.classifyError(error),
+							}
+						);
+					} else {
+						// Fallback for cases where we don't have proper data
+						socket.emit('message:error', {
+							messageId: data?.messageId,
+							chatId: data?.chatId,
+							error: this.getErrorMessage(error),
+							type: 'cancellation_error',
+							timestamp: Date.now(),
+							requestId,
+							duration: requestDuration,
+						});
+					}
+				}
+			});
+
 			// Handle disconnection
 			socket.on('disconnect', (reason) => {
 				logger.info(
@@ -415,6 +594,165 @@ class WebSocketService {
 
 		this.io.to(`chat:${chatId}`).emit(event, data);
 		logger.info(`[SOCKET] Event ${event} sent to chat ${chatId}`);
+	}
+
+	/**
+	 * Emit cancellation start event with proper payload structure
+	 */
+	emitCancellationStart(chatId: string, messageId: string, userId?: string) {
+		if (!this.io) {
+			logger.warn(
+				`[SOCKET] Cannot emit cancellation start to chat ${chatId}: WebSocket server not initialized`,
+			);
+			return;
+		}
+
+		const payload = {
+			messageId,
+			chatId,
+			userId,
+			timestamp: Date.now(),
+			status: 'cancelling',
+		};
+
+		logger.info(
+			`[SOCKET] Emitting message:cancelling for message ${messageId} in chat ${chatId}`,
+		);
+
+		this.emitToChat(chatId, 'message:cancelling', payload);
+	}
+
+	/**
+	 * Emit cancellation completion event with proper payload structure
+	 */
+	emitCancellationComplete(
+		chatId: string, 
+		messageId: string, 
+		method: string = 'unknown',
+		claudeStopSuccess: boolean = false,
+		additionalData?: any
+	) {
+		if (!this.io) {
+			logger.warn(
+				`[SOCKET] Cannot emit cancellation complete to chat ${chatId}: WebSocket server not initialized`,
+			);
+			return;
+		}
+
+		const payload = {
+			messageId,
+			chatId,
+			timestamp: Date.now(),
+			status: 'cancelled',
+			method,
+			claudeStopSuccess,
+			...additionalData,
+		};
+
+		logger.info(
+			`[SOCKET] Emitting message:cancelled for message ${messageId} in chat ${chatId} (method: ${method})`,
+		);
+
+		this.emitToChat(chatId, 'message:cancelled', payload);
+	}
+
+	/**
+	 * Emit cancellation error event with proper payload structure
+	 */
+	emitCancellationError(
+		chatId: string, 
+		messageId: string, 
+		error: string,
+		additionalData?: any
+	) {
+		if (!this.io) {
+			logger.warn(
+				`[SOCKET] Cannot emit cancellation error to chat ${chatId}: WebSocket server not initialized`,
+			);
+			return;
+		}
+
+		const payload = {
+			messageId,
+			chatId,
+			timestamp: Date.now(),
+			error,
+			type: 'cancellation_error',
+			...additionalData,
+		};
+
+		logger.error(
+			`[SOCKET] Emitting message:error for cancellation failure - message ${messageId} in chat ${chatId}: ${error}`,
+		);
+
+		this.emitToChat(chatId, 'message:error', payload);
+	}
+
+	/**
+	 * Get user-friendly error message from error object
+	 */
+	private getErrorMessage(error: any): string {
+		if (typeof error === 'string') {
+			return error;
+		}
+		
+		if (error?.message) {
+			// Handle specific error types with user-friendly messages
+			if (error.message.includes('not found')) {
+				return 'Message not found';
+			}
+			if (error.message.includes('already completed') || error.message.includes('already cancelled')) {
+				return 'Message has already been completed';
+			}
+			if (error.message.includes('duplicate')) {
+				return 'Stop request already in progress';
+			}
+			if (error.message.includes('timeout')) {
+				return 'Request timed out';
+			}
+			if (error.message.includes('network') || error.message.includes('connection')) {
+				return 'Network connection error';
+			}
+			return error.message;
+		}
+		
+		return 'An unexpected error occurred';
+	}
+
+	/**
+	 * Classify error type for better error handling
+	 */
+	private classifyError(error: any): string {
+		if (typeof error === 'string') {
+			if (error.includes('not found')) return 'not_found';
+			if (error.includes('already completed')) return 'already_completed';
+			if (error.includes('duplicate')) return 'duplicate_request';
+			if (error.includes('timeout')) return 'timeout';
+			if (error.includes('network') || error.includes('connection')) return 'network_error';
+			return 'generic';
+		}
+
+		if (error?.message) {
+			if (error.message.includes('not found')) return 'not_found';
+			if (error.message.includes('already completed') || error.message.includes('already cancelled')) return 'already_completed';
+			if (error.message.includes('duplicate')) return 'duplicate_request';
+			if (error.message.includes('timeout')) return 'timeout';
+			if (error.message.includes('network') || error.message.includes('connection')) return 'network_error';
+		}
+
+		if (error?.code) {
+			if (error.code === 'ENOTFOUND' || error.code === 'ECONNREFUSED') return 'network_error';
+			if (error.code === 'ETIMEDOUT') return 'timeout';
+		}
+
+		if (error?.status) {
+			if (error.status === 404) return 'not_found';
+			if (error.status === 409) return 'duplicate_request';
+			if (error.status === 408 || error.status === 504) return 'timeout';
+			if (error.status >= 500) return 'server_error';
+		}
+
+		return 'generic';
 	}
 
 	/**

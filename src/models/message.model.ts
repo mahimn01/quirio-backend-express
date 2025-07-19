@@ -211,6 +211,12 @@ export class Message extends Model {
 	// Web Search Fields (JSONB for arrays/objects)
 	public webSearchResults?: WebSearchBatchResult[] | null; // Array of search results (JSONB, Nullable)
 
+	// Claude 4 Stop Message Fields - Request tracking for cancellation
+	public requestId?: string; // Claude API request ID for stream management
+	public claudeMessageId?: string; // Claude's internal message ID
+	public cancellationReason?: string; // Why the message was cancelled
+	public cancelledAt?: Date; // When the message was cancelled
+
 	// Enhanced toJSON method to ensure proper serialization
 	toJSON(): any {
 		const values = super.toJSON();
@@ -481,6 +487,31 @@ export function initMessageModel(sequelize: Sequelize): void {
 				type: DataTypes.INTEGER,
 				defaultValue: 0,
 				field: 'saved_homes_count',
+			},
+			// Claude 4 Stop Message Fields - Request tracking for cancellation
+			requestId: {
+				type: DataTypes.STRING,
+				allowNull: true,
+				field: 'request_id',
+				comment: 'Claude API request ID for stream management and cancellation'
+			},
+			claudeMessageId: {
+				type: DataTypes.STRING,
+				allowNull: true,
+				field: 'claude_message_id',
+				comment: 'Claude\'s internal message ID for API stop requests'
+			},
+			cancellationReason: {
+				type: DataTypes.STRING,
+				allowNull: true,
+				field: 'cancellation_reason',
+				comment: 'Reason why the message was cancelled (user, timeout, error, etc.)'
+			},
+			cancelledAt: {
+				type: DataTypes.DATE,
+				allowNull: true,
+				field: 'cancelled_at',
+				comment: 'Timestamp when the message was cancelled'
 			},
 			createdAt: {
                 type: DataTypes.DATE,
