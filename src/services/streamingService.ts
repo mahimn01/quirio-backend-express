@@ -983,7 +983,7 @@ class StreamingService extends EventEmitter {
 	/**
 	 * Map streaming error types to AI error types for proper error tracking
 	 */
-	private mapErrorTypeToAIErrorType(errorType: string): string {
+	private async mapErrorTypeToAIErrorType(errorType: string): Promise<string> {
 		const { AIErrorType } = await import('../models/message.model');
 
 		switch (errorType) {
