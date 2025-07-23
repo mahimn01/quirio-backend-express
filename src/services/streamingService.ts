@@ -981,6 +981,69 @@ class StreamingService extends EventEmitter {
 	}
 
 	/**
+	 * Map streaming error types to AI error types for proper error tracking
+	 */
+	private mapErrorTypeToAIErrorType(errorType: string): string {
+		const { AIErrorType } = await import('../models/message.model');
+
+		switch (errorType) {
+			case 'rate_limit':
+			case 'rate_limiting':
+				return AIErrorType.RATE_LIMIT;
+			case 'context_limit':
+			case 'context_too_large':
+				return AIErrorType.CONTEXT_LIMIT;
+			case 'service_overload':
+			case 'server_error':
+			case 'resource_exhaustion':
+				return AIErrorType.SERVICE_OVERLOAD;
+			case 'tool_error':
+			case 'tool_iterations':
+				return AIErrorType.TOOL_ITERATIONS;
+			case 'connection':
+			case 'timeout':
+			case 'network':
+				return AIErrorType.NETWORK;
+			case 'authentication':
+			case 'auth':
+				return AIErrorType.AUTHENTICATION;
+			default:
+				return AIErrorType.UNKNOWN;
+		}
+	}
+
+	/**
+	 * Generate appropriate error codes for different error types
+	 */
+	private async generateErrorCode(errorType: string, error: any): Promise<string> {
+		const { AIErrorCode } = await import('../models/message.model');
+
+		switch (errorType) {
+			case 'rate_limit':
+			case 'rate_limiting':
+				return error?.status === 429 ? AIErrorCode.GLOBAL_RATE_LIMIT_EXCEEDED : AIErrorCode.USER_RATE_LIMIT_EXCEEDED;
+			case 'context_limit':
+			case 'context_too_large':
+				return AIErrorCode.CONTEXT_TOO_LARGE;
+			case 'service_overload':
+				return AIErrorCode.SERVICE_OVERLOADED;
+			case 'server_error':
+			case 'resource_exhaustion':
+				return AIErrorCode.SERVICE_UNAVAILABLE;
+			case 'tool_error':
+				return AIErrorCode.TOOL_EXECUTION_FAILED;
+			case 'tool_iterations':
+				return AIErrorCode.MAX_TOOL_ITERATIONS;
+			case 'connection':
+				return AIErrorCode.NETWORK_UNREACHABLE;
+			case 'timeout':
+				return AIErrorCode.CONNECTION_TIMEOUT;
+			default:
+				return 'UNKNOWN_ERROR';
+		}
+	}
+
+	/**
 	 * Get relevant keywords for a tool based on its name and input
 	 */
 	private getToolKeywords(toolName: string, toolInput: any): string[] {
@@ -3142,44 +3205,112 @@ class StreamingService extends EventEmitter {
 		const errorTimestamp = Date.now();
 		const errorMessage = error instanceof Error ? error.message : String(error);
 
-		// Classify error type for better handling
-		const errorType = this.classifyStreamError(error);
-		const isRetryableError = this.isRetryableStreamError(errorType, error);
+		// Import AI error handler
+		const { aiErrorHandler } = await import('./ai/aiErrorHandler');
+
+		// Get user context from the stream or message
+		const stream = this.activeStreams.get(messageId);
+		let userId: string | undefined;
+
+		try {
+			// Try to get user ID from the message
+			const { Chat } = await import('../models/chat.model');
+			const { User } = await import('../models/user.model');
+			
+			const message = await Message.findByPk(messageId, {
+				include: [{
+					model: Chat,
+					as: 'chat',
+					include: [{
+						model: User,
+						as: 'user',
+						attributes: ['id']
+					}]
+				}]
+			});
+			userId = message?.chat?.user?.id;
+
+			if (!userId) {
+				logger.warn(`[STREAM ERROR] No user ID found for message ${messageId}. Message: ${!!message}, Chat: ${!!message?.chat}, User: ${!!message?.chat?.user}`);
+			} else {
+				logger.debug(`[STREAM ERROR] Retrieved user ID ${userId} for message ${messageId}`);
+			}
+		} catch (userLookupError) {
+			logger.warn(`[STREAM ERROR] Could not retrieve user ID for message ${messageId}: ${userLookupError}`);
+		}
+
+		// Classify error using AI error handler for proper classification
+		const aiError = aiErrorHandler.classifyError(error, {
+			requestId: stream?.currentRequestId || `stream_${Date.now()}`,
+			userId: userId,
+			operation: `message_streaming_${phase?.toLowerCase() || 'unknown'}`,
+			attemptCount: 1,
+			originalError: error,
+			additionalData: {
+				messageId,
+				chatId,
+				phase: phase || 'Unknown',
+				streamingContext: {
+					hasPartialText: !!stream?.text,
+					hasThinkingContent: !!stream?.thinkingContent,
+					thinkingProgress: stream?.thinkingProgress
+				}
+			}
+		});
+
+		// Handle the error with proper logging and context tracking
+		await aiErrorHandler.handleError(aiError, {
+			userId: userId,
+			operation: `message_streaming_${phase?.toLowerCase() || 'unknown'}`,
+			attemptCount: 1,
+			originalError: error,
+			additionalData: { messageId, chatId, phase }
+		});
+
+		// Use AI error handler's user message
+		const userFriendlyMessage = aiError.userMessage;
+		const fallbackResponse = this.getFallbackResponse(aiError.type, phase);
 
 		logger.error(
-			`[STREAM ERROR] Handling ${errorType} error for message ${messageId} (Chat: ${chatId}, Phase: ${phase || 'Unknown'}). Error: ${errorMessage}`,
+			`[STREAM ERROR] Handling ${aiError.type}/${aiError.code} error for message ${messageId} (Chat: ${chatId}, Phase: ${phase || 'Unknown'}). Error: ${errorMessage}`,
 			{
-				errorType,
-				isRetryable: isRetryableError,
-				errorCode: error?.code,
-				errorStatus: error?.status,
+				errorType: aiError.type,
+				errorCode: aiError.code,
+				isRetryable: aiError.retryable,
+				userId: userId,
 				phase: phase || 'Unknown'
 			}
 		);
 
-		// Generate user-friendly error message
-		const userFriendlyMessage = this.generateUserFriendlyErrorMessage(errorType, error, phase);
-		const fallbackResponse = this.getFallbackResponse(errorType, phase);
-
 		// Default to ERROR phase if not provided or standard
 		const finalPhaseOnError = phase && phase !== MessagePhase.STANDARD ? phase : MessagePhase.ERROR;
 
+		// Determine if we should attempt graceful degradation
+		const shouldAttemptRecovery = this.shouldAttemptStreamRecovery(aiError.type, messageId, phase);
+
 		try {
-			// Determine if we should attempt graceful degradation
-			const shouldAttemptRecovery = this.shouldAttemptStreamRecovery(errorType, messageId, phase);
+			// Get stream data early for use throughout the method
+			const stream = this.activeStreams.get(messageId);
+
+			// Send structured AI error to WebSocket service for proper frontend handling
+			websocketService.handleAIError(chatId, messageId, aiError, {
+				userId: userId,
+				operation: `message_streaming_${phase?.toLowerCase() || 'unknown'}`,
+				attemptCount: 1
+			});
 
 			if (shouldAttemptRecovery) {
-				logger.info(`[STREAM ERROR] Attempting graceful recovery for ${errorType} error on message ${messageId}`);
+				logger.info(`[STREAM ERROR] Attempting graceful recovery for ${aiError.type}/${aiError.code} error on message ${messageId}`);
 
 				// Try to preserve partial progress and provide helpful feedback
-				const stream = this.activeStreams.get(messageId);
 				if (stream) {
 					// Update stream with error state but preserve progress
 					stream.status = MessageStatus.ERROR;
 					stream.phase = MessagePhase.ERROR;
 					stream.metadata = {
 						...stream.metadata,
-						errorType,
+						errorType: aiError.type,
+						errorCode: aiError.code,
 						errorMessage: userFriendlyMessage,
 						partialProgress: true,
 						recoveryAttempted: true
@@ -3187,15 +3318,37 @@ class StreamingService extends EventEmitter {
 					this.activeStreams.set(messageId, stream);
 				}
 
-				// Update database with graceful error state
+				// Update database with graceful error state using proper error tracking fields
 				const [updateCount] = await Message.update(
 					{
 						status: MessageStatus.ERROR,
-						error: userFriendlyMessage, // Use user-friendly message
+						errorMessage: userFriendlyMessage, // Use user-friendly message
 						phase: finalPhaseOnError,
+						// Proper error tracking fields
+						errorType: aiError.type,
+						errorCode: aiError.code,
+						aiErrorMessage: userFriendlyMessage,
+						errorOccurredAt: new Date(),
+						isRetryable: aiError.retryable,
+						retryCount: 0, // Reset retry count for new error
+						errorContext: {
+							originalError: error?.message || 'Unknown error',
+							errorType: aiError.type,
+							errorCode: aiError.code,
+							phase: finalPhaseOnError,
+							timestamp: new Date(),
+							streamingContext: {
+								hasPartialText: !!stream?.text,
+								hasThinkingContent: !!stream?.thinkingContent,
+								thinkingProgress: stream?.thinkingProgress
+							},
+							occurredAt: new Date(),
+							retryCount: 0,
+							resolvedAt: null
+						},
 						// Don't mark as complete if retryable - allow for potential recovery
-						streamComplete: !isRetryableError,
-						processingComplete: !isRetryableError,
+						streamComplete: !aiError.retryable,
+						processingComplete: !aiError.retryable,
 						// Preserve any partial content that was generated
 						...(stream?.text && { text: stream.text }),
 						...(stream?.thinkingContent && { thinkingContent: stream.thinkingContent }),
@@ -3209,9 +3362,10 @@ class StreamingService extends EventEmitter {
 					status: MessageStatus.ERROR,
 					phase: MessagePhase.ERROR,
 					errorMessage: userFriendlyMessage,
-					errorType: errorType,
-					isRetryable: isRetryableError,
-					complete: !isRetryableError,
+					errorType: aiError.type,
+					errorCode: aiError.code,
+					isRetryable: aiError.retryable,
+					complete: !aiError.retryable,
 					timestamp: errorTimestamp,
 					fallbackResponse: fallbackResponse,
 					partialProgress: !!stream?.text
@@ -3219,12 +3373,12 @@ class StreamingService extends EventEmitter {
 
 				// Conditional cleanup based on error type
 				let cleanedUp = false;
-				if (!isRetryableError) {
-					logger.info(`[STREAM ERROR] Non-retryable ${errorType} error. Cleaning up resources for ${messageId}.`);
+				if (!aiError.retryable) {
+					logger.info(`[STREAM ERROR] Non-retryable ${aiError.type}/${aiError.code} error. Cleaning up resources for ${messageId}.`);
 					this.cleanupStreamingResources(messageId);
 					cleanedUp = true;
 				} else {
-					logger.info(`[STREAM ERROR] Retryable ${errorType} error. Preserving stream state for potential recovery.`);
+					logger.info(`[STREAM ERROR] Retryable ${aiError.type}/${aiError.code} error. Preserving stream state for potential recovery.`);
 				}
 
 				return {
@@ -3235,16 +3389,38 @@ class StreamingService extends EventEmitter {
 				};
 			} else {
 				// Standard error handling for non-recoverable errors
-				logger.warn(`[STREAM ERROR] No recovery possible for ${errorType} error on message ${messageId}`);
+				logger.warn(`[STREAM ERROR] No recovery possible for ${aiError.type}/${aiError.code} error on message ${messageId}`);
 
 				// --- Database Updates ---
 				const [updateCount] = await Message.update(
 					{
 						status: MessageStatus.ERROR,
-						error: userFriendlyMessage,
+						errorMessage: userFriendlyMessage,
 						streamComplete: true,
 						processingComplete: true,
 						phase: finalPhaseOnError,
+						// Proper error tracking fields
+						errorType: aiError.type,
+						errorCode: aiError.code,
+						aiErrorMessage: userFriendlyMessage,
+						errorOccurredAt: new Date(),
+						isRetryable: false, // Non-recoverable errors are not retryable
+						retryCount: 0,
+						errorContext: {
+							originalError: error?.message || 'Unknown error',
+							errorType: aiError.type,
+							errorCode: aiError.code,
+							phase: finalPhaseOnError,
+							timestamp: new Date(),
+							streamingContext: {
+								hasPartialText: !!stream?.text,
+								hasThinkingContent: !!stream?.thinkingContent,
+								thinkingProgress: stream?.thinkingProgress
+							},
+							occurredAt: new Date(),
+							retryCount: 0,
+							resolvedAt: null
+						}
 					},
 					{ where: { id: messageId } },
 				);
@@ -3268,19 +3444,14 @@ class StreamingService extends EventEmitter {
 					status: MessageStatus.ERROR,
 					phase: MessagePhase.ERROR,
 					errorMessage: userFriendlyMessage,
-					errorType: errorType,
+					errorType: aiError.type,
+					errorCode: aiError.code,
 					complete: true,
 					timestamp: errorTimestamp,
 					fallbackResponse: fallbackResponse
 				});
 
-				websocketService.emitToChat(chatId, 'message:error', {
-					messageId,
-					error: userFriendlyMessage,
-					errorType: errorType,
-					timestamp: errorTimestamp,
-					fallbackResponse: fallbackResponse
-				});
+				// Don't emit generic message:error - the AI error was already sent via handleAIError
 
 				return {
 					cleanedUp: true,
@@ -3326,6 +3497,15 @@ class StreamingService extends EventEmitter {
 		if (error?.message?.includes('resource') || error?.message?.includes('memory')) return 'resource_exhaustion';
 		if (error?.message?.includes('thinking')) return 'thinking_error';
 		if (error?.message?.includes('tool')) return 'tool_error';
+
+		// Context limit error detection
+		if (error?.message?.toLowerCase().includes('context') ||
+			error?.message?.toLowerCase().includes('conversation has become too long') ||
+			error?.message?.toLowerCase().includes('token limit') ||
+			error?.message?.toLowerCase().includes('too long to process')) {
+			return 'context_limit';
+		}
+
 		return 'generic';
 	}
 
@@ -3344,6 +3524,11 @@ class StreamingService extends EventEmitter {
 		// Always attempt recovery for connection and timeout issues
 		if (['connection', 'timeout'].includes(errorType)) {
 			return true;
+		}
+
+		// Never attempt recovery for context limit errors - they require user action
+		if (errorType === 'context_limit') {
+			return false;
 		}
 
 		// Attempt recovery for server errors and resource issues
@@ -3379,6 +3564,7 @@ class StreamingService extends EventEmitter {
 			resource_exhaustion: `I'm currently handling a high volume of requests${phaseContext}. Please try again in a few moments, or consider simplifying your request.`,
 			thinking_error: `I encountered an issue while processing your request${phaseContext}. Please try rephrasing your question or try again.`,
 			tool_error: `I had trouble accessing some information sources${phaseContext}. Please try your request again.`,
+			context_limit: `The conversation has become too long for me to process effectively. Please start a new conversation or try summarizing your previous messages.`,
 			generic: `I encountered an unexpected issue while processing your request${phaseContext}. Please try again.`
 		};
 
@@ -3399,6 +3585,10 @@ class StreamingService extends EventEmitter {
 
 		if (errorType === 'tool_error') {
 			return "I had trouble accessing some data sources, but I can still help based on my general knowledge. Please let me know what information you're looking for.";
+		}
+
+		if (errorType === 'context_limit') {
+			return "To continue our conversation effectively, please start a new chat. This will give me a fresh context to work with and ensure I can provide you with the best possible assistance.";
 		}
 
 		return undefined;
@@ -3558,7 +3748,7 @@ class StreamingService extends EventEmitter {
 					const stopStartTime = Date.now();
 					claudeStopSuccess = await claudeService.stopStream(claudeRequestId);
 					const stopDuration = Date.now() - stopStartTime;
-					
+
 					if (claudeStopSuccess) {
 						stopMethod = 'claude_api';
 						stopMethodDetails = `API stop successful in ${stopDuration}ms`;
@@ -3776,7 +3966,7 @@ class StreamingService extends EventEmitter {
 					requestId,
 				}
 			);
-			
+
 			// Enhanced error handling: Comprehensive fallback cleanup for failed cancellation attempts
 			try {
 				logger.info(
@@ -3802,7 +3992,7 @@ class StreamingService extends EventEmitter {
 						}
 					);
 				}
-				
+
 				// Signal knowledge completion failure to prevent deadlocks
 				if (this.knowledgeCompletionResolvers.has(messageId)) {
 					try {
@@ -3902,7 +4092,7 @@ class StreamingService extends EventEmitter {
 					}
 				);
 			}
-			
+
 			throw error;
 		} finally {
 			// Enhanced error handling: Always clean up duplicate request tracking

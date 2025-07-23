@@ -21,7 +21,6 @@ const initApp = async (): Promise<Application> => {
 
 		const app = new App();
 		await app.init();
-		await app.syncAllModels();
 
 		return app.express;
 	} catch (error) {

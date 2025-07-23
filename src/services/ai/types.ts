@@ -130,6 +130,9 @@ export interface StreamingOptions {
 	onContentBlock?: (contentBlock: ContentBlock) => void; // Use ContentBlock type
 	toolExecutionHandler?: (toolCall: ClaudeToolCall) => Promise<ToolResult>; // Use corrected ClaudeToolCall type
 	iterationNumber?: number;
+	// Enhanced error handling and rate limiting support
+	userId?: string; // User ID for rate limiting and error tracking
+	userRole?: string; // User role for tier-based rate limiting
 }
 
 /** House property model */

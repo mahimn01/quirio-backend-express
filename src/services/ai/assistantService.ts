@@ -31,6 +31,10 @@ import homeGatheringService, {
 	HomeGatheringResult,
 } from './homeGatheringService'; // Import the new service
 import { PropertyDetail } from '../property/types'; // Ensure path is correct
+import { aiRateLimiter, RateLimitError } from './aiRateLimiter';
+import { aiErrorHandler, AIErrorType } from './aiErrorHandler';
+import { aiMonitoringIntegration, MonitoringEventType } from './aiMonitoringIntegration';
+import { AIOperationType } from './aiLogger';
 
 // Import types
 import {
@@ -174,10 +178,139 @@ export class assistantService {
 		// internalStreamingCallbacks are created later, *after* messageId exists.
 		// This avoids potential issues if message creation fails.
 
+		// Start monitoring tracking for this AI request
+		const monitoringRequestId = aiMonitoringIntegration.startAIRequest({
+			requestId,
+			userId,
+			operation: AIOperationType.CHAT_MESSAGE,
+			contextSize: text.length + (attachments?.reduce((sum, att) => sum + (att.content?.length || 0), 0) || 0),
+			tokenCount: Math.ceil(text.length / 4) // Rough token estimate
+		});
+
 		try {
 			logger.info(
 				`[${requestId}] ===> START Orchestration for Chat ${chatId}: "${text.substring(0, 50)}..."`,
 			);
+
+			// --- Phase: RATE LIMITING ---
+			// Check rate limits before proceeding with AI operations
+			// Requirement 1.1, 1.2: Integrate rate limiting checks into generateAIResponseForChat method
+			logger.info(`[${requestId}] --- Phase: RATE LIMITING ---`);
+			
+			try {
+				// Get user role for tier determination (simplified for now)
+				const userRole = 'user'; // TODO: Get actual user role from user context
+				
+				// Check rate limits
+				const rateLimitStatus = await aiRateLimiter.checkRateLimit(userId || 'anonymous', userRole);
+				
+				logger.info(
+					`[${requestId}] Rate limit check: allowed=${rateLimitStatus.allowed}, ` +
+					`tier=${rateLimitStatus.tier}, remaining=[h:${rateLimitStatus.remaining.hour}, ` +
+					`d:${rateLimitStatus.remaining.day}, m:${rateLimitStatus.remaining.month}, ` +
+					`b:${rateLimitStatus.remaining.burst}]`
+				);
+
+				// Record rate limit event for monitoring
+				aiMonitoringIntegration.recordRateLimitEvent({
+					userId: userId || 'anonymous',
+					operation: AIOperationType.CHAT_MESSAGE,
+					allowed: rateLimitStatus.allowed,
+					remaining: rateLimitStatus.remaining.hour, // Use hourly remaining as primary metric
+					resetTime: new Date(Date.now() + 3600000), // Approximate next hour reset
+					requestId
+				});
+
+				// Send rate limit status via WebSocket (warnings if approaching limits)
+				// Requirement 5.2: Add rate limit status communication via WebSocket
+				if (userId) {
+					websocketService.handleRateLimitStatus(userId, rateLimitStatus);
+				}
+
+				// Handle rate limit exceeded scenario
+				// Requirement 1.2, 2.1: Add error handling for rate limit exceeded scenarios
+				if (!rateLimitStatus.allowed) {
+					logger.warn(
+						`[${requestId}] Rate limit exceeded for user ${userId}, tier: ${rateLimitStatus.tier}`
+					);
+
+					// Create rate limit error
+					const rateLimitError = new RateLimitError(
+						`Rate limit exceeded for ${rateLimitStatus.tier} tier`,
+						rateLimitStatus,
+						this.calculateRetryAfter(rateLimitStatus)
+					);
+
+					// Classify and handle the error
+					const aiError = aiErrorHandler.classifyError(rateLimitError, {
+						requestId,
+						userId,
+						operation: 'ai_chat_request',
+						attemptCount: 1,
+						originalError: rateLimitError
+					});
+
+					// Handle error with logging and context tracking
+					await aiErrorHandler.handleError(aiError, {
+						userId,
+						operation: 'ai_chat_request',
+						attemptCount: 1,
+						originalError: rateLimitError,
+						additionalData: { chatId, requestId }
+					});
+
+					// Send structured error to frontend via WebSocket
+					// Requirement 5.2: Rate limit status communication via WebSocket
+					if (userId) {
+						websocketService.handleAIError(chatId, 'rate_limit_check', rateLimitError, {
+							userId,
+							operation: 'rate_limit_check',
+							attemptCount: 1
+						});
+					}
+
+					// Return user-friendly error response
+					// Requirement 1.3, 2.1: Provide clear information about when user can make new requests
+					return {
+						responseText: aiError.userMessage,
+						uiControlJSON: null,
+					};
+				}
+
+				// Increment usage counter after successful rate limit check
+				if (userId) {
+					await aiRateLimiter.incrementUsage(userId);
+					logger.debug(`[${requestId}] Incremented rate limit usage for user ${userId}`);
+				}
+
+			} catch (rateLimitError: any) {
+				logger.error(`[${requestId}] Rate limiting check failed:`, rateLimitError);
+				
+				// Classify and handle the rate limiting system error
+				const aiError = aiErrorHandler.classifyError(rateLimitError, {
+					requestId,
+					userId,
+					operation: 'rate_limit_check',
+					attemptCount: 1,
+					originalError: rateLimitError
+				});
+
+				// Handle error with logging
+				await aiErrorHandler.handleError(aiError, {
+					userId,
+					operation: 'rate_limit_check',
+					attemptCount: 1,
+					originalError: rateLimitError,
+					additionalData: { chatId, requestId }
+				});
+
+				// For rate limiting system failures, we'll allow the request to proceed
+				// but log the issue for monitoring
+				logger.warn(
+					`[${requestId}] Rate limiting system unavailable, allowing request to proceed. ` +
+					`Error: ${rateLimitError.message || rateLimitError}`
+				);
+			}
 
 			// --- Phase: SETUP ---
 			// 1. Create the Assistant's Message Record
@@ -648,16 +781,68 @@ export class assistantService {
 			// 		`KG Ran: ${shouldGatherKnowledge}, HG Ran: ${shouldGatherHomeData} (${homeResult.properties?.length || 0} found)`,
 			// );
 
+			// Complete monitoring tracking for successful request
+			aiMonitoringIntegration.completeAIRequest(monitoringRequestId, {
+				success: true,
+				responseTokenCount: Math.ceil(processedResponse.responseText.length / 4), // Rough token estimate
+				toolCallCount: responseResult.toolResults?.length || 0,
+				retryCount: 0
+			});
+
 			return processedResponse;
 		} catch (error: any) {
 			const errorDuration = Date.now() - startTime;
             const isKnownError = error instanceof Error;
-            const errorMessage = isKnownError ? error.message : 'Unknown orchestration error';
+            let errorMessage = isKnownError ? error.message : 'Unknown orchestration error';
 
 			logger.error(
 				`[${requestId}] !!!!!!!!!! Orchestration FAILED (after ${errorDuration}ms) !!!!!!!!!!`,
 				{ error: errorMessage, stack: isKnownError ? error.stack : undefined, cause: (error as any).cause, status: (error as any).status, type: (error as any).type }
 			);
+
+			// Enhanced error handling with AI error classification
+			// Requirement 2.1, 5.2: Update message status handling for rate limit errors
+			try {
+				// Classify the error using AI error handler
+				const aiError = aiErrorHandler.classifyError(error, {
+					requestId,
+					userId,
+					operation: 'ai_orchestration',
+					attemptCount: 1,
+					originalError: error
+				});
+
+				// Handle the error with logging and context tracking
+				await aiErrorHandler.handleError(aiError, {
+					userId,
+					operation: 'ai_orchestration',
+					attemptCount: 1,
+					originalError: error,
+					additionalData: { chatId, messageId, requestId }
+				});
+
+				// Send structured error to frontend via WebSocket if we have context
+				if (userId && messageId) {
+					websocketService.handleAIError(chatId, messageId, error, {
+						userId,
+						operation: 'ai_orchestration',
+						attemptCount: 1
+					});
+				}
+
+				// Complete monitoring tracking for failed request
+				aiMonitoringIntegration.completeAIRequest(monitoringRequestId, {
+					success: false,
+					error: aiError,
+					retryCount: 0
+				});
+
+				// Use the user-friendly error message from AI error handler
+				errorMessage = aiError.userMessage;
+			} catch (errorHandlingError: any) {
+				logger.error(`[${requestId}] Error during AI error classification:`, errorHandlingError);
+				// Continue with original error handling
+			}
 
 			// --- Robust Error Handling ---
 			if (messageId) {
@@ -698,9 +883,9 @@ export class assistantService {
                 }
 			}
 
-			// Return a user-facing error response
+			// Return a user-facing error response (use AI error handler message if available)
 			return {
-				responseText: "I apologize, but an internal error occurred while processing your request. Please try again later.",
+				responseText: errorMessage || "I apologize, but an internal error occurred while processing your request. Please try again later.",
 				uiControlJSON: null,
 			};
 		} // End catch
@@ -728,6 +913,35 @@ export class assistantService {
 		} catch (error) {
 			logger.error(`[AssistantService] Failed to update message ${messageId} state to Status: ${status}, Phase: ${phase}`, error);
 		}
+	}
+
+	/**
+	 * Calculate retry after time in seconds based on rate limit status
+	 * Requirement 1.3: Provide clear information about when user can make new requests
+	 */
+	private calculateRetryAfter(rateLimitStatus: any): number {
+		const now = new Date();
+		
+		// Find the earliest reset time from all rate limit windows
+		const resetTimes = [
+			rateLimitStatus.resetTime.burst,
+			rateLimitStatus.resetTime.hour,
+			rateLimitStatus.resetTime.day,
+			rateLimitStatus.resetTime.month
+		].filter(time => time instanceof Date);
+
+		if (resetTimes.length === 0) {
+			return 60; // Default 1 minute if no reset times available
+		}
+
+		// Get the earliest reset time
+		const earliestReset = new Date(Math.min(...resetTimes.map(time => time.getTime())));
+		
+		// Calculate seconds until reset
+		const retryAfter = Math.ceil((earliestReset.getTime() - now.getTime()) / 1000);
+		
+		// Ensure minimum of 1 second and maximum of 1 hour
+		return Math.max(1, Math.min(retryAfter, 3600));
 	}
 
 	private isClaudeModel4(modelName: string): boolean {

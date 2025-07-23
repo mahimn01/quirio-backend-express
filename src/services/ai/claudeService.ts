@@ -12,6 +12,8 @@ import { Message as MessageModel } from '../../models/message.model';
 import { v4 as uuidv4 } from 'uuid';
 import { Agent as HttpAgent } from 'http';
 import { Agent as HttpsAgent } from 'https';
+import { aiErrorHandler, AIError, AIErrorType, AIErrorCode } from './aiErrorHandler';
+import { aiRateLimiter, RateLimitError } from './aiRateLimiter';
 
 /**
  * Error recovery system interfaces and types
@@ -819,6 +821,10 @@ export class ClaudeService {
 	// Connection pool manager
 	private connectionPoolManager: ConnectionPoolManager;
 
+	// Enhanced error handling and rate limiting
+	private toolIterationCounts = new Map<string, number>(); // Track tool iterations per request
+	private readonly MAX_TOOL_ITERATIONS = 10; // Maximum tool iterations per request
+
 	/**
 	 * Creates a new ClaudeService instance with optimized configuration.
 	 */
@@ -877,6 +883,154 @@ export class ClaudeService {
 
 	getLatestThinkingSignature(): string | undefined {
 		return this.latestThinkingSignature;
+	}
+
+	/**
+	 * Check rate limits before making Claude API calls
+	 * Requirement 1.1, 1.2: Rate limiting checks before AI operations
+	 */
+	private async checkRateLimits(userId: string, userRole?: string, requestId?: string): Promise<void> {
+		try {
+			const rateLimitStatus = await aiRateLimiter.checkRateLimit(userId, userRole);
+			
+			if (!rateLimitStatus.allowed) {
+				const retryAfter = this.calculateRetryAfter(rateLimitStatus.resetTime);
+				const aiError = aiErrorHandler.classifyError(
+					new RateLimitError('Rate limit exceeded', rateLimitStatus, retryAfter),
+					{
+						requestId,
+						userId,
+						operation: 'claude_api_call',
+						attemptCount: 1
+					}
+				);
+
+				// Handle the error through our error handler
+				await aiErrorHandler.handleError(aiError, {
+					requestId,
+					userId,
+					operation: 'claude_api_call',
+					attemptCount: 1
+				});
+
+				throw new RateLimitError('Rate limit exceeded', rateLimitStatus, retryAfter);
+			}
+
+			logger.debug(`[${requestId}] Rate limit check passed for user ${userId}`, {
+				remaining: rateLimitStatus.remaining,
+				tier: rateLimitStatus.tier
+			});
+		} catch (error) {
+			if (error instanceof RateLimitError) {
+				throw error;
+			}
+			
+			// Log rate limit check failure but don't block the request
+			logger.warn(`[${requestId}] Rate limit check failed for user ${userId}:`, error);
+		}
+	}
+
+	/**
+	 * Track and enforce tool iteration limits
+	 * Requirement 2.4: Tool iteration tracking and limit enforcement
+	 */
+	private checkToolIterationLimit(requestId: string, toolName?: string): void {
+		const currentCount = this.toolIterationCounts.get(requestId) || 0;
+		
+		if (currentCount >= this.MAX_TOOL_ITERATIONS) {
+			const aiError = aiErrorHandler.classifyError(
+				new Error(`Maximum tool iterations exceeded: ${currentCount}/${this.MAX_TOOL_ITERATIONS}`),
+				{
+					requestId,
+					operation: 'tool_iteration_check',
+					additionalData: { 
+						currentCount, 
+						maxIterations: this.MAX_TOOL_ITERATIONS,
+						toolName 
+					}
+				}
+			);
+
+			logger.warn(`[${requestId}] Tool iteration limit exceeded`, {
+				currentCount,
+				maxIterations: this.MAX_TOOL_ITERATIONS,
+				toolName
+			});
+
+			throw new Error(aiError.userMessage);
+		}
+	}
+
+	/**
+	 * Increment tool iteration count
+	 */
+	private incrementToolIteration(requestId: string, toolName?: string): void {
+		const currentCount = this.toolIterationCounts.get(requestId) || 0;
+		const newCount = currentCount + 1;
+		this.toolIterationCounts.set(requestId, newCount);
+
+		logger.debug(`[${requestId}] Tool iteration incremented`, {
+			toolName,
+			count: newCount,
+			maxIterations: this.MAX_TOOL_ITERATIONS
+		});
+	}
+
+	/**
+	 * Clean up tool iteration tracking for completed requests
+	 */
+	private cleanupToolIterations(requestId: string): void {
+		this.toolIterationCounts.delete(requestId);
+	}
+
+	/**
+	 * Enhanced error handling with AI Error Handler integration
+	 * Requirements 2.1, 2.2, 2.3, 4.1: Comprehensive error classification and handling
+	 */
+	private async handleEnhancedError(
+		error: any, 
+		requestId: string, 
+		context: {
+			userId?: string;
+			operation?: string;
+			attemptCount?: number;
+			originalParams?: any;
+		}
+	): Promise<AIError> {
+		// Classify the error using AI Error Handler
+		const aiError = aiErrorHandler.classifyError(error, {
+			requestId,
+			userId: context.userId,
+			operation: context.operation || 'claude_api_call',
+			attemptCount: context.attemptCount || 1,
+			originalError: error,
+			additionalData: context.originalParams
+		});
+
+		// Handle the error (logging, metrics, etc.)
+		await aiErrorHandler.handleError(aiError, {
+			requestId,
+			userId: context.userId,
+			operation: context.operation || 'claude_api_call',
+			attemptCount: context.attemptCount || 1,
+			originalError: error,
+			additionalData: context.originalParams
+		});
+
+		return aiError;
+	}
+
+	/**
+	 * Calculate retry after time from reset time
+	 */
+	private calculateRetryAfter(resetTime: { hour: Date; day: Date; month: Date; burst: Date }): number {
+		const now = new Date();
+		const nextReset = Math.min(
+			resetTime.burst.getTime(),
+			resetTime.hour.getTime(),
+			resetTime.day.getTime()
+		);
+		return Math.ceil((nextReset - now.getTime()) / 1000); // Return seconds
 	}
 
 	/**
@@ -2006,6 +2160,15 @@ export class ClaudeService {
 					toolCall.position = storedToolCall.position;
 				}
 
+				// Track tool iterations and enforce limits
+				try {
+					this.checkToolIterationLimit(requestId, toolCall.name);
+					this.incrementToolIteration(requestId, toolCall.name);
+				} catch (error) {
+					logger.error(`[${requestId}] Tool iteration limit exceeded:`, error);
+					// Don't throw here as it would break the stream, let the error be handled by the main error handler
+				}
+
 				if (options.onToolCall) {
 					options.onToolCall(toolCall);
 				}
@@ -2200,6 +2363,18 @@ export class ClaudeService {
 				// Check circuit breaker before attempting request
 				if (!this.checkCircuitBreaker()) {
 					throw new Error(`Circuit breaker is OPEN - too many recent failures. Please wait before retrying.`);
+				}
+
+				// Enhanced error handling: Rate limiting checks
+				// Extract userId from options or context (you may need to adjust this based on your implementation)
+				const userId = options.userId || 'anonymous';
+				const userRole = options.userRole;
+				
+				if (retries === 0) { // Only check rate limits on first attempt
+					await this.checkRateLimits(userId, userRole, requestId);
+					
+					// Initialize tool iteration tracking for this request
+					this.toolIterationCounts.set(requestId, 0);
 				}
 
 				// Check system resources and apply graceful degradation
@@ -3115,6 +3290,19 @@ export class ClaudeService {
 						);
 					}
 
+					// Enhanced error handling: Increment rate limiting usage after successful API call
+					const userId = options.userId || 'anonymous';
+					try {
+						await aiRateLimiter.incrementUsage(userId);
+						logger.debug(`[${requestId}] Rate limiting usage incremented for user ${userId}`);
+					} catch (rateLimitError) {
+						logger.warn(`[${requestId}] Failed to increment rate limiting usage:`, rateLimitError);
+						// Don't fail the request if rate limiting increment fails
+					}
+
+					// Clean up tool iteration tracking for successful request
+					this.cleanupToolIterations(requestId);
+
 					// Call onComplete callback
 					onComplete(fullMessage);
 
@@ -3141,21 +3329,35 @@ export class ClaudeService {
 			} catch (error: any) {
 				lastError = error;
 
-				// Enhance error with context
-				const enhancedError = new Error(
-					`Claude API error for request ${requestId}: ${error.message || 'Unknown error'}`,
-				);
-				(enhancedError as any).cause = error;
+				// Enhanced error handling with AI Error Handler integration
+				const userId = options.userId || 'anonymous';
+				const aiError = await this.handleEnhancedError(error, requestId, {
+					userId,
+					operation: 'claude_api_call',
+					attemptCount: retries + 1,
+					originalParams: params
+				});
 
-				// Log detailed error with connection context
+				// Create enhanced error with user-friendly message
+				const enhancedError = new Error(aiError.userMessage);
+				(enhancedError as any).cause = error;
+				(enhancedError as any).aiError = aiError;
+
+				// Log detailed error with enhanced context
 				const errorContext = {
+					aiErrorType: aiError.type,
+					aiErrorCode: aiError.code,
 					message: error.message,
+					userMessage: aiError.userMessage,
 					status: error.status,
 					type: error.error?.error?.type,
 					retry: retries + 1,
 					model: this.model,
 					requestId: requestId,
+					userId: userId,
 					errorCode: error.code,
+					retryable: aiError.retryable,
+					retryAfter: aiError.retryAfter,
 					isConnectionError: error.code === 'ECONNRESET' || error.code === 'ENOTFOUND' || error.code === 'ETIMEDOUT',
 					isClientDisconnect: error.status === 499,
 					requestSize: JSON.stringify(params).length,
@@ -3168,24 +3370,11 @@ export class ClaudeService {
 				};
 
 				logger.error(
-					`Error in Claude API call for request ${requestId}:`,
+					`Enhanced AI error handling for request ${requestId}:`,
 					errorContext,
 				);
 
-				// Log specific guidance for common connection errors
-				if (error.status === 499) {
-					logger.warn(
-						`[${requestId}] Client disconnected error (499) - likely timeout or connection issue. ` +
-						`Consider reducing thinking budget or request size.`,
-					);
-				} else if (error.code === 'ETIMEDOUT') {
-					logger.warn(
-						`[${requestId}] Request timeout - current timeout: ${calculatedTimeout}ms. ` +
-						`Consider optimizing request or increasing timeout.`,
-					);
-				}
-
-				// Call error callback
+				// Call error callback with enhanced error
 				onError(enhancedError);
 
 				// Update database with error status if we have a message ID
@@ -3313,6 +3502,9 @@ export class ClaudeService {
 				throw finalError;
 			}
 		}
+
+		// Clean up tool iteration tracking before throwing error
+		this.cleanupToolIterations(requestId);
 
 		// This ensures there's always a return path
 		throw (
@@ -4095,6 +4287,46 @@ export class ClaudeService {
 		}
 
 		return stats;
+	}
+
+	/**
+	 * Cleanup all resources and intervals to prevent memory leaks
+	 * Should be called when shutting down or in tests
+	 */
+	public cleanup(): void {
+		try {
+			// Clear cleanup interval
+			if (this.cleanupInterval) {
+				clearInterval(this.cleanupInterval);
+				this.cleanupInterval = null;
+			}
+
+			// Cleanup connection pool manager
+			if (this.connectionPoolManager) {
+				this.connectionPoolManager.destroy();
+			}
+
+			// Clear all active streams
+			for (const [requestId, streamData] of this.activeStreams.entries()) {
+				try {
+					if (streamData.controller) {
+						streamData.controller.abort();
+					}
+				} catch (error) {
+					// Ignore cleanup errors
+				}
+			}
+			this.activeStreams.clear();
+
+			// Clear other maps
+			this.contentBlocksMap.clear();
+			this.toolCallsMap.clear();
+			this.toolIterationCounts.clear();
+
+			logger.info('ClaudeService cleanup completed');
+		} catch (error) {
+			logger.error('Error during ClaudeService cleanup:', error);
+		}
 	}
 }
 

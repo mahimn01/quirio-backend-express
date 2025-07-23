@@ -9,6 +9,7 @@ import documentController from './controllers/documentController';
 import homeController from './controllers/homeController';
 import userController from './controllers/userController';
 import settingsController from './controllers/settingsController';
+import rateLimitController from './controllers/rateLimitController';
 import { createHandler } from './utils/routeHandler';
 
 // Import middleware
@@ -1501,6 +1502,32 @@ export default function registerRoutes(): Router {
 		settingsRouter.post('/', settingsController.createSettings);
 		settingsRouter.delete('/', settingsController.deleteSettings);
 		router.use('/v1/settings', settingsRouter);
+
+		// Register rate limit management routes (admin only)
+		const rateLimitRouter = Router();
+		rateLimitRouter.use(auth);
+		rateLimitRouter.use(requireAdmin);
+
+		// Configuration management endpoints
+		rateLimitRouter.get('/config', rateLimitController.getRateLimitConfig);
+		rateLimitRouter.put('/config', rateLimitController.updateRateLimitConfig);
+		rateLimitRouter.post('/config/reset', rateLimitController.resetRateLimitConfig);
+		rateLimitRouter.post('/config/validate', rateLimitController.validateConfig);
+		rateLimitRouter.get('/config/export', rateLimitController.exportConfig);
+		rateLimitRouter.post('/config/import', rateLimitController.importConfig);
+
+		// Tier-specific configuration endpoints
+		rateLimitRouter.get('/config/tier/:tier', rateLimitController.getTierConfig);
+		rateLimitRouter.put('/config/tier/:tier', rateLimitController.updateTierConfig);
+
+		// User-specific rate limit management
+		rateLimitRouter.get('/user/:userId/status', rateLimitController.getUserRateLimitStatus);
+		rateLimitRouter.post('/user/:userId/reset', rateLimitController.resetUserRateLimits);
+
+		// Health and monitoring endpoints
+		rateLimitRouter.get('/health', rateLimitController.getHealthStatus);
+
+		router.use('/v1/admin/rate-limits', rateLimitRouter);
 
 		// NEW: API Information endpoint
 		router.get('/v1/info', (req: Request, res: Response) => {

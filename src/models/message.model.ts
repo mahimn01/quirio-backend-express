@@ -19,7 +19,6 @@ export interface WebSearchBatchResult {
 }
 
 // Message status enum - enhanced with additional gathering phases
-// Message status enum - enhanced with additional gathering phases
 export enum MessageStatus {
 	CREATING = 'creating',
 	SENT = 'sent',
@@ -49,6 +48,53 @@ export enum MessageStatus {
 	DELETED = 'deleted', // Soft delete maybe
 	// Legacy/Other
 	IN_PROGRESS = 'in_progress', // Generic progress, maybe replace with specific ones
+}
+
+// AI Error types for comprehensive error tracking
+export enum AIErrorType {
+	RATE_LIMIT = 'rate_limit',
+	CONTEXT_LIMIT = 'context_limit',
+	SERVICE_OVERLOAD = 'service_overload',
+	TOOL_ITERATIONS = 'tool_iterations',
+	NETWORK = 'network',
+	AUTHENTICATION = 'authentication',
+	UNKNOWN = 'unknown'
+}
+
+// AI Error codes for detailed error classification
+export enum AIErrorCode {
+	// Rate Limiting
+	USER_RATE_LIMIT_EXCEEDED = 'USER_RATE_LIMIT_EXCEEDED',
+	GLOBAL_RATE_LIMIT_EXCEEDED = 'GLOBAL_RATE_LIMIT_EXCEEDED',
+
+	// Context Limits
+	CONTEXT_TOO_LARGE = 'CONTEXT_TOO_LARGE',
+	TOKEN_LIMIT_EXCEEDED = 'TOKEN_LIMIT_EXCEEDED',
+
+	// Service Issues
+	SERVICE_UNAVAILABLE = 'SERVICE_UNAVAILABLE',
+	SERVICE_OVERLOADED = 'SERVICE_OVERLOADED',
+
+	// Tool Chain Issues
+	MAX_TOOL_ITERATIONS = 'MAX_TOOL_ITERATIONS',
+	TOOL_EXECUTION_FAILED = 'TOOL_EXECUTION_FAILED',
+
+	// Network Issues
+	CONNECTION_TIMEOUT = 'CONNECTION_TIMEOUT',
+	NETWORK_UNREACHABLE = 'NETWORK_UNREACHABLE'
+}
+
+// Error context interface for structured error information
+export interface AIErrorContext {
+	userId?: string;
+	chatId?: string;
+	requestId?: string;
+	attemptCount?: number;
+	originalError?: string;
+	stackTrace?: string;
+	userAgent?: string;
+	timestamp?: Date;
+	additionalInfo?: Record<string, any>;
 }
 
 // Message phases for clearer frontend representation
@@ -163,6 +209,10 @@ export class Message extends Model {
 	public knowledgeStartedAt?: Date;
 	public thinkingSignature?: string;
 
+	// Association properties
+	public chat?: any; // Will be populated when including the Chat association
+	public Chat?: any; // Alternative naming convention
+
 	// Fields for streaming
 	public streamSequence!: number;
 	public streamComplete!: boolean;
@@ -217,6 +267,17 @@ export class Message extends Model {
 	public cancellationReason?: string; // Why the message was cancelled
 	public cancelledAt?: Date; // When the message was cancelled
 
+	// Error tracking fields for comprehensive AI error handling
+	public errorType?: AIErrorType; // Type of error that occurred
+	public errorCode?: string; // Specific error code for detailed classification
+	public aiErrorMessage?: string; // Detailed error message for AI-related errors
+	public errorContext?: AIErrorContext; // Additional context information about the error
+	public errorOccurredAt?: Date; // Timestamp when the error occurred
+	public retryCount?: number; // Number of retry attempts for this message
+	public isRetryable?: boolean; // Whether this error can be retried
+	public lastRetryAt?: Date; // Timestamp of the last retry attempt
+	public errorResolvedAt?: Date; // Timestamp when the error was resolved
+
 	// Enhanced toJSON method to ensure proper serialization
 	toJSON(): any {
 		const values = super.toJSON();
@@ -237,6 +298,7 @@ export class Message extends Model {
 			'knowledgeSources',
 			'knowledgeToolResults',
 			'savedHomeIds',
+			'errorContext',
 		].forEach((field) => {
 			if (values[field] && typeof values[field] === 'string') {
 				try {
@@ -248,6 +310,167 @@ export class Message extends Model {
 		});
 
 		return values;
+	}
+
+	// Error status update methods for comprehensive error handling
+	public async setError(
+		errorType: AIErrorType,
+		errorCode: string,
+		errorMessage: string,
+		context?: AIErrorContext,
+		isRetryable: boolean = false
+	): Promise<void> {
+		this.errorType = errorType;
+		this.errorCode = errorCode;
+		this.aiErrorMessage = errorMessage;
+		this.errorContext = context || {};
+		this.errorOccurredAt = new Date();
+		this.isRetryable = isRetryable;
+		this.status = MessageStatus.ERROR;
+		this.phase = MessagePhase.ERROR;
+
+		await this.save();
+	}
+
+	public async incrementRetryCount(): Promise<void> {
+		this.retryCount = (this.retryCount || 0) + 1;
+		this.lastRetryAt = new Date();
+
+		await this.save();
+	}
+
+	public async markErrorResolved(): Promise<void> {
+		this.errorResolvedAt = new Date();
+
+		// Reset error status if the message was successfully processed
+		if (this.status === MessageStatus.ERROR) {
+			this.status = MessageStatus.COMPLETED;
+			this.phase = MessagePhase.COMPLETE;
+		}
+
+		await this.save();
+	}
+
+	public async updateErrorContext(additionalContext: Partial<AIErrorContext>): Promise<void> {
+		this.errorContext = {
+			...this.errorContext,
+			...additionalContext,
+			timestamp: new Date()
+		};
+
+		await this.save();
+	}
+
+	// Helper methods for error history tracking and debugging
+	public hasError(): boolean {
+		return this.errorType !== null && this.errorType !== undefined;
+	}
+
+	public isErrorRetryable(): boolean {
+		return this.isRetryable === true && (this.retryCount || 0) < 3; // Max 3 retries
+	}
+
+	public getErrorSummary(): {
+		type: AIErrorType | undefined;
+		code: string | undefined;
+		message: string | undefined;
+		occurredAt: Date | undefined;
+		retryCount: number;
+		isRetryable: boolean;
+		lastRetryAt: Date | undefined;
+		resolvedAt: Date | undefined;
+	} {
+		return {
+			type: this.errorType,
+			code: this.errorCode,
+			message: this.aiErrorMessage,
+			occurredAt: this.errorOccurredAt,
+			retryCount: this.retryCount || 0,
+			isRetryable: this.isRetryable || false,
+			lastRetryAt: this.lastRetryAt,
+			resolvedAt: this.errorResolvedAt
+		};
+	}
+
+	// Static methods for error querying and analysis
+	public static async findMessagesWithErrors(
+		chatId?: string,
+		errorType?: AIErrorType,
+		limit: number = 50
+	): Promise<Message[]> {
+		const { Op } = await import('sequelize');
+
+		const whereClause: any = {
+			errorType: { [Op.ne]: null }
+		};
+
+		if (chatId) {
+			whereClause.chatId = chatId;
+		}
+
+		if (errorType) {
+			whereClause.errorType = errorType;
+		}
+
+		return await Message.findAll({
+			where: whereClause,
+			order: [['errorOccurredAt', 'DESC']],
+			limit
+		});
+	}
+
+	public static async getErrorStatistics(
+		startDate?: Date,
+		endDate?: Date
+	): Promise<{
+		totalErrors: number;
+		errorsByType: Record<string, number>;
+		errorsByCode: Record<string, number>;
+		averageRetryCount: number;
+		resolvedErrors: number;
+	}> {
+		const { Op } = await import('sequelize');
+
+		const whereClause: any = {
+			errorType: { [Op.ne]: null }
+		};
+
+		if (startDate && endDate) {
+			whereClause.errorOccurredAt = {
+				[Op.between]: [startDate, endDate]
+			};
+		}
+
+		const messages = await Message.findAll({
+			where: whereClause,
+			attributes: ['errorType', 'errorCode', 'retryCount', 'errorResolvedAt']
+		});
+
+		const errorsByType: Record<string, number> = {};
+		const errorsByCode: Record<string, number> = {};
+		let totalRetries = 0;
+		let resolvedErrors = 0;
+
+		messages.forEach(message => {
+			if (message.errorType) {
+				errorsByType[message.errorType] = (errorsByType[message.errorType] || 0) + 1;
+			}
+			if (message.errorCode) {
+				errorsByCode[message.errorCode] = (errorsByCode[message.errorCode] || 0) + 1;
+			}
+			totalRetries += message.retryCount || 0;
+			if (message.errorResolvedAt) {
+				resolvedErrors++;
+			}
+		});
+
+		return {
+			totalErrors: messages.length,
+			errorsByType,
+			errorsByCode,
+			averageRetryCount: messages.length > 0 ? totalRetries / messages.length : 0,
+			resolvedErrors
+		};
 	}
 }
 
@@ -513,31 +736,102 @@ export function initMessageModel(sequelize: Sequelize): void {
 				field: 'cancelled_at',
 				comment: 'Timestamp when the message was cancelled'
 			},
+			// Error tracking fields for comprehensive AI error handling
+			errorType: {
+				type: DataTypes.ENUM(...Object.values(AIErrorType)),
+				allowNull: true,
+				field: 'error_type',
+				comment: 'Type of error that occurred during AI processing'
+			},
+			errorCode: {
+				type: DataTypes.STRING,
+				allowNull: true,
+				field: 'error_code',
+				comment: 'Specific error code for detailed error classification'
+			},
+			aiErrorMessage: {
+				type: DataTypes.TEXT,
+				allowNull: true,
+				field: 'ai_error_message',
+				comment: 'Detailed error message for AI-related errors'
+			},
+			errorContext: {
+				type: DataTypes.JSONB,
+				allowNull: true,
+				defaultValue: null,
+				get: getJsonGetter('errorContext'),
+				set: getJsonSetter('errorContext'),
+				field: 'error_context',
+				comment: 'Additional context information about the error'
+			},
+			errorOccurredAt: {
+				type: DataTypes.DATE,
+				allowNull: true,
+				field: 'error_occurred_at',
+				comment: 'Timestamp when the error occurred'
+			},
+			retryCount: {
+				type: DataTypes.INTEGER,
+				allowNull: true,
+				defaultValue: 0,
+				field: 'retry_count',
+				comment: 'Number of retry attempts for this message'
+			},
+			isRetryable: {
+				type: DataTypes.BOOLEAN,
+				allowNull: true,
+				defaultValue: false,
+				field: 'is_retryable',
+				comment: 'Whether this error can be retried'
+			},
+			lastRetryAt: {
+				type: DataTypes.DATE,
+				allowNull: true,
+				field: 'last_retry_at',
+				comment: 'Timestamp of the last retry attempt'
+			},
+			errorResolvedAt: {
+				type: DataTypes.DATE,
+				allowNull: true,
+				field: 'error_resolved_at',
+				comment: 'Timestamp when the error was resolved'
+			},
 			createdAt: {
-                type: DataTypes.DATE,
-                allowNull: false,
-                defaultValue: DataTypes.NOW,
-                field: 'created_at'  // Force the field mapping
-            },
-            updatedAt: {
-                type: DataTypes.DATE,
-                allowNull: false,
-                defaultValue: DataTypes.NOW,
-                field: 'updated_at'  // Force the field mapping
-            },
+				type: DataTypes.DATE,
+				allowNull: false,
+				defaultValue: DataTypes.NOW,
+				field: 'created_at'  // Force the field mapping
+			},
+			updatedAt: {
+				type: DataTypes.DATE,
+				allowNull: false,
+				defaultValue: DataTypes.NOW,
+				field: 'updated_at'  // Force the field mapping
+			},
 		},
 		{
-            sequelize,
-            tableName: 'messages',
-            timestamps: true,
-            createdAt: 'created_at',
-            updatedAt: 'updated_at',
-            underscored: true,
-            indexes: [
-                { fields: ['chat_id'] },
-                { fields: ['status'] },
-                { fields: ['phase'] },
-            ],
-        },
+			sequelize,
+			tableName: 'messages',
+			timestamps: true,
+			createdAt: 'created_at',
+			updatedAt: 'updated_at',
+			underscored: true,
+			indexes: [
+				{ fields: ['chat_id'] },
+				{ fields: ['status'] },
+				{ fields: ['phase'] },
+				// Error tracking indexes
+				{ fields: ['error_type'] },
+				{ fields: ['error_code'] },
+				{ fields: ['error_occurred_at'] },
+				{ fields: ['retry_count'] },
+				{ fields: ['is_retryable'] },
+				// Composite indexes for error analysis
+				{ fields: ['error_type', 'error_occurred_at'] },
+				{ fields: ['status', 'error_type'] },
+				{ fields: ['chat_id', 'error_type'] },
+				{ fields: ['is_retryable', 'retry_count', 'last_retry_at'] },
+			],
+		},
 	);
 }

@@ -18,6 +18,18 @@ import {
 	KnowledgeSource,
 } from '../models/message.model';
 import { ClaudeToolCall, ToolCallPosition, ThinkingProgress } from './ai/types';
+import { 
+	WebSocketErrorManager, 
+	webSocketErrorManager,
+	WebSocketErrorEvent,
+	AIErrorEvent,
+	RateLimitWarningEvent,
+	RateLimitExceededEvent,
+	ErrorRecoveryEvent,
+	ServiceStatusEvent
+} from './websocketErrorManager';
+import { AIError, AIErrorType, aiErrorHandler } from './ai/aiErrorHandler';
+import { RateLimitStatus } from './ai/aiRateLimiter';
 
 // Import StreamingService type for proper typing
 interface StreamingServiceType {
@@ -88,7 +100,7 @@ interface ThinkingUpdate {
 }
 
 /**
- * Enhanced WebSocketService with robust support for Claude 3.7 features
+ * Enhanced WebSocketService with robust support for Claude 3.7 features and AI error handling
  */
 class WebSocketService {
 	private io: WebSocketServer | null = null;
@@ -117,6 +129,14 @@ class WebSocketService {
 
 	// Cache for thinking progress
 	private thinkingProgress = new Map<string, ThinkingProgress>();
+
+	// WebSocket Error Manager for structured error handling
+	private errorManager: WebSocketErrorManager;
+
+	constructor() {
+		// Initialize the error manager
+		this.errorManager = webSocketErrorManager;
+	}
 
 	/**
 	 * Initialize the WebSocket server
@@ -186,6 +206,9 @@ class WebSocketService {
 			}
 		});
 
+		// Initialize the error manager with the WebSocket server
+		this.errorManager.initialize(this.io);
+
 		this.io.on('connection', (socket) => {
 			const socketId = socket.id;
 			logger.info(
@@ -204,6 +227,9 @@ class WebSocketService {
 			logger.info(
 				`[SOCKET CONNECT] Success: User ${userId} connected. Socket=${socketId}, IP=${socket.handshake.address}`,
 			);
+
+			// Add error event listeners for AI operations
+			this.setupErrorEventListeners(socket, userId);
 
 			try {
 				socket.join(`user:${userId}`);
@@ -477,6 +503,292 @@ class WebSocketService {
 		});
 
 		logger.info('[SOCKET] WebSocket service fully initialized and ready');
+	}
+
+	/**
+	 * Setup error event listeners for AI operations
+	 * Requirement 5.1: Add error event listeners and handlers for AI operations
+	 */
+	private setupErrorEventListeners(socket: any, userId: string): void {
+		logger.debug(`[SOCKET] Setting up error event listeners for user ${userId}`);
+
+		// Handle connection errors
+		socket.on('error', (error: any) => {
+			logger.error(`[SOCKET] Socket error for user ${userId}:`, error);
+			this.errorManager.handleConnectionError(socket, error);
+		});
+
+		// Handle AI error acknowledgments from frontend
+		socket.on('ai:error:ack', (data: { messageId: string; chatId: string; errorId?: string }) => {
+			logger.debug(`[SOCKET] AI error acknowledged by user ${userId} for message ${data.messageId}`);
+			
+			// Clear error recovery context if acknowledged
+			if (data.messageId && data.chatId) {
+				this.errorManager.clearErrorRecoveryContext(data.messageId, data.chatId);
+			}
+		});
+
+		// Handle retry requests from frontend
+		socket.on('ai:retry', async (data: { messageId: string; chatId: string; attemptCount?: number }) => {
+			logger.info(`[SOCKET] Retry request from user ${userId} for message ${data.messageId}`);
+			
+			try {
+				// Track the retry attempt
+				this.errorManager.trackErrorRecovery(
+					data.messageId,
+					data.chatId,
+					userId,
+					AIErrorType.UNKNOWN, // Will be updated based on actual error
+					'retry'
+				);
+
+				// Emit retry acknowledgment
+				socket.emit('ai:retry:ack', {
+					messageId: data.messageId,
+					chatId: data.chatId,
+					timestamp: Date.now()
+				});
+
+				logger.debug(`[SOCKET] Retry acknowledged for message ${data.messageId}`);
+			} catch (error: any) {
+				logger.error(`[SOCKET] Error handling retry request:`, error);
+				
+				// Send error back to client
+				socket.emit('ai:retry:error', {
+					messageId: data.messageId,
+					chatId: data.chatId,
+					error: 'Failed to process retry request',
+					timestamp: Date.now()
+				});
+			}
+		});
+
+		// Handle error recovery status requests
+		socket.on('ai:recovery:status', (data: { messageId: string; chatId: string }) => {
+			const recoveryContext = this.errorManager.getErrorRecoveryContext(data.messageId, data.chatId);
+			
+			socket.emit('ai:recovery:status:response', {
+				messageId: data.messageId,
+				chatId: data.chatId,
+				hasRecoveryContext: !!recoveryContext,
+				recoveryContext: recoveryContext ? {
+					attemptCount: recoveryContext.attemptCount,
+					lastAttempt: recoveryContext.lastAttempt,
+					recoveryStrategy: recoveryContext.recoveryStrategy,
+					errorType: recoveryContext.errorType
+				} : null,
+				timestamp: Date.now()
+			});
+		});
+
+		logger.debug(`[SOCKET] Error event listeners setup complete for user ${userId}`);
+	}
+
+	/**
+	 * Handle AI errors during message streaming
+	 * Requirement 5.3: Implement graceful error handling during message streaming
+	 */
+	public handleAIError(
+		chatId: string,
+		messageId: string,
+		error: any,
+		context?: {
+			userId?: string;
+			operation?: string;
+			attemptCount?: number;
+		}
+	): void {
+		logger.error(`[SOCKET] AI Error in chat ${chatId}, message ${messageId}:`, error);
+
+		try {
+			// Classify the error using the AI error handler
+			const aiError = aiErrorHandler.classifyError(error, {
+				requestId: `ws_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+				userId: context?.userId,
+				operation: context?.operation || 'message_streaming',
+				attemptCount: context?.attemptCount || 1,
+				originalError: error
+			});
+
+			// Handle the error with logging and context tracking
+			aiErrorHandler.handleError(aiError, {
+				userId: context?.userId,
+				operation: context?.operation || 'message_streaming',
+				attemptCount: context?.attemptCount || 1,
+				originalError: error,
+				additionalData: { chatId, messageId }
+			});
+
+			// Send structured error to frontend via WebSocket
+			this.errorManager.sendAIError(
+				`user:${context?.userId}`, // Send to user room
+				messageId,
+				chatId,
+				aiError,
+				{
+					canRetry: aiError.retryable,
+					retryDelay: aiErrorHandler.calculateRetryDelay(aiError, context?.attemptCount || 1),
+					maxAttempts: this.getMaxRetryAttempts(aiError.type),
+					currentAttempt: context?.attemptCount || 1
+				}
+			);
+
+			// Track error recovery context
+			if (context?.userId) {
+				this.errorManager.trackErrorRecovery(
+					messageId,
+					chatId,
+					context.userId,
+					aiError.type,
+					aiError.retryable ? 'retry' : 'manual'
+				);
+			}
+
+			logger.info(`[SOCKET] AI error handled and sent to frontend: ${aiError.type}/${aiError.code}`);
+		} catch (handlingError: any) {
+			logger.error(`[SOCKET] Error while handling AI error:`, handlingError);
+			
+			// Fallback error handling - send basic error message
+			this.emitToChat(chatId, 'message:error', {
+				messageId,
+				chatId,
+				error: 'An unexpected error occurred while processing your request',
+				type: 'ai_error',
+				timestamp: Date.now()
+			});
+		}
+	}
+
+	/**
+	 * Handle rate limit warnings and exceeded events
+	 * Requirement 5.2: Communicate rate limit status and warnings
+	 */
+	public handleRateLimitStatus(
+		userId: string,
+		rateLimitStatus: RateLimitStatus,
+		messageId?: string,
+		chatId?: string
+	): void {
+		logger.debug(`[SOCKET] Handling rate limit status for user ${userId}`);
+
+		try {
+			// Send rate limit warning if approaching limits
+			this.errorManager.sendRateLimitWarning(userId, rateLimitStatus);
+
+			// Send rate limit exceeded if limits are exceeded
+			if (!rateLimitStatus.allowed) {
+				this.errorManager.sendRateLimitExceeded(
+					userId,
+					rateLimitStatus,
+					messageId,
+					chatId
+				);
+
+				logger.warn(`[SOCKET] Rate limit exceeded for user ${userId}, tier: ${rateLimitStatus.tier}`);
+			}
+		} catch (error: any) {
+			logger.error(`[SOCKET] Error handling rate limit status:`, error);
+		}
+	}
+
+	/**
+	 * Handle connection recovery after errors
+	 * Requirement 5.4: Add connection recovery logic for error scenarios
+	 */
+	public handleConnectionRecovery(
+		chatId: string,
+		messageId: string,
+		recoveryType: 'automatic' | 'manual' | 'service_restored' = 'automatic'
+	): void {
+		logger.info(`[SOCKET] Handling connection recovery for message ${messageId}: ${recoveryType}`);
+
+		try {
+			// Send recovery event to frontend
+			this.errorManager.sendErrorRecovery(
+				`chat:${chatId}`,
+				messageId,
+				chatId,
+				recoveryType,
+				true // canRetry
+			);
+
+			// Clean up any error tracking for this message
+			this.errorManager.clearErrorRecoveryContext(messageId, chatId);
+
+			logger.info(`[SOCKET] Connection recovery handled for message ${messageId}`);
+		} catch (error: any) {
+			logger.error(`[SOCKET] Error handling connection recovery:`, error);
+		}
+	}
+
+	/**
+	 * Send service status updates
+	 * Requirement 5.3: Communicate service status changes
+	 */
+	public sendServiceStatus(
+		service: 'ai' | 'rate_limiter' | 'websocket' | 'database',
+		status: 'healthy' | 'degraded' | 'unavailable' | 'recovering',
+		message: string,
+		affectedOperations?: string[],
+		estimatedRecovery?: Date
+	): void {
+		logger.info(`[SOCKET] Sending service status update: ${service} is ${status}`);
+
+		try {
+			this.errorManager.sendServiceStatus(
+				service,
+				status,
+				message,
+				affectedOperations,
+				estimatedRecovery
+			);
+		} catch (error: any) {
+			logger.error(`[SOCKET] Error sending service status:`, error);
+		}
+	}
+
+	/**
+	 * Enhanced message streaming with error handling
+	 * Requirement 5.3: Graceful error handling during message streaming
+	 */
+	public emitMessageUpdateWithErrorHandling(
+		chatId: string,
+		messageId: string,
+		update: any,
+		context?: { userId?: string; operation?: string }
+	): void {
+		try {
+			// Call the original message update method
+			this.emitMessageUpdate(chatId, messageId, update);
+		} catch (error: any) {
+			logger.error(`[SOCKET] Error during message update emission:`, error);
+			
+			// Handle the error gracefully
+			this.handleAIError(chatId, messageId, error, {
+				userId: context?.userId,
+				operation: context?.operation || 'message_update',
+				attemptCount: 1
+			});
+		}
+	}
+
+	// Private helper methods
+
+	private getMaxRetryAttempts(errorType: AIErrorType): number {
+		switch (errorType) {
+			case AIErrorType.RATE_LIMIT:
+				return 3;
+			case AIErrorType.SERVICE_OVERLOAD:
+				return 5;
+			case AIErrorType.NETWORK_ERROR:
+				return 3;
+			case AIErrorType.CONTEXT_LIMIT:
+			case AIErrorType.TOOL_ITERATIONS:
+			case AIErrorType.AUTHENTICATION:
+				return 0; // Not retryable
+			default:
+				return 1;
+		}
 	}
 
 	/**

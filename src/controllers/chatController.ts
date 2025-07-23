@@ -315,7 +315,35 @@ const chatController = {
 			}
 
 			const messages = await Message.findAll(queryOptions);
-			res.json(messages.reverse()); // Return in chronological order
+			
+			// Transform messages to include aiError field for frontend compatibility
+			const transformedMessages = messages.map(message => {
+				const messageData = message.toJSON();
+				
+				// If the message has error information, transform it to aiError format
+				if (messageData.errorType || messageData.errorCode || messageData.aiErrorMessage) {
+					messageData.aiError = {
+						type: messageData.errorType || 'unknown',
+						code: messageData.errorCode || 'UNKNOWN_ERROR',
+						message: messageData.aiErrorMessage || messageData.errorMessage || 'An error occurred',
+						userMessage: messageData.aiErrorMessage || messageData.errorMessage || 'An error occurred while processing this message',
+						retryable: messageData.isRetryable || false,
+						retryAfter: undefined, // This would be calculated based on rate limiting rules
+						context: {
+							...messageData.errorContext,
+							occurredAt: messageData.errorOccurredAt,
+							retryCount: messageData.retryCount || 0,
+							lastRetryAt: messageData.lastRetryAt,
+							resolvedAt: messageData.errorResolvedAt
+						},
+						timestamp: messageData.errorOccurredAt
+					};
+				}
+				
+				return messageData;
+			});
+			
+			res.json(transformedMessages.reverse()); // Return in chronological order
 		} catch (error) {
 			logger.error('Error fetching messages:', error);
 			res.status(500).json({ error: 'Failed to fetch messages' });

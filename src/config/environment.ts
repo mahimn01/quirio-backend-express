@@ -38,6 +38,10 @@ interface Environment {
 	APP_URL?: string;
 	FORCE_DB_SYNC: string;
 	DB_SSL: string; // Added DB_SSL property
+	REDIS_URL: string;
+	REDIS_HOST: string;
+	REDIS_PORT: number;
+	REDIS_PASSWORD: string;
 }
 
 const environment: Environment = {
@@ -70,6 +74,10 @@ const environment: Environment = {
 	APP_URL: process.env.APP_URL || 'http://localhost:3000',
 	FORCE_DB_SYNC: process.env.FORCE_DB_SYNC || 'false',
 	DB_SSL: process.env.DB_SSL || 'false', // Default to 'false' if not set
+	REDIS_URL: process.env.REDIS_URL || '',
+	REDIS_HOST: process.env.REDIS_HOST || 'localhost',
+	REDIS_PORT: Number(process.env.REDIS_PORT) || 6379,
+	REDIS_PASSWORD: process.env.REDIS_PASSWORD || '',
 };
 
 export default environment;

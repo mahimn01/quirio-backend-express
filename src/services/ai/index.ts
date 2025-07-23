@@ -7,6 +7,7 @@ import * as intentClassificationService from './intentClassificationService';
 import * as expertPromptService from './expertPromptService';
 import threadManagerService from './memory/threadManagerService';
 import { isListingAttachment, isFileAttachment, isLinkAttachment } from './types';
+import { AIErrorHandler, aiErrorHandler } from './aiErrorHandler';
 
 // Export types
 export * from './types';
@@ -21,7 +22,9 @@ export * from './tools';
 export {
   intentClassificationService,
   expertPromptService,
-  threadManagerService
+  threadManagerService,
+  AIErrorHandler,
+  aiErrorHandler
 };
 
 // Export type guards

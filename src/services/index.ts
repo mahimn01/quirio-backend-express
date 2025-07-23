@@ -3,6 +3,7 @@
 // Import from reorganized modules
 import * as aiServices from './ai';
 import { threadManagerService, intentClassificationService, expertPromptService } from './ai';
+import { aiRateLimiter } from './ai/aiRateLimiter';
 import * as propertyServices from './property';
 import propertyLookupService from './property';
 import propertySearchService from './property';
@@ -42,6 +43,7 @@ export {
   threadManagerService,
   intentClassificationService,
   expertPromptService,
+  aiRateLimiter,
   
   // Property Services
   propertyServices as property,
