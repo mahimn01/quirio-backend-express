@@ -3778,7 +3778,7 @@ class StreamingService extends EventEmitter {
 				throw new Error(`Message ${messageId} not found`);
 			}
 
-			let claudeRequestId: string | undefined = message.requestId;
+			const claudeRequestId: string | undefined = message.requestId;
 			let stopMethod = 'none';
 			let stopMethodDetails = '';
 
