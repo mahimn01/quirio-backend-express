@@ -3216,7 +3216,7 @@ class StreamingService extends EventEmitter {
 			// Try to get user ID from the message
 			const { Chat } = await import('../models/chat.model');
 			const { User } = await import('../models/user.model');
-			
+
 			const message = await Message.findByPk(messageId, {
 				include: [{
 					model: Chat,
