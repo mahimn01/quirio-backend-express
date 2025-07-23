@@ -69,10 +69,53 @@ export class responseGeneratorService {
 	// Claude context limit for generation
 	private claudeContextLimit: number = 180000; // Adjusted context limit
 	private memoryService: typeof conversationMemoryService; // NEW PROPERTY
+	
+	// CANCELLATION SUPPORT: Track active requests for cancellation
+	private activeRequests = new Map<string, {
+		messageId: string;
+		cancelled: boolean;
+		startTime: number;
+	}>();
 
 	constructor() {
 		logger.info('Enhanced Response Generator Service initialized');
 		this.memoryService = conversationMemoryService;
+	}
+
+	/**
+	 * Cancel an active request
+	 */
+	async cancelRequest(messageId: string): Promise<boolean> {
+		try {
+			// Find the request by messageId
+			for (const [requestId, requestData] of this.activeRequests.entries()) {
+				if (requestData.messageId === messageId) {
+					requestData.cancelled = true;
+					logger.info(`[RESPONSE_GEN] Cancelled request ${requestId} for message ${messageId}`);
+					return true;
+				}
+			}
+			logger.warn(`[RESPONSE_GEN] No active request found for message ${messageId} to cancel`);
+			return false;
+		} catch (error) {
+			logger.error(`[RESPONSE_GEN] Error cancelling request for message ${messageId}: ${error}`);
+			return false;
+		}
+	}
+
+	/**
+	 * Check if a request has been cancelled
+	 */
+	private isRequestCancelled(requestId: string): boolean {
+		const requestData = this.activeRequests.get(requestId);
+		return requestData?.cancelled || false;
+	}
+
+	/**
+	 * Clean up request tracking
+	 */
+	private cleanupRequest(requestId: string): void {
+		this.activeRequests.delete(requestId);
 	}
 
 	/**
@@ -109,6 +152,15 @@ export class responseGeneratorService {
 		logger.info(
 			`[${finalRequestId}] Generating enhanced Claude response with extended thinking - ${new Date().toISOString()}`,
 		);
+
+		// CANCELLATION SUPPORT: Track this request
+		if (messageId) {
+			this.activeRequests.set(finalRequestId, {
+				messageId,
+				cancelled: false,
+				startTime: Date.now(),
+			});
+		}
 
 		// LONG-TERM BRAIN - MEMORY RETRIEVAL ---
 		let retrievedMemories: RetrievalMemory[] = [];
@@ -393,6 +445,12 @@ export class responseGeneratorService {
 				shouldContinueToolChain &&
 				toolChainIteration < MAX_TOOL_CHAIN_ITERATIONS
 			) {
+				// CANCELLATION CHECK: Stop processing if request was cancelled
+				if (this.isRequestCancelled(finalRequestId)) {
+					logger.info(`[${finalRequestId}] Request cancelled, stopping tool chain at iteration ${toolChainIteration}`);
+					break;
+				}
+
 				toolChainIteration++;
 				logger.info(
 					`[${requestId}] Starting tool chain iteration #${toolChainIteration}`,

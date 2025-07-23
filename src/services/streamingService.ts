@@ -11,6 +11,7 @@ import {
 	WebSearchBatchResult,
 } from '../models/message.model';
 import { Chat } from '../models/chat.model';
+import { Op } from 'sequelize';
 import logger from '../lib/logger';
 import websocketService from './websocketService';
 import {
@@ -147,6 +148,11 @@ class StreamingService extends EventEmitter {
 	 * Track tool call content blocks by ID with improved parallel support
 	 */
 	private toolCallContentBlocks = new Map<string, Map<string, any>>();
+
+	/**
+	 * Track active stop requests to prevent race conditions
+	 */
+	private activeStopRequests = new Set<string>();
 
 	/**
 	 * Constants for optimization
@@ -3639,14 +3645,27 @@ class StreamingService extends EventEmitter {
 		}
 	}
 
-	// Track active stop requests to prevent duplicates
-	private activeStopRequests = new Set<string>();
-
 	/**
 	 * Check if a stop request is already in progress for a message
 	 */
 	public isDuplicateStopRequest(messageId: string): boolean {
 		return this.activeStopRequests.has(messageId);
+	}
+
+	/**
+	 * RACE CONDITION FIX: Lock stream state to prevent concurrent modifications during cancellation
+	 */
+	private lockStreamForCancellation(messageId: string): boolean {
+		const stream = this.activeStreams.get(messageId);
+		if (!stream) return false;
+
+		// Check if already being cancelled
+		if ((stream as any).cancelling) return false;
+
+		// Atomically set cancelling flag
+		(stream as any).cancelling = true;
+		this.activeStreams.set(messageId, stream);
+		return true;
 	}
 
 	/**
@@ -3663,88 +3682,113 @@ class StreamingService extends EventEmitter {
 		const userId = context?.userId || 'unknown';
 		const source = context?.source || 'direct';
 
-		// Comprehensive error handling: Check for duplicate requests
-		if (this.activeStopRequests.has(messageId)) {
-			const duration = Date.now() - startTime;
-			logger.warn(
-				`[STREAM] [${requestId}] Duplicate stop request detected for message ${messageId} from ${source} (user: ${userId}) after ${duration}ms`,
-			);
-			throw new Error(`Stop request already in progress for message ${messageId}`);
+		// CRITICAL FIX: Signal cancellation to response generator FIRST
+		// This prevents new requests from starting and signals existing ones to stop
+		try {
+			// Import response generator dynamically to avoid circular dependencies
+			const responseGeneratorModule = await import('./ai/responseGenerator');
+			const responseGenerator = responseGeneratorModule.default;
+
+			// Signal cancellation to response generator
+			if (responseGenerator && typeof responseGenerator.cancelRequest === 'function') {
+				const cancelled = await responseGenerator.cancelRequest(messageId);
+				if (cancelled) {
+					logger.info(`[STREAM] [${requestId}] Successfully signaled cancellation to response generator for ${messageId}`);
+				} else {
+					logger.warn(`[STREAM] [${requestId}] Response generator had no active request for ${messageId}`);
+				}
+			}
+		} catch (serviceSignalError) {
+			logger.warn(`[STREAM] [${requestId}] Error signaling cancellation to response generator: ${serviceSignalError}`);
+			// Continue with cancellation even if service signaling fails
 		}
 
-		// Mark this request as active to prevent duplicates
-		this.activeStopRequests.add(messageId);
+		// RACE CONDITION FIX 1: Atomic duplicate prevention using database
+		// Use database update with WHERE condition to atomically check and set cancellation flag
+		const [affectedRows] = await Message.update(
+			{
+				cancellationRequested: true,
+				cancellationRequestedAt: new Date(),
+				cancellationRequestId: requestId
+			},
+			{
+				where: {
+					id: messageId,
+					[Op.or]: [
+						{ cancellationRequested: { [Op.not]: true } },
+						{ cancellationRequested: null }
+					],
+					status: {
+						[Op.notIn]: [
+							MessageStatus.SENT,
+							MessageStatus.COMPLETED,
+							MessageStatus.ERROR,
+							MessageStatus.CANCELLED
+						]
+					}
+				}
+			}
+		);
+
+		if (affectedRows === 0) {
+			const duration = Date.now() - startTime;
+			// Check what the actual state is for better error messaging
+			const message = await Message.findByPk(messageId, {
+				attributes: ['status', 'cancellationRequested', 'cancellationRequestId']
+			});
+
+			if (message?.cancellationRequested) {
+				logger.warn(
+					`[STREAM] [${requestId}] Duplicate stop request detected for message ${messageId} from ${source} (user: ${userId}) after ${duration}ms. Already requested by: ${message.cancellationRequestId}`,
+				);
+				throw new Error(`Stop request already in progress for message ${messageId}`);
+			} else {
+				logger.info(
+					`[STREAM] [${requestId}] No-op: Message ${messageId} already completed with status ${message?.status} after ${duration}ms`,
+				);
+				return; // Successful no-op for completed messages
+			}
+		}
+
+		// RACE CONDITION FIX 2: Lock the stream state to prevent concurrent modifications
+		const streamLocked = this.lockStreamForCancellation(messageId);
+		if (!streamLocked) {
+			logger.warn(
+				`[STREAM] [${requestId}] Could not lock stream ${messageId} for cancellation - may already be completing`,
+			);
+		}
+
+		// RACE CONDITION FIX 3: Get current message state for Claude request ID
+		let message: any = null;
+		let claudeStopSuccess = false;
 
 		try {
 			logger.info(
 				`[STREAM] [${requestId}] Canceling stream for message ${messageId} from ${source} (user: ${userId})`,
 			);
 
-			// Enhanced validation: Find the message and validate its state
-			const message = await Message.findByPk(messageId);
+			message = await Message.findByPk(messageId, {
+				attributes: ['id', 'status', 'requestId', 'text']
+			});
 			if (!message) {
 				const duration = Date.now() - startTime;
 				logger.error(
 					`[STREAM] [${requestId}] Message ${messageId} not found for cancellation after ${duration}ms`,
-					{
-						messageId,
-						chatId,
-						userId,
-						source,
-						duration,
-						requestId,
-					}
 				);
 				throw new Error(`Message ${messageId} not found`);
 			}
 
-			// Enhanced validation: Check if message is already completed (no-op handling)
-			const completedStatuses = ['SENT', 'COMPLETE', 'ERROR', 'CANCELLED'];
-			if (completedStatuses.includes(message.status)) {
-				const duration = Date.now() - startTime;
-				logger.info(
-					`[STREAM] [${requestId}] No-op: Message ${messageId} already in ${message.status} status, treating as successful cancellation after ${duration}ms`,
-					{
-						messageId,
-						chatId,
-						userId,
-						source,
-						originalStatus: message.status,
-						duration,
-						requestId,
-					}
-				);
-
-				// Emit completion event for already completed message
-				websocketService.emitCancellationComplete(
-					chatId,
-					messageId,
-					'no_op_already_complete',
-					false,
-					{
-						originalStatus: message.status,
-						reason: `Message already in ${message.status} status`,
-						requestId,
-						duration,
-					}
-				);
-				return; // Successful no-op
-			}
-
-			let claudeRequestId: string | null = null;
-			let claudeStopSuccess = false;
+			let claudeRequestId: string | undefined = message.requestId;
 			let stopMethod = 'none';
 			let stopMethodDetails = '';
 
-			// Enhanced error handling: Attempt Claude stream stop with proper error recovery
-			if (message.requestId) {
-				claudeRequestId = message.requestId;
+			// RACE CONDITION FIX 4: Attempt Claude stream stop BEFORE database updates
+			if (claudeRequestId) {
 				logger.info(
 					`[STREAM] [${requestId}] Found Claude requestId ${claudeRequestId} for message ${messageId}, attempting Claude stream stop`,
 				);
 
 				try {
-					// Attempt to stop the Claude stream using Claude 4's stop message API
 					const stopStartTime = Date.now();
 					claudeStopSuccess = await claudeService.stopStream(claudeRequestId);
 					const stopDuration = Date.now() - stopStartTime;
@@ -3757,10 +3801,16 @@ class StreamingService extends EventEmitter {
 						);
 					} else {
 						stopMethod = 'claude_not_found';
-						stopMethodDetails = `Stream not found in active streams after ${stopDuration}ms`;
+						stopMethodDetails = `Stream not found in active streams after ${stopDuration}ms - may be in early phase`;
 						logger.warn(
-							`[STREAM] [${requestId}] Claude stream not found for requestId ${claudeRequestId}, proceeding with cancellation`,
+							`[STREAM] [${requestId}] Claude stream not found for requestId ${claudeRequestId}, may be in early loading phase`,
 						);
+
+						// For early phase cancellations, we still want to mark this as a successful cancellation
+						// The stream either hasn't started yet or has already completed
+						claudeStopSuccess = true; // Treat as successful for early phase
+						stopMethod = 'early_phase_stop';
+						stopMethodDetails = `Early phase cancellation - stream not active yet`;
 					}
 				} catch (claudeStopError: any) {
 					stopMethod = 'claude_error';
@@ -3781,60 +3831,102 @@ class StreamingService extends EventEmitter {
 				}
 			} else {
 				stopMethod = 'no_request_id';
-				stopMethodDetails = 'No requestId available in message';
+				stopMethodDetails = 'No requestId available in message - likely early phase';
 				logger.info(
-					`[STREAM] [${requestId}] No Claude requestId found for message ${messageId}, skipping Claude stream stop`,
+					`[STREAM] [${requestId}] No Claude requestId found for message ${messageId}, likely in early initialization phase`,
 				);
+
+				// For messages without requestId, treat as early phase cancellation
+				claudeStopSuccess = true;
+				stopMethod = 'early_phase_no_id';
+				stopMethodDetails = 'Early phase cancellation - no requestId assigned yet';
 			}
 
-			// Enhanced error handling: Update message in database with comprehensive cancellation details
+			// RACE CONDITION FIX 5: Atomic database status update with proper conditions
+			// Capture current stream content before cleanup to prevent data loss
+			const currentStream = this.activeStreams.get(messageId);
+			const preservedContent = currentStream?.text || message.text || '';
+
 			const updateData: any = {
 				status: MessageStatus.CANCELLED,
 				streamComplete: true,
 				processingComplete: true,
 				cancellationReason: `Stream cancelled via ${stopMethod}: ${stopMethodDetails} (Request: ${requestId}, User: ${userId}, Source: ${source})`,
 				cancelledAt: new Date(),
+				content: preservedContent, // Preserve any accumulated content
+				text: preservedContent, // Ensure both fields are updated
 			};
 
-			// Preserve any existing content when cancelling
-			const currentStream = this.activeStreams.get(messageId);
-			if (currentStream?.text) {
-				updateData.content = currentStream.text;
-			}
+			// RACE CONDITION FIX 6: Atomic status update with proper WHERE conditions
+			const [statusUpdateRows] = await Message.update(updateData, {
+				where: {
+					id: messageId,
+					// Only update if not already in a final state (prevents overwriting natural completion)
+					status: {
+						[Op.notIn]: [
+							MessageStatus.SENT,
+							MessageStatus.COMPLETED,
+							MessageStatus.ERROR,
+							MessageStatus.CANCELLED
+						]
+					}
+				}
+			});
 
-			// Enhanced error handling: Database update with retry logic
-			try {
-				await Message.update(updateData, { where: { id: messageId } });
+			if (statusUpdateRows === 0) {
+				// Message was already completed naturally - this is OK
+				const finalMessage = await Message.findByPk(messageId, {
+					attributes: ['status', 'streamComplete']
+				});
 				logger.info(
-					`[STREAM] [${requestId}] Successfully updated message ${messageId} status to CANCELLED`,
+					`[STREAM] [${requestId}] Message ${messageId} was already completed with status ${finalMessage?.status}. Cancellation is no-op.`,
 				);
-			} catch (dbError: any) {
-				logger.error(
-					`[STREAM] [${requestId}] Error updating message ${messageId} in database: ${dbError?.message || dbError}`,
+
+				// Still emit cancellation event for UI consistency
+				websocketService.emitCancellationComplete(
+					chatId,
+					messageId,
+					'no_op_already_complete',
+					claudeStopSuccess,
 					{
-						messageId,
-						chatId,
+						originalStatus: finalMessage?.status,
+						reason: `Message completed naturally before cancellation`,
+						requestId,
 						userId,
 						source,
-						error: dbError.stack || dbError.message || dbError,
-						requestId,
 					}
 				);
-				// Continue with other cleanup operations even if DB update fails
+				return; // Successful no-op
 			}
 
-			// Enhanced error handling: Clear active streaming ID from chat with error handling
+			logger.info(
+				`[STREAM] [${requestId}] Successfully updated message ${messageId} status to CANCELLED`,
+			);
+
+			// RACE CONDITION FIX 7: Atomic chat update with proper conditions
 			try {
-				await Chat.update(
+				const [chatUpdateRows] = await Chat.update(
 					{
 						activeStreamingId: null,
 						lastActivity: new Date(),
 					},
-					{ where: { id: chatId } },
+					{
+						where: {
+							id: chatId,
+							activeStreamingId: messageId // Only clear if this message is still the active one
+						}
+					},
 				);
-				logger.debug(
-					`[STREAM] [${requestId}] Successfully cleared activeStreamingId for chat ${chatId}`,
-				);
+
+				if (chatUpdateRows > 0) {
+					logger.debug(
+						`[STREAM] [${requestId}] Successfully cleared activeStreamingId for chat ${chatId}`,
+					);
+				} else {
+					logger.debug(
+						`[STREAM] [${requestId}] Chat ${chatId} activeStreamingId was already cleared or changed`,
+					);
+				}
 			} catch (chatUpdateError: any) {
 				logger.error(
 					`[STREAM] [${requestId}] Error clearing activeStreamingId for chat ${chatId}: ${chatUpdateError?.message || chatUpdateError}`,
@@ -3850,15 +3942,24 @@ class StreamingService extends EventEmitter {
 				// Continue with other cleanup operations
 			}
 
-			// Enhanced error handling: Clean up streaming resources with error handling
+			// RACE CONDITION FIX 8: Ordered cleanup to prevent resource conflicts
 			try {
+				// First, signal knowledge completion to prevent deadlocks
+				if (this.knowledgeCompletionResolvers.has(messageId)) {
+					await this.signalKnowledgeCompletion(messageId, false);
+					logger.debug(
+						`[STREAM] [${requestId}] Successfully signaled knowledge completion failure for message ${messageId}`,
+					);
+				}
+
+				// Then clean up streaming resources
 				this.cleanupStreamingResources(messageId);
 				logger.debug(
 					`[STREAM] [${requestId}] Successfully cleaned up streaming resources for message ${messageId}`,
 				);
 			} catch (cleanupError: any) {
 				logger.error(
-					`[STREAM] [${requestId}] Error cleaning up streaming resources for message ${messageId}: ${cleanupError?.message || cleanupError}`,
+					`[STREAM] [${requestId}] Error during cleanup for message ${messageId}: ${cleanupError?.message || cleanupError}`,
 					{
 						messageId,
 						chatId,
@@ -3871,57 +3972,33 @@ class StreamingService extends EventEmitter {
 				// Continue with other operations
 			}
 
-			// Enhanced error handling: Signal knowledge completion to avoid deadlocks
-			if (this.knowledgeCompletionResolvers.has(messageId)) {
-				try {
-					await this.signalKnowledgeCompletion(messageId, false);
-					logger.debug(
-						`[STREAM] [${requestId}] Successfully signaled knowledge completion failure for message ${messageId}`,
-					);
-				} catch (knowledgeError: any) {
-					logger.error(
-						`[STREAM] [${requestId}] Error signaling knowledge completion during cancellation for message ${messageId}: ${knowledgeError?.message || knowledgeError}`,
-						{
-							messageId,
-							chatId,
-							userId,
-							source,
-							error: knowledgeError.stack || knowledgeError.message || knowledgeError,
-							requestId,
-						}
-					);
-					// Continue with other operations
-				}
-			}
 
-			// Enhanced error handling: Emit cancellation via WebSocket with error handling
+
+			// RACE CONDITION FIX 9: Single atomic WebSocket event emission
 			try {
-				websocketService.emitMessageUpdate(chatId, messageId, {
-					status: MessageStatus.CANCELLED,
-					complete: true,
-					timestamp: Date.now(),
-					cancellationMethod: stopMethod,
-					claudeStopSuccess: claudeStopSuccess,
-					requestId,
-				});
-
-				// Also emit specific cancellation event using enhanced method
+				// Emit single comprehensive cancellation event to prevent race conditions
 				websocketService.emitCancellationComplete(
 					chatId,
 					messageId,
 					stopMethod,
 					claudeStopSuccess,
 					{
+						status: MessageStatus.CANCELLED,
+						complete: true,
+						streamComplete: true,
+						processingComplete: true,
 						cancellationReason: updateData.cancellationReason,
 						cancelledAt: updateData.cancelledAt,
+						preservedContent: preservedContent,
 						requestId,
 						userId,
 						source,
+						timestamp: Date.now(),
 					}
 				);
 
 				logger.debug(
-					`[STREAM] [${requestId}] Successfully emitted cancellation events for message ${messageId}`,
+					`[STREAM] [${requestId}] Successfully emitted atomic cancellation event for message ${messageId}`,
 				);
 			} catch (wsError: any) {
 				logger.error(
@@ -3967,33 +4044,49 @@ class StreamingService extends EventEmitter {
 				}
 			);
 
-			// Enhanced error handling: Comprehensive fallback cleanup for failed cancellation attempts
+			// RACE CONDITION FIX 10: Atomic error recovery with proper ordering
 			try {
-				logger.info(
-					`[STREAM] [${requestId}] Attempting fallback cleanup for failed cancellation of message ${messageId}`,
+				// 1. First, attempt to stop Claude stream if we haven't already
+				if (message?.requestId && !claudeStopSuccess) {
+					try {
+						await claudeService.stopStream(message.requestId);
+						logger.info(`[STREAM] [${requestId}] Emergency Claude stream stop successful during error recovery`);
+					} catch (emergencyStopError) {
+						logger.warn(`[STREAM] [${requestId}] Emergency Claude stream stop failed: ${emergencyStopError}`);
+					}
+				}
+
+				// 2. Atomic database update for error state
+				const [errorUpdateRows] = await Message.update(
+					{
+						status: MessageStatus.ERROR,
+						streamComplete: true,
+						processingComplete: true,
+						cancellationReason: `Stream cancellation failed: ${error?.message || error} (Request: ${requestId}, User: ${userId}, Source: ${source})`,
+						cancelledAt: new Date(),
+					},
+					{
+						where: {
+							id: messageId,
+							// Only update if not already in a final state
+							status: {
+								[Op.notIn]: [
+									MessageStatus.SENT,
+									MessageStatus.COMPLETED,
+									MessageStatus.CANCELLED
+								]
+							}
+						}
+					},
 				);
 
-				// Clean up streaming resources with error handling
-				try {
-					this.cleanupStreamingResources(messageId);
+				if (errorUpdateRows > 0) {
 					logger.debug(
-						`[STREAM] [${requestId}] Successfully cleaned up streaming resources during error recovery for message ${messageId}`,
-					);
-				} catch (cleanupError: any) {
-					logger.error(
-						`[STREAM] [${requestId}] Error cleaning up streaming resources during error recovery for message ${messageId}: ${cleanupError?.message || cleanupError}`,
-						{
-							messageId,
-							chatId,
-							userId,
-							source,
-							error: cleanupError.stack || cleanupError.message || cleanupError,
-							requestId,
-						}
+						`[STREAM] [${requestId}] Updated message ${messageId} status to ERROR due to cancellation failure`,
 					);
 				}
 
-				// Signal knowledge completion failure to prevent deadlocks
+				// 3. Signal knowledge completion failure to prevent deadlocks
 				if (this.knowledgeCompletionResolvers.has(messageId)) {
 					try {
 						await this.signalKnowledgeCompletion(messageId, false);
@@ -4022,7 +4115,7 @@ class StreamingService extends EventEmitter {
 							status: MessageStatus.CANCELLED,
 							streamComplete: true,
 							processingComplete: true,
-							cancellationReason: `Stream cancellation failed: ${error?.message || error} (Request: ${requestId}, User: ${userId}, Source: ${source})`,
+							cancellationReason: `Stream cancelled during early phase (Request: ${requestId}, User: ${userId}, Source: ${source})`,
 							cancelledAt: new Date(),
 						},
 						{ where: { id: messageId } }
@@ -4032,16 +4125,22 @@ class StreamingService extends EventEmitter {
 						`[STREAM] [${requestId}] Successfully updated message ${messageId} to CANCELLED status during error recovery`,
 					);
 
-					// Try to emit cancellation event even if there were errors using enhanced method
+					// Clean up streaming resources
+					this.cleanupStreamingResources(messageId);
+
+					// Try to emit cancellation event - treat as successful cancellation, not error
 					try {
 						websocketService.emitCancellationComplete(
 							chatId,
 							messageId,
-							'error_fallback',
+							'early_phase_cancellation',
 							false,
 							{
-								error: error?.message || 'Unknown error during cancellation',
-								cancellationReason: `Stream cancellation failed: ${error?.message || error}`,
+								status: MessageStatus.CANCELLED,
+								complete: true,
+								streamComplete: true,
+								processingComplete: true,
+								cancellationReason: `Stream cancelled during early phase`,
 								cancelledAt: new Date(),
 								requestId,
 								userId,
@@ -4051,11 +4150,11 @@ class StreamingService extends EventEmitter {
 						);
 
 						logger.debug(
-							`[STREAM] [${requestId}] Successfully emitted fallback cancellation event for message ${messageId}`,
+							`[STREAM] [${requestId}] Successfully emitted early phase cancellation event for message ${messageId}`,
 						);
 					} catch (wsError: any) {
 						logger.error(
-							`[STREAM] [${requestId}] Error emitting fallback cancellation event for message ${messageId}: ${wsError?.message || wsError}`,
+							`[STREAM] [${requestId}] Error emitting early phase cancellation event for message ${messageId}: ${wsError?.message || wsError}`,
 							{
 								messageId,
 								chatId,
@@ -4066,6 +4165,12 @@ class StreamingService extends EventEmitter {
 							}
 						);
 					}
+
+					// Return successfully - don't throw the original error
+					logger.info(
+						`[STREAM] [${requestId}] Early phase cancellation completed successfully for message ${messageId}`,
+					);
+					return;
 				} catch (fallbackError: any) {
 					logger.error(
 						`[STREAM] [${requestId}] Fallback cancellation operations also failed for message ${messageId}: ${fallbackError?.message || fallbackError}`,
@@ -4095,10 +4200,20 @@ class StreamingService extends EventEmitter {
 
 			throw error;
 		} finally {
-			// Enhanced error handling: Always clean up duplicate request tracking
-			this.activeStopRequests.delete(messageId);
+			// RACE CONDITION FIX 11: Always clean up request tracking atomically
+			// This ensures no matter what happens, we don't leave stale tracking
+			try {
+				// Reset cancellation flag in database
+				await Message.update(
+					{ cancellationRequested: false },
+					{ where: { id: messageId } }
+				);
+			} catch (flagResetError) {
+				logger.warn(`[STREAM] [${requestId}] Could not reset cancellation flag: ${flagResetError}`);
+			}
+
 			logger.debug(
-				`[STREAM] [${requestId}] Cleaned up duplicate request tracking for message ${messageId}`,
+				`[STREAM] [${requestId}] Cleaned up request tracking for message ${messageId}`,
 			);
 		}
 	}

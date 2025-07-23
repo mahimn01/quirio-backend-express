@@ -4,7 +4,7 @@
  * Implements user tier-based rate limiting with configurable quotas
  */
 
-import Redis from 'redis';
+import { createClient, RedisClientType } from 'redis';
 import environment from '../../config/environment';
 import logger from '../../lib/logger';
 import { 
@@ -48,7 +48,7 @@ export class RateLimitError extends Error {
 }
 
 export class AIRateLimiter {
-  private redis!: Redis.RedisClientType;
+  private redis!: RedisClientType;
   private isConnected: boolean = false;
 
   constructor() {
@@ -76,9 +76,9 @@ export class AIRateLimiter {
 
       // Use Redis URL if provided
       if (environment.REDIS_URL) {
-        this.redis = Redis.createClient({ url: environment.REDIS_URL });
+        this.redis = createClient({ url: environment.REDIS_URL });
       } else {
-        this.redis = Redis.createClient(redisConfig);
+        this.redis = createClient(redisConfig);
       }
 
       // Handle Redis events

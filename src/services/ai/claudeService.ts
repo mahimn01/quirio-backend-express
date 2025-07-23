@@ -1238,6 +1238,53 @@ export class ClaudeService {
 					activeStreamIds: Array.from(this.activeStreams.keys()),
 				}
 			);
+			
+			// CRITICAL FIX: Even if stream not found, try to abort any pending requests
+			// This handles the case where the request is in early phases or just completed
+			try {
+				// Look for any pending requests that might be associated with this requestId
+				// by checking if any active streams have this requestId in their metadata
+				let foundRelatedStream = false;
+				
+				for (const [activeRequestId, activeStreamData] of this.activeStreams.entries()) {
+					if (activeStreamData.controller && !activeStreamData.controller.signal.aborted) {
+						// Check if this might be related to our target request
+						// This is a fallback mechanism for early-phase cancellations
+						const isRelated = activeRequestId.includes(requestId.substring(0, 6)) || 
+										 requestId.includes(activeRequestId.substring(0, 6)) ||
+										 activeRequestId === requestId;
+						
+						if (isRelated) {
+							logger.info(`[${requestId}] Found potentially related stream ${activeRequestId}, aborting as fallback`);
+							activeStreamData.controller.abort('Stream cancelled by user request');
+							this.activeStreams.delete(activeRequestId);
+							foundRelatedStream = true;
+						}
+					}
+				}
+				
+				if (foundRelatedStream) {
+					return true;
+				}
+				
+				// Additional fallback: If we still haven't found anything, try to abort the most recent stream
+				// This handles cases where the requestId mapping might be inconsistent
+				if (this.activeStreams.size > 0) {
+					const mostRecentStream = Array.from(this.activeStreams.entries())
+						.sort(([,a], [,b]) => b.startTime - a.startTime)[0];
+					
+					if (mostRecentStream && mostRecentStream[1].controller && !mostRecentStream[1].controller.signal.aborted) {
+						const [recentRequestId, recentStreamData] = mostRecentStream;
+						logger.info(`[${requestId}] No exact match found, aborting most recent stream ${recentRequestId} as last resort`);
+						recentStreamData.controller.abort('Stream cancelled by user request - fallback abort');
+						this.activeStreams.delete(recentRequestId);
+						return true;
+					}
+				}
+			} catch (fallbackError) {
+				logger.warn(`[${requestId}] Error in fallback abort mechanism: ${fallbackError}`);
+			}
+			
 			return false;
 		}
 

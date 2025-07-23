@@ -264,6 +264,11 @@ export class Message extends Model {
 	// Claude 4 Stop Message Fields - Request tracking for cancellation
 	public requestId?: string; // Claude API request ID for stream management
 	public claudeMessageId?: string; // Claude's internal message ID
+
+	// Cancellation Request Fields - Race condition prevention
+	public cancellationRequested?: boolean; // Flag to prevent duplicate cancellation requests
+	public cancellationRequestedAt?: Date; // When cancellation was first requested
+	public cancellationRequestId?: string; // Request ID of the cancellation request
 	public cancellationReason?: string; // Why the message was cancelled
 	public cancelledAt?: Date; // When the message was cancelled
 
@@ -735,6 +740,26 @@ export function initMessageModel(sequelize: Sequelize): void {
 				allowNull: true,
 				field: 'cancelled_at',
 				comment: 'Timestamp when the message was cancelled'
+			},
+			// Cancellation Request Fields - Race condition prevention
+			cancellationRequested: {
+				type: DataTypes.BOOLEAN,
+				allowNull: true,
+				defaultValue: false,
+				field: 'cancellation_requested',
+				comment: 'Flag to track if cancellation has been requested (prevents race conditions)'
+			},
+			cancellationRequestedAt: {
+				type: DataTypes.DATE,
+				allowNull: true,
+				field: 'cancellation_requested_at',
+				comment: 'Timestamp when cancellation was first requested'
+			},
+			cancellationRequestId: {
+				type: DataTypes.STRING,
+				allowNull: true,
+				field: 'cancellation_request_id',
+				comment: 'Request ID of the cancellation request for tracking'
 			},
 			// Error tracking fields for comprehensive AI error handling
 			errorType: {
