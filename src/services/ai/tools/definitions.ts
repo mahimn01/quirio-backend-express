@@ -878,7 +878,7 @@ export const THINK_TOOL = {
 export const getAllTools = (toolType?: string) => {
 	const tools = [
 		// UI_CONTROL_TOOL,
-		DOCUMENT_TOOL,
+		// DOCUMENT_TOOL,
 		PROPERTY_DATA_TOOL,
 		CLIENT_INFO_TOOL,
 		retrieveRealEstateKnowledgeTool,

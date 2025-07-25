@@ -11,7 +11,7 @@ import logger from '../../lib/logger';
  */
 export enum AIErrorType {
   RATE_LIMIT = 'rate_limit',
-  CONTEXT_LIMIT = 'context_limit', 
+  CONTEXT_LIMIT = 'context_limit',
   SERVICE_OVERLOAD = 'service_overload',
   TOOL_ITERATIONS = 'tool_iterations',
   NETWORK_ERROR = 'network',
@@ -26,27 +26,27 @@ export enum AIErrorCode {
   // Rate Limiting
   USER_RATE_LIMIT_EXCEEDED = 'USER_RATE_LIMIT_EXCEEDED',
   GLOBAL_RATE_LIMIT_EXCEEDED = 'GLOBAL_RATE_LIMIT_EXCEEDED',
-  
+
   // Context Limits
   CONTEXT_TOO_LARGE = 'CONTEXT_TOO_LARGE',
   TOKEN_LIMIT_EXCEEDED = 'TOKEN_LIMIT_EXCEEDED',
-  
+
   // Service Issues
   SERVICE_UNAVAILABLE = 'SERVICE_UNAVAILABLE',
   SERVICE_OVERLOADED = 'SERVICE_OVERLOADED',
-  
+
   // Tool Chain Issues
   MAX_TOOL_ITERATIONS = 'MAX_TOOL_ITERATIONS',
   TOOL_EXECUTION_FAILED = 'TOOL_EXECUTION_FAILED',
-  
+
   // Network Issues
   CONNECTION_TIMEOUT = 'CONNECTION_TIMEOUT',
   NETWORK_UNREACHABLE = 'NETWORK_UNREACHABLE',
-  
+
   // Authentication Issues
   API_KEY_INVALID = 'API_KEY_INVALID',
   API_KEY_EXPIRED = 'API_KEY_EXPIRED',
-  
+
   // Generic
   UNKNOWN_ERROR = 'UNKNOWN_ERROR'
 }
@@ -105,12 +105,15 @@ export class AIErrorHandler {
   public classifyError(error: any, context?: ErrorContext): AIError {
     const timestamp = new Date();
     const requestId = context?.requestId || this.generateRequestId();
-    
+
+    // Normalize the error object at the beginning
+    const normalizedError = this.getNormalizedError(error);
+
     // Rate limiting errors
-    if (this.isRateLimitError(error)) {
+    if (this.isRateLimitError(normalizedError)) {
       return this.createAIError({
         type: AIErrorType.RATE_LIMIT,
-        code: error.status === 429 ? AIErrorCode.GLOBAL_RATE_LIMIT_EXCEEDED : AIErrorCode.USER_RATE_LIMIT_EXCEEDED,
+        code: normalizedError.status === 429 ? AIErrorCode.GLOBAL_RATE_LIMIT_EXCEEDED : AIErrorCode.USER_RATE_LIMIT_EXCEEDED,
         message: error.message || 'Rate limit exceeded',
         retryable: true,
         retryAfter: this.extractRetryAfter(error),
@@ -121,10 +124,10 @@ export class AIErrorHandler {
     }
 
     // Context limit errors
-    if (this.isContextLimitError(error)) {
+    if (this.isContextLimitError(normalizedError)) {
       return this.createAIError({
         type: AIErrorType.CONTEXT_LIMIT,
-        code: this.getContextLimitCode(error),
+        code: this.getContextLimitCode(normalizedError),
         message: error.message || 'Context limit exceeded',
         retryable: false,
         timestamp,
@@ -134,7 +137,7 @@ export class AIErrorHandler {
     }
 
     // Service overload errors
-    if (this.isServiceOverloadError(error)) {
+    if (this.isServiceOverloadError(normalizedError)) {
       return this.createAIError({
         type: AIErrorType.SERVICE_OVERLOAD,
         code: AIErrorCode.SERVICE_OVERLOADED,
@@ -148,7 +151,7 @@ export class AIErrorHandler {
     }
 
     // Tool iteration errors
-    if (this.isToolIterationError(error)) {
+    if (this.isServiceOverloadError(normalizedError)) {
       return this.createAIError({
         type: AIErrorType.TOOL_ITERATIONS,
         code: AIErrorCode.MAX_TOOL_ITERATIONS,
@@ -161,7 +164,7 @@ export class AIErrorHandler {
     }
 
     // Network errors
-    if (this.isNetworkError(error)) {
+    if (this.isServiceOverloadError(normalizedError)) {
       return this.createAIError({
         type: AIErrorType.NETWORK_ERROR,
         code: this.getNetworkErrorCode(error),
@@ -175,7 +178,7 @@ export class AIErrorHandler {
     }
 
     // Authentication errors
-    if (this.isAuthenticationError(error)) {
+    if (this.isServiceOverloadError(normalizedError)) {
       return this.createAIError({
         type: AIErrorType.AUTHENTICATION,
         code: this.getAuthErrorCode(error),
@@ -208,22 +211,22 @@ export class AIErrorHandler {
     switch (aiError.type) {
       case AIErrorType.RATE_LIMIT:
         return this.generateRateLimitMessage(aiError);
-      
+
       case AIErrorType.CONTEXT_LIMIT:
         return this.generateContextLimitMessage(aiError);
-      
+
       case AIErrorType.SERVICE_OVERLOAD:
         return this.generateServiceOverloadMessage(aiError);
-      
+
       case AIErrorType.TOOL_ITERATIONS:
         return this.generateToolIterationMessage(aiError);
-      
+
       case AIErrorType.NETWORK_ERROR:
         return this.generateNetworkErrorMessage(aiError);
-      
+
       case AIErrorType.AUTHENTICATION:
         return this.generateAuthErrorMessage(aiError);
-      
+
       default:
         return "I encountered an unexpected issue while processing your request. Please try again, and if the problem continues, consider simplifying your question.";
     }
@@ -342,45 +345,48 @@ export class AIErrorHandler {
     };
   }
 
-  private isRateLimitError(error: any): boolean {
-    return error?.status === 429 || 
-           error?.code === 'rate_limit_exceeded' ||
-           error?.message?.toLowerCase().includes('rate limit');
+  private isRateLimitError(normalizedError: ReturnType<typeof this.getNormalizedError>): boolean {
+    return normalizedError.status === 429 ||
+      normalizedError.type.includes('rate_limit') ||
+      normalizedError.message.includes('rate limit');
   }
 
-  private isContextLimitError(error: any): boolean {
-    return error?.message?.toLowerCase().includes('context') ||
-           error?.message?.toLowerCase().includes('token limit') ||
-           error?.message?.toLowerCase().includes('too long') ||
-           error?.code === 'context_length_exceeded';
+  private isContextLimitError(normalizedError: ReturnType<typeof this.getNormalizedError>): boolean {
+    return normalizedError.type.includes('context_length_exceeded') ||
+      normalizedError.message.includes('context') ||
+      normalizedError.message.includes('token limit') ||
+      normalizedError.message.includes('too long');
   }
 
-  private isServiceOverloadError(error: any): boolean {
-    return error?.status === 503 ||
-           error?.status === 502 ||
-           error?.message?.toLowerCase().includes('overload') ||
-           error?.message?.toLowerCase().includes('capacity');
+  private isServiceOverloadError(normalizedError: ReturnType<typeof this.getNormalizedError>): boolean {
+    return normalizedError.status === 503 ||
+      normalizedError.status === 502 ||
+      normalizedError.type.includes('overloaded_error') ||
+      normalizedError.message.includes('overload') ||
+      normalizedError.message.includes('capacity') ||
+      normalizedError.message.includes('high demand');
   }
 
-  private isToolIterationError(error: any): boolean {
-    return error?.message?.toLowerCase().includes('tool iteration') ||
-           error?.message?.toLowerCase().includes('max tools') ||
-           error?.code === 'max_tool_iterations';
+  private isToolIterationError(normalizedError: ReturnType<typeof this.getNormalizedError>): boolean {
+    return normalizedError.type.includes('max_tool_iterations') ||
+      normalizedError.message.includes('tool iteration') ||
+      normalizedError.message.includes('max tools');
   }
 
-  private isNetworkError(error: any): boolean {
-    return error?.code === 'ECONNRESET' ||
-           error?.code === 'ENOTFOUND' ||
-           error?.code === 'ETIMEDOUT' ||
-           error?.message?.toLowerCase().includes('network') ||
-           error?.message?.toLowerCase().includes('connection');
+  private isNetworkError(normalizedError: ReturnType<typeof this.getNormalizedError>): boolean {
+    const code = (normalizedError.details as any)?.code; // Check original error code if present
+    return code === 'ECONNRESET' ||
+      code === 'ENOTFOUND' ||
+      code === 'ETIMEDOUT' ||
+      normalizedError.message.includes('network') ||
+      normalizedError.message.includes('connection');
   }
 
-  private isAuthenticationError(error: any): boolean {
-    return error?.status === 401 ||
-           error?.status === 403 ||
-           error?.message?.toLowerCase().includes('unauthorized') ||
-           error?.message?.toLowerCase().includes('api key');
+  private isAuthenticationError(normalizedError: ReturnType<typeof this.getNormalizedError>): boolean {
+    return normalizedError.status === 401 ||
+      normalizedError.status === 403 ||
+      normalizedError.message.includes('unauthorized') ||
+      normalizedError.message.includes('api key');
   }
 
   private getContextLimitCode(error: any): AIErrorCode {
@@ -417,11 +423,11 @@ export class AIErrorHandler {
 
   private generateRateLimitMessage(aiError: AIError): string {
     const retryTime = aiError.retryAfter ? `Please wait ${aiError.retryAfter} seconds before trying again.` : 'Please wait a moment before trying again.';
-    
+
     if (aiError.code === AIErrorCode.USER_RATE_LIMIT_EXCEEDED) {
       return `You've reached your request limit for this time period. ${retryTime} Consider upgrading your plan for higher limits.`;
     }
-    
+
     return `The service is currently experiencing high demand and needs to slow down responses. ${retryTime}`;
   }
 
@@ -429,7 +435,7 @@ export class AIErrorHandler {
     if (aiError.code === AIErrorCode.TOKEN_LIMIT_EXCEEDED) {
       return "Your message is too long for me to process. Please try breaking it into smaller parts or reducing the amount of text in your request.";
     }
-    
+
     return "The conversation has become too long for me to process effectively. Please start a new conversation or try summarizing your previous messages.";
   }
 
@@ -445,7 +451,7 @@ export class AIErrorHandler {
     if (aiError.code === AIErrorCode.CONNECTION_TIMEOUT) {
       return "I'm experiencing connection issues that are causing delays. Please try your request again in a moment.";
     }
-    
+
     return "I'm having trouble connecting to my services right now. Please check your internet connection and try again.";
   }
 
@@ -468,14 +474,14 @@ export class AIErrorHandler {
 
   private addToErrorHistory(aiError: AIError): void {
     const key = aiError.userId || aiError.requestId || 'global';
-    
+
     if (!this.errorHistory.has(key)) {
       this.errorHistory.set(key, []);
     }
-    
+
     const history = this.errorHistory.get(key)!;
     history.push(aiError);
-    
+
     // Keep only recent errors
     if (history.length > this.maxHistorySize) {
       history.shift();
@@ -521,6 +527,38 @@ export class AIErrorHandler {
 
   private generateRequestId(): string {
     return `req_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  }
+
+  private getNormalizedError(error: any): { type: string; message: string; status: number | undefined; details: any } {
+    let normalizedType = '';
+    let normalizedMessage = '';
+    let normalizedStatus: number | undefined = undefined;
+    let normalizedDetails: any = null;
+
+    if (!error) {
+      return { type: 'unknown', message: 'An unknown error occurred', status: undefined, details: null };
+    }
+
+    // Handle nested AI service errors (like the one in your log)
+    if (error.error && typeof error.error === 'object') {
+      normalizedType = error.error.type || '';
+      normalizedMessage = error.error.message || error.message || '';
+      normalizedDetails = error.error.details || null;
+    } else {
+      // Handle flatter error objects
+      normalizedType = error.type || error.code || '';
+      normalizedMessage = error.message || '';
+    }
+
+    // Extract status if available
+    normalizedStatus = error.status;
+
+    return {
+      type: normalizedType.toLowerCase(),
+      message: normalizedMessage.toLowerCase(),
+      status: normalizedStatus,
+      details: normalizedDetails || error.context || error
+    };
   }
 }
 

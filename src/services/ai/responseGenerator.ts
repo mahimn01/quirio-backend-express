@@ -13,8 +13,6 @@ import {
 	KnowledgeSource,
 } from '../../models/message.model';
 import { getActionTools, getAllTools } from './tools/definitions';
-import { convertAttachmentsToClaudeFormat } from './utils/attachmentHandler';
-import { formatMessagesWithAttachments } from './formatters/messageFormatter';
 import { claudeService } from './claudeService';
 import { ClientDetails } from '../client/types';
 import { IntentClassification } from './intentClassificationService';

@@ -49,6 +49,16 @@ Message.belongsTo(Chat, {
   as: 'chat',
 });
 
+Chat.belongsTo(User, {
+  foreignKey: 'userId',  // This matches the userId field in your Chat model
+  as: 'user',
+});
+
+User.hasMany(Chat, {
+  foreignKey: 'userId',
+  as: 'chats',
+});
+
 console.log('Models initialized and associations established successfully');
 
 // Create database object with all models

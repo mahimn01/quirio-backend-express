@@ -117,6 +117,7 @@ export interface StreamingOptions {
 	phase?: 'knowledge' | 'response' | 'thinking'; // Add thinking phase possibility
 	messageId?: string;
 	requestId?: string; // Add requestId for stream tracking and cancellation
+	threadId?: string; // Add threadId for attachment context and thread management
 	enableExtendedThinking?: boolean;
 	thinkingBudget?: number;
 	enableInterleavedThinking?: boolean;
