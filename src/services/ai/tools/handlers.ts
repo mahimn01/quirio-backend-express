@@ -17,6 +17,11 @@ import handleThinkToolCall from './thinkToolHandler';
 import {
 	handleBatchRetrieveRealEstateKnowledgeTool,
 	handleRetrieveRealEstateKnowledgeTool,
+	handleRegulatoryInformationTool,
+	handleMarketInsightsTool,
+	handleDocumentationInformationTool,
+	handleRealtorGuidesTool,
+	handleTrecFormsClausesTool,
 } from '../rag/ragToolDefinition'; // Adjust path
 
 // Import Types and Definitions
@@ -37,6 +42,11 @@ import {
 import {
 	retrieveRealEstateKnowledgeTool,
 	batchRetrieveRealEstateKnowledgeTool,
+	regulatoryInformationTool,
+	marketInsightsTool,
+	documentationInformationTool,
+	realtorGuidesTool,
+	trecFormsClausesTool,
 } from '../rag/ragToolDefinition'; // Adjust path
 import handleTavilySearchToolCall from './tavilySearchHandler';
 import { Location, PropertyDetail } from '../../property';
@@ -51,10 +61,14 @@ const toolDefinitionsMap: Record<string, any> = {
 	[DOCUMENT_TOOL.function.name]: DOCUMENT_TOOL,
 	[UI_CONTROL_TOOL.function.name]: UI_CONTROL_TOOL,
 	[TAVILY_SEARCH_TOOL.function.name]: TAVILY_SEARCH_TOOL,
-	[retrieveRealEstateKnowledgeTool.function.name]:
-		retrieveRealEstateKnowledgeTool,
-	[batchRetrieveRealEstateKnowledgeTool.function.name]:
-		batchRetrieveRealEstateKnowledgeTool,
+	[retrieveRealEstateKnowledgeTool.function.name]: retrieveRealEstateKnowledgeTool,
+	[batchRetrieveRealEstateKnowledgeTool.function.name]: batchRetrieveRealEstateKnowledgeTool,
+	// New specialized RAG tools
+	[regulatoryInformationTool.function.name]: regulatoryInformationTool,
+	[marketInsightsTool.function.name]: marketInsightsTool,
+	[documentationInformationTool.function.name]: documentationInformationTool,
+	[realtorGuidesTool.function.name]: realtorGuidesTool,
+	[trecFormsClausesTool.function.name]: trecFormsClausesTool,
 	[THINK_TOOL.function.name]: THINK_TOOL,
 	// Add other tools here if needed
 };
@@ -411,6 +425,7 @@ async function handleToolCalls(
 						);
 						break;
 					}
+					// Legacy RAG tools
 					case retrieveRealEstateKnowledgeTool.function.name:
 						handlerResult = {
 							tool_call_id: toolCall.id,
@@ -429,6 +444,56 @@ async function handleToolCalls(
 							),
 						};
 						break;
+					// New specialized RAG tools
+					case regulatoryInformationTool.function.name:
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: await handleRegulatoryInformationTool(
+								input,
+								userId,
+							),
+						};
+						break;
+					case marketInsightsTool.function.name:
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: await handleMarketInsightsTool(
+								input,
+								userId,
+							),
+						};
+						break;
+					case documentationInformationTool.function.name:
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: await handleDocumentationInformationTool(
+								input,
+								userId,
+							),
+						};
+						break;
+					case realtorGuidesTool.function.name:
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: await handleRealtorGuidesTool(
+								input,
+								userId,
+							),
+						};
+						break;
+					case trecFormsClausesTool.function.name: {
+						// Enhanced TREC forms handling with optimized routing
+						logger.info(`Enhanced TREC forms processing for tool call: ${toolCall.id}`);
+						const trecResult = await handleTrecFormsClausesTool(
+							input,
+							userId,
+						);
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: trecResult,
+						};
+						break;
+					}
 					case THINK_TOOL.function.name: {
 						handlerResult = {
 							tool_call_id: toolCall.id,

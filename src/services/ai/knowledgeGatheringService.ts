@@ -10,7 +10,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { Message as MessageModel, MessagePhase } from '../../models/message.model';
 import { KnowledgeSource, MessageStatus } from '../../models/message.model';
 import { getKnowledgeTools } from './tools/definitions'; // Knowledge-specific tools
-import { convertAttachmentsToClaudeFormat } from './utils/attachmentHandler';
+import attachmentManager from './attachments/AttachmentManager';
 import { formatMessagesWithAttachments } from './formatters/messageFormatter';
 import websocketService from '../websocketService';
 // Removed import for streamingService as it's not directly used here;
@@ -181,8 +181,23 @@ export class KnowledgeGatheringService {
 			let attachmentContent: any[] = [];
 			if (attachments && attachments.length > 0) {
 				try {
-					attachmentContent =
-						await convertAttachmentsToClaudeFormat(attachments);
+					const attachmentResults = await attachmentManager.processAttachments(attachments);
+					attachmentContent = attachmentResults
+						.filter(result => result.success)
+						.map(result => {
+							if (result.fileBlock) {
+								// For PDFs and images with fileBlock
+								return result.fileBlock;
+							} else if (result.metadata.base64Data) {
+								// For other files with base64 data
+								return {
+									type: 'text',
+									text: `File: ${result.metadata.fileName}\nContent: ${result.metadata.base64Data}`
+								};
+							}
+							return null;
+						})
+						.filter(content => content !== null);
 				} catch (error) {
 					logger.error(
 						`[${requestId}] Error processing attachments: ${error}`,

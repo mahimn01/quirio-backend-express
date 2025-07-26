@@ -71,11 +71,15 @@ export interface EnhancedMetadata {
 	transactionStageContext?: string[];
 	transactionTypes?: string[];
 	
-	// Legal and Regulatory
+	// Enhanced Legal and Regulatory (TREC-specific)
 	mentionedForms?: string[];
+	trecFormNumbers?: string[]; // Specific TREC form numbers (e.g., ["20-14", "23-13"])
+	trecFormNames?: string[]; // Full TREC form names
 	regulatoryReferences?: string[];
 	complianceAspects?: string[];
 	legalRequirements?: string[];
+	formClauses?: string[]; // Specific clauses within forms
+	formSections?: string[]; // Major sections of the form
 	
 	// Business and Process Information
 	businessProcesses?: string[];
@@ -194,6 +198,27 @@ class MetadataEnhancementService {
 	}
 
 	/**
+	 * Detect if content contains TREC form information
+	 */
+	private detectTrecFormContent(content: string): boolean {
+		const trecIndicators = [
+			/TREC\s+NO\.?\s*\d{2}-\d{2}/i,
+			/TREC\s+FORM\s+\d{2}-\d{2}/i,
+			/TEXAS\s+REAL\s+ESTATE\s+COMMISSION/i,
+			/PROMULGATED\s+BY\s+THE\s+TEXAS\s+REAL\s+ESTATE\s+COMMISSION/i,
+			/ONE\s+TO\s+FOUR\s+FAMILY\s+RESIDENTIAL\s+CONTRACT/i,
+			/RESIDENTIAL\s+REAL\s+ESTATE\s+LISTING\s+AGREEMENT/i,
+			/SELLER'S\s+DISCLOSURE\s+NOTICE/i,
+			/UNIMPROVED\s+PROPERTY\s+CONTRACT/i,
+			/PARTIES:\s*Seller/i,
+			/PROPERTY:\s*The\s+land/i,
+			/EARNEST\s+MONEY\s+CONTRACT/i,
+		];
+
+		return trecIndicators.some(pattern => pattern.test(content));
+	}
+
+	/**
 	 * Reset rate limiting counters
 	 */
 	private resetCounters(): void {
@@ -257,6 +282,9 @@ class MetadataEnhancementService {
 				? sanitizedContent.substring(0, this.config.maxContentLength) + '... [CONTENT TRUNCATED]'
 				: sanitizedContent;
 
+		// Detect if this is a TREC form document
+		const isTrecForm = this.detectTrecFormContent(sanitizedContent);
+		
 		const systemDocumentInstructions = isSystemDocument ? `
 
 --- SYSTEM DOCUMENT ANALYSIS ---
@@ -271,6 +299,21 @@ This is a SYSTEM DOCUMENT used for internal operations and knowledge management.
 - Quality assurance procedures
 
 Generate additional system-document-specific metadata focusing on operational utility and compliance.` : '';
+
+		const trecFormInstructions = isTrecForm ? `
+
+--- TREC FORM ANALYSIS ---
+This document appears to be a TREC form or contains TREC form content. Pay SPECIAL ATTENTION to:
+- TREC form numbers (e.g., "TREC NO. 20-14", "Form 23-13")  
+- Official form names (e.g., "One to Four Family Residential Contract", "Seller's Disclosure Notice")
+- Major form sections (e.g., "PARTIES", "PROPERTY", "SALES PRICE", "FINANCING", "CLOSING", "DEFAULT")
+- Specific clauses and provisions within sections
+- Legal requirements and obligations
+- Form completion instructions
+- Cross-references to other TREC forms or addenda
+- Effective dates and form versions
+
+Extract TREC-specific metadata with high precision for form identification and clause-level searchability.` : '';
 
 		return `You are an expert Metadata AI for a sophisticated Real Estate knowledge system (Liora). Your task is to meticulously analyze the provided DOCUMENT CONTENT and generate comprehensive, structured metadata in JSON format. This metadata is CRITICAL for accurate document retrieval, relevance assessment, and operational efficiency.
 
@@ -287,6 +330,7 @@ DOCUMENT CONTENT TO ANALYZE:
 ${truncatedContent}
 \`\`\`
 ${systemDocumentInstructions}
+${trecFormInstructions}
 
 --- COMPREHENSIVE METADATA GENERATION ---
 
@@ -314,6 +358,10 @@ Analyze the DOCUMENT CONTENT thoroughly and generate a detailed JSON object with
   "transactionTypes": ["string"] // Types of transactions",
   
   "mentionedForms": ["string"] // Specific forms referenced",
+  "trecFormNumbers": ["string"] // TREC form numbers (e.g., ["20-14", "23-13"])",
+  "trecFormNames": ["string"] // Full TREC form names",
+  "formClauses": ["string"] // Specific clauses or provisions within forms",
+  "formSections": ["string"] // Major sections of the form (e.g., "Financing", "Property Condition")",
   "regulatoryReferences": ["string"] // Laws, regulations, codes cited",
   "complianceAspects": ["string"] // Compliance requirements",
   "legalRequirements": ["string"] // Legal obligations mentioned",
@@ -605,6 +653,23 @@ Generate the comprehensive JSON metadata object based on the document content.`;
 
 		if (enhancedMetadata.riskLevel) {
 			(mergedMetadata as any).riskLevel = enhancedMetadata.riskLevel;
+		}
+
+		// TREC form specific fields for enhanced searchability
+		if (enhancedMetadata.trecFormNumbers?.length) {
+			(mergedMetadata as any).trecFormNumbers = enhancedMetadata.trecFormNumbers;
+		}
+
+		if (enhancedMetadata.trecFormNames?.length) {
+			(mergedMetadata as any).trecFormNames = enhancedMetadata.trecFormNames;
+		}
+
+		if (enhancedMetadata.formClauses?.length) {
+			(mergedMetadata as any).formClauses = enhancedMetadata.formClauses;
+		}
+
+		if (enhancedMetadata.formSections?.length) {
+			(mergedMetadata as any).formSections = enhancedMetadata.formSections;
 		}
 
 		logger.info(`Enhanced metadata merged: ${Object.keys(mergedMetadata).length} total fields`);

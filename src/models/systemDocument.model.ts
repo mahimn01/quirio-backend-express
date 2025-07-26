@@ -33,6 +33,11 @@ export interface SystemDocumentMetadata {
     sourceFile?: string;
     lastSynced?: string; // ISO date string
     syncIssue?: string; // For tracking sync problems
+	aiCategorization?: {
+		confidence: number;
+		reasoning: string;
+		method: string;
+	};
 }
 
 export interface UptimeStats {

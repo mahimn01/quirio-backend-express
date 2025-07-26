@@ -40,7 +40,7 @@ class DefaultDocumentsService {
 		letter: 'legal',
 		sop: 'legal',
 		standard: 'legal',
-		trec: 'legal',
+		trec: 'form',
 		rights: 'legal',
 		housing: 'market_report',
 		market: 'market_report',

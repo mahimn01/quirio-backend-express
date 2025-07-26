@@ -125,7 +125,7 @@ export function parseDocumentTypeFromFilename(filename: string): string {
 		'regulation': 'legal',
 		'sop': 'legal',
 		'standard': 'legal',
-		'trec': 'legal',
+		'trec': 'form',
 		'rights': 'legal',
 		
 		// Market reports

@@ -102,9 +102,13 @@ class VectorDatabaseService {
 				this.client = new QdrantClient({
 					url: qdrantUrl,
 					apiKey: qdrantApiKey,
+					checkCompatibility: false, // Skip version compatibility check
 				});
 			} else {
-				this.client = new QdrantClient({ url: qdrantUrl });
+				this.client = new QdrantClient({ 
+					url: qdrantUrl,
+					checkCompatibility: false, // Skip version compatibility check
+				});
 			}
 
 			logger.info('Qdrant client initialized successfully');
@@ -448,14 +452,9 @@ class VectorDatabaseService {
 	}
 
 	/**
-	 * Create filter for real estate queries based on intent and parameters
-	 * Uses correct Qdrant filter syntax for complex conditions
-	 * Enhanced to leverage the rich metadata
+	 * Enhanced filter creation with intelligent TREC form separation and form-type prioritization
+	 * **REVISED** with comprehensive TREC form support and multi-tier filtering strategy
 	 */
-	/**
-		 * Create filter for real estate queries based on intent and parameters
-		 * **REVISED** to use parameters from updated tool definition and target correct metadata fields.
-		 */
 	createFilter(intent: string, params: any = {}, userId?: string): any {
 		try {
 			const filter: any = {};
@@ -545,6 +544,74 @@ class VectorDatabaseService {
 					match: { value: params.complexityLevel }
 				});
 				logger.debug(`Added Complexity Filter to SHOULD: ${params.complexityLevel}`);
+			}
+
+			// --- Enhanced Document Type Filter with TREC Form Intelligence ---
+			if (params.documentTypes && Array.isArray(params.documentTypes) && params.documentTypes.length > 0) {
+				const docTypeCondition = {
+					should: params.documentTypes.map((docType: string) => ({
+						key: 'metadata.documentType',
+						match: { value: docType }
+					})),
+					// min_count: 1 // At least one document type must match
+				};
+				mustConditions.push(docTypeCondition);
+				logger.debug(`Added Document Type Filter to MUST: ${JSON.stringify(params.documentTypes)}`);
+			}
+
+			// --- TREC Form Specific Filters (High Priority for Form Queries) ---
+			if (params.trecFormNumbers && Array.isArray(params.trecFormNumbers) && params.trecFormNumbers.length > 0) {
+				const trecFormNumberCondition = {
+					should: params.trecFormNumbers.map((formNumber: string) => ({
+						key: 'metadata.trecFormNumbers',
+						match: { value: formNumber }
+					})),
+				};
+				shouldConditions.push(trecFormNumberCondition);
+				logger.debug(`Added TREC Form Number Filter to SHOULD: ${JSON.stringify(params.trecFormNumbers)}`);
+			}
+
+			if (params.trecFormNames && Array.isArray(params.trecFormNames) && params.trecFormNames.length > 0) {
+				const trecFormNameCondition = {
+					should: params.trecFormNames.map((formName: string) => ({
+						key: 'metadata.trecFormNames',
+						match: { value: formName }
+					})),
+				};
+				shouldConditions.push(trecFormNameCondition);
+				logger.debug(`Added TREC Form Name Filter to SHOULD: ${JSON.stringify(params.trecFormNames)}`);
+			}
+
+			if (params.formClauses && Array.isArray(params.formClauses) && params.formClauses.length > 0) {
+				const formClauseCondition = {
+					should: params.formClauses.map((clause: string) => ({
+						key: 'metadata.formClauses',
+						match: { value: clause }
+					})),
+				};
+				shouldConditions.push(formClauseCondition);
+				logger.debug(`Added Form Clause Filter to SHOULD: ${JSON.stringify(params.formClauses)}`);
+			}
+
+			if (params.formSections && Array.isArray(params.formSections) && params.formSections.length > 0) {
+				const formSectionCondition = {
+					should: params.formSections.map((section: string) => ({
+						key: 'metadata.formSections',
+						match: { value: section }
+					})),
+				};
+				shouldConditions.push(formSectionCondition);
+				logger.debug(`Added Form Section Filter to SHOULD: ${JSON.stringify(params.formSections)}`);
+			}
+
+			// --- Full Document Prioritization ---
+			if (params.includeFullDocument || params.contentType === 'full_document_only' || params.contentType === 'both') {
+				const fullDocumentCondition = {
+					key: 'metadata.isFullDocument',
+					match: { value: true }
+				};
+				shouldConditions.push(fullDocumentCondition);
+				logger.debug('Added Full Document Filter to SHOULD');
 			}
 
 			// --- Property Features Filter (SHOULD HAVE) ---

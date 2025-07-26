@@ -712,7 +712,8 @@ class SystemDocumentStatusChecker {
 		if (lowerFilename.includes('market') || lowerFilename.includes('report')) return 'market_report';
 		if (lowerFilename.includes('guide') || lowerFilename.includes('educational')) return 'educational';
 		if (lowerFilename.includes('financing') || lowerFilename.includes('loan')) return 'financing';
-		if (lowerFilename.includes('trec') || lowerFilename.includes('standard')) return 'legal';
+		if (lowerFilename.includes('trec')) return 'form';
+		if (lowerFilename.includes('standard')) return 'legal';
 		
 		return 'general';
 	}

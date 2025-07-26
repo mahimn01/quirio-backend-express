@@ -45,8 +45,7 @@ class RetrievalService {
 	}
 
 	/**
-	 * Retrieve relevant content based on user query and intent
-	 * Enhanced with adaptive quality filtering and improved search parameters
+	 * Enhanced content retrieval with TREC form-specific scoring and precision improvements
 	 */
 	async retrieveRelevantContent(
 		query: string,
@@ -57,14 +56,18 @@ class RetrievalService {
 			const startTime = Date.now();
 			logger.info(`Retrieving content for query: "${query}", intent: ${intent}`);
 
-			// const limit = options.limit || 7; // Let's aim for up to 7 results per call by default
-			const limit = 10;
+			const limit = options.limit || 10;
 			const rerank = options.rerank !== false;
-			const filterByIntent = options.filterByIntent !== false; // Still useful for initial filtering
-			// **RELAXED BASE MIN SCORE FURTHER**
-			// const minScore = options.minScore || 0.55; // Allow lower base relevance initially
-			const minScore = 0.55;
+			const filterByIntent = options.filterByIntent !== false;
+			let minScore = options.minScore || 0.55;
 			const userId = options.userId;
+			
+			// Enhanced TREC form detection in query
+			const isTrecFormQuery = this.detectTrecFormQuery(query);
+			if (isTrecFormQuery) {
+				logger.info('TREC form query detected, adjusting scoring parameters');
+				minScore = Math.min(minScore, 0.45); // Lower threshold for TREC forms
+			}
 
 			const queryEmbedding = await documentProcessingService.generateQueryEmbeddings(query);
 			const filter = filterByIntent ? vectorDatabaseService.createFilter(intent, options.filterParams, userId) : null;
@@ -158,8 +161,7 @@ class RetrievalService {
 
 
 	/**
-	 * Rerank search results using OpenAI
-	 * Enhanced with search context awareness
+	 * Enhanced reranking with TREC form prioritization and context awareness
 	 */
 	private async rerankResults(
 		query: string,
@@ -187,13 +189,28 @@ class RetrievalService {
 				}));
 			}
 
-			// Prepare the prompt for reranking
-			const prompt = `You are a real estate information retrieval expert. Your task is to rank the relevance of passages to the given query. The query is about real estate information.
+			// Detect if this is a TREC form query for specialized reranking
+			const isTrecFormQuery = this.detectTrecFormQuery(query);
+			
+			// Enhanced prompt for reranking with TREC form awareness
+			let prompt = `You are a specialized real estate information retrieval expert with deep knowledge of TREC forms and Texas real estate practices. Your task is to rank the relevance of passages to the given query.
 
 Query: ${query}
 ${searchContext ? `\nSearch Context: ${searchContext}` : ''}
+${isTrecFormQuery ? `\nIMPORTANT: This query is specifically asking for TREC forms or form content. Prioritize passages that contain actual TREC form content, specific form numbers, official form language, or complete form sections over general real estate information.` : ''}
 
 Below are passages that may contain relevant information. For each passage, provide a relevance score from 0.0 to 1.0, where 1.0 is perfectly relevant and 0.0 is completely irrelevant.
+
+RANKING CRITERIA:
+${isTrecFormQuery ? `
+- HIGHEST PRIORITY (0.8-1.0): Actual TREC form content, official form language, specific form numbers (like "TREC NO. 20-14"), complete form sections
+- HIGH PRIORITY (0.6-0.8): Related TREC form information, form explanations, clause details
+- MEDIUM PRIORITY (0.4-0.6): General real estate contract information that relates to TREC forms
+- LOW PRIORITY (0.0-0.4): General real estate information not specifically related to forms` : `
+- HIGHEST PRIORITY (0.8-1.0): Direct answers to the specific question asked
+- HIGH PRIORITY (0.6-0.8): Highly relevant information that supports the query
+- MEDIUM PRIORITY (0.4-0.6): Somewhat relevant background information
+- LOW PRIORITY (0.0-0.4): Tangentially related or general information`}
 
 ${results
 					.map(
@@ -206,8 +223,8 @@ ${r.content}
 For each passage, return a JSON object with a 'rankings' array in this format:
 {
   "rankings": [
-    {"passage": 1, "score": 0.0 to 1.0, "reasoning": "Brief explanation"},
-    {"passage": 2, "score": 0.0 to 1.0, "reasoning": "Brief explanation"}
+    {"passage": 1, "score": 0.0 to 1.0, "reasoning": "Brief explanation focusing on form relevance"},
+    {"passage": 2, "score": 0.0 to 1.0, "reasoning": "Brief explanation focusing on form relevance"}
   ]
 }`;
 
@@ -346,20 +363,33 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 	}
 
 	/**
-	 * Hybrid search using both semantic and keyword matching
-	 * Enhanced with improved deduplication and filtering
+	 * Enhanced hybrid search with TREC form-specific multi-tier retrieval strategy
 	 */
 	async hybridSearch(
 		query: string,
 		intent: RealEstateIntent,
 		options: RetrievalOptions = {},
 	): Promise<RetrievalResult[]> {
-		const startTime = Date.now(); // Add start time for duration tracking
+		const startTime = Date.now();
 		try {
-			logger.info(`Performing hybrid search for query: "${query}", intent: ${intent}`);
-			const limit = options.limit || 10; // Use new default
+			logger.info(`Performing enhanced hybrid search for query: "${query}", intent: ${intent}`);
+			const limit = options.limit || 10;
 			const userId = options.userId;
-			const baseMinScore = options.minScore || 0.50; // Use NEW lower default for semantic fetch
+			let baseMinScore = options.minScore || 0.50;
+			
+			// Enhanced TREC form detection and multi-tier search strategy
+			const isTrecFormQuery = this.detectTrecFormQuery(query);
+			if (isTrecFormQuery) {
+				logger.info('TREC form query detected - implementing multi-tier search strategy');
+				baseMinScore = Math.min(baseMinScore, 0.40); // Even lower threshold for TREC forms
+				
+				// First try exact TREC form matching
+				const exactFormResults = await this.performExactTrecFormSearch(query, intent, options);
+				if (exactFormResults.length > 0) {
+					logger.info(`Found ${exactFormResults.length} exact TREC form matches`);
+					return exactFormResults;
+				}
+			}
 
 			// --- Step 1: Semantic Search ---
 			const semanticResults = await this.retrieveRelevantContent(query, intent, {
@@ -392,7 +422,7 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 					// Add user permission filter as well to the keyword filter
 					let finalKeywordFilter: any = keywordFilter;
 					if (userId) {
-						const permissionsCondition = {
+						const permissionsCondition: any = {
 							should: [
 								{ key: 'metadata.isSystemDocument', match: { value: true } },
 								{ key: 'metadata.accessPermissions.read', match: { any: [userId] } },
@@ -699,6 +729,163 @@ Query: ${query}`;
 
 		// Get at most 5 words
 		return uniqueWords.slice(0, 5);
+	}
+
+	/**
+	 * Detect if a query is specifically asking for TREC forms
+	 */
+	private detectTrecFormQuery(query: string): boolean {
+		const trecFormQueryPatterns = [
+			// Direct TREC form references
+			/TREC\s+(?:form|no\.?)\s*\d{2}-\d{2}/i,
+			/form\s+\d{2}-\d{2}/i,
+			/TREC\s+\d{2}-\d{2}/i,
+			
+			// Common TREC form names
+			/one\s+to\s+four\s+family\s+residential\s+contract/i,
+			/residential\s+contract/i,
+			/seller'?s?\s+disclosure\s+notice/i,
+			/listing\s+agreement/i,
+			/property\s+condition\s+addendum/i,
+			/financing\s+addendum/i,
+			/inspection\s+addendum/i,
+			/amendment\s+to\s+contract/i,
+			/notice\s+of\s+termination/i,
+			/buyer'?s?\s+walk.?through/i,
+			
+			// Query phrases that indicate form lookup
+			/what\s+is\s+(?:TREC\s+)?form/i,
+			/show\s+me\s+(?:TREC\s+)?form/i,
+			/find\s+(?:TREC\s+)?form/i,
+			/complete\s+(?:TREC\s+)?form/i,
+			/full\s+(?:TREC\s+)?form/i,
+			/entire\s+(?:TREC\s+)?form/i,
+			
+			// Specific clause requests
+			/(?:TREC\s+)?form.*(?:clause|section|provision)/i,
+			/(?:financing|inspection|title|closing|default).*(?:clause|provision).*(?:form|TREC)/i,
+		];
+
+		return trecFormQueryPatterns.some(pattern => pattern.test(query));
+	}
+
+	/**
+	 * Perform exact TREC form search for high-precision form matching
+	 */
+	private async performExactTrecFormSearch(
+		query: string,
+		intent: RealEstateIntent,
+		options: RetrievalOptions = {}
+	): Promise<RetrievalResult[]> {
+		try {
+			logger.info('Performing exact TREC form search');
+			
+			// Extract form number or name from query
+			const formIdentifiers = this.extractTrecFormIdentifiers(query);
+			if (formIdentifiers.length === 0) {
+				return [];
+			}
+
+			// Create specialized filter for exact form matching
+			const exactFormFilter: any = {
+				must: [
+					// Must contain TREC
+					{ key: 'content', match: { text: 'TREC' } },
+					// Must match one of the form identifiers
+					{
+						should: formIdentifiers.map(identifier => ({
+							key: 'content',
+							match: { text: identifier }
+						}))
+					},
+					// Must be a legal document (where TREC forms are stored)
+					{ key: 'metadata.documentType', match: { value: 'legal' } }
+				]
+			};
+
+			// Add user permissions
+			if (options.userId) {
+				exactFormFilter.must.push({
+					should: [
+						{ key: 'metadata.isSystemDocument', match: { value: true } },
+						{ key: 'metadata.accessPermissions.read', match: { any: [options.userId] } },
+						{ key: 'metadata.realtorId', match: { value: options.userId } },
+					]
+				});
+			}
+
+			// Search with exact form filter
+			const exactResults = await vectorDatabaseService.filterSearch(
+				exactFormFilter,
+				Math.min(options.limit || 10, 15), // Get more results for exact matching
+				0.30 // Very low threshold for exact matches
+			);
+
+			// Enhance results with form-specific scoring
+			const enhancedResults = exactResults.map(result => {
+				let formMatchScore = result.score;
+				
+				// Boost score based on form-specific indicators
+				if (result.content.includes('TREC NO.') || result.content.includes('TREC FORM')) {
+					formMatchScore += 0.2;
+				}
+				if (result.metadata.isFullDocument) {
+					formMatchScore += 0.15; // Boost full documents
+				}
+				if (formIdentifiers.some(id => result.content.toLowerCase().includes(id.toLowerCase()))) {
+					formMatchScore += 0.1;
+				}
+
+				return {
+					...result,
+					score: Math.min(formMatchScore, 1.0) // Cap at 1.0
+				};
+			});
+
+			// Sort by enhanced score
+			enhancedResults.sort((a, b) => b.score - a.score);
+
+			logger.info(`Exact TREC form search found ${enhancedResults.length} results`);
+			return enhancedResults;
+
+		} catch (error) {
+			logger.error('Error in exact TREC form search:', error);
+			return [];
+		}
+	}
+
+	/**
+	 * Extract TREC form identifiers from query
+	 */
+	private extractTrecFormIdentifiers(query: string): string[] {
+		const identifiers: string[] = [];
+		
+		// Extract form numbers (e.g., "20-14", "23-13")
+		const formNumberMatches = query.match(/\d{2}-\d{2}/g);
+		if (formNumberMatches) {
+			identifiers.push(...formNumberMatches);
+		}
+
+		// Extract specific form names
+		const formNamePatterns = [
+			{ pattern: /one\s+to\s+four\s+family\s+residential\s+contract/i, identifier: 'One to Four Family Residential Contract' },
+			{ pattern: /residential\s+contract/i, identifier: 'Residential Contract' },
+			{ pattern: /seller'?s?\s+disclosure\s+notice/i, identifier: 'Seller\'s Disclosure Notice' },
+			{ pattern: /listing\s+agreement/i, identifier: 'Listing Agreement' },
+			{ pattern: /property\s+condition\s+addendum/i, identifier: 'Property Condition Addendum' },
+			{ pattern: /financing\s+addendum/i, identifier: 'Financing Addendum' },
+			{ pattern: /inspection\s+addendum/i, identifier: 'Inspection Addendum' },
+			{ pattern: /amendment\s+to\s+contract/i, identifier: 'Amendment to Contract' },
+			{ pattern: /notice\s+of\s+termination/i, identifier: 'Notice of Termination' },
+		];
+
+		for (const { pattern, identifier } of formNamePatterns) {
+			if (pattern.test(query)) {
+				identifiers.push(identifier);
+			}
+		}
+
+		return [...new Set(identifiers)]; // Remove duplicates
 	}
 
 	/**

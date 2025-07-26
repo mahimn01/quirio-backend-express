@@ -1,4 +1,5 @@
 import * as fs from 'fs/promises';
+import { accessSync } from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import logger from '../lib/logger';
@@ -10,6 +11,7 @@ import SystemDocument, {
 import documentProcessingService from './ai/rag/documentProcessingService';
 import { DocumentMetadata } from './ai/rag/vectorDatabaseService';
 import fileStorage from '../lib/fileStorage';
+import { OpenAI } from 'openai';
 
 interface SystemDocumentFile {
 	filePath: string;
@@ -52,46 +54,71 @@ class SystemDocumentsService {
 	private readonly documentsDirectory: string;
 	private readonly processedRecordsFile: string;
 	private readonly documentTypeMap: Record<string, string> = {
-		// Legal documents
+		// REGULATORY INFORMATION TOOL - Legal/compliance documents ONLY
 		purchase: 'legal',
-		sale: 'legal',
+		sale: 'legal', 
 		letter: 'legal',
 		sop: 'legal',
 		standard: 'legal',
-		trec: 'legal',
+		trec: 'form',
 		rights: 'legal',
-		regulation: 'legal',
-		form: 'legal',
-		contract: 'legal',
-		agreement: 'legal',
-		disclosure: 'legal',
+		regulation: 'regulatory',
+		compliance: 'regulatory',
+		licensing: 'regulatory',
+		ethics: 'compliance',
+		legal: 'legal',
 
-		// Market reports
+		// MARKET INSIGHTS TOOL - Market analysis documents ONLY  
 		housing: 'market_report',
-		market: 'market_report',
+		market: 'market_report', 
 		insight: 'market_report',
 		report: 'market_report',
-		analysis: 'market_report',
-		forecast: 'market_report',
+		analysis: 'analysis',
+		forecast: 'forecast',
 		trends: 'market_report',
+		pricing: 'market_report',
+		economic: 'analysis',
+		investment: 'analysis',
 
-		// Financing documents
+		// DOCUMENTATION INFORMATION TOOL - Forms/contracts/transactions ONLY
 		financing: 'financing',
 		loan: 'financing',
-		mortgage: 'financing',
+		mortgage: 'financing', 
 		credit: 'financing',
+		form: 'form',
+		contract: 'contract',
+		agreement: 'contract',
+		disclosure: 'contract',
+		transaction: 'transaction',
 
-		// Educational materials
-		guide: 'educational',
-		tutorial: 'educational',
-		training: 'educational',
-		manual: 'educational',
+		// REALTOR GUIDES TOOL - Educational/tutorial content ONLY
+		guide: 'guide',
+		tutorial: 'tutorial',
+		training: 'training',
+		manual: 'manual',
+		educational: 'educational',
+		howto: 'educational',
+		practices: 'guide',
+		process: 'guide',
 
 		// Default fallback
 		default: 'general',
 	};
 
 	private processedFiles = new Map<string, ProcessedFileRecord>();
+	private isShuttingDown = false;
+	private processedFilesSaveInterval: NodeJS.Timeout | null = null;
+	private maxConcurrentProcessing = parseInt(process.env.MAX_CONCURRENT_DOCS || '5'); // Configurable concurrency
+	private fileProcessingTimeout = parseInt(process.env.FILE_PROCESSING_TIMEOUT || '300000'); // 5 minutes default
+	private activeWorkers = new Set<string>(); // Track active workers for debugging
+	private progressTracker = {
+		totalFiles: 0,
+		currentlyProcessing: new Set<string>(),
+		completed: 0,
+		startTime: 0
+	};
+
+	private openai: OpenAI;
 
 	constructor() {
 		this.documentsDirectory =
@@ -103,9 +130,249 @@ class SystemDocumentsService {
 			'.processed-files.json',
 		);
 
+		// Initialize OpenAI for AI-powered categorization
+		const apiKey = process.env.OPENAI_API_KEY;
+		if (!apiKey) {
+			throw new Error('OPENAI_API_KEY environment variable is required for AI categorization');
+		}
+		this.openai = new OpenAI({ apiKey });
+
 		logger.info(
 			`SystemDocumentsService initialized with directory: ${this.documentsDirectory}`,
 		);
+		logger.info(
+			`Parallel processing configured for ${this.maxConcurrentProcessing} concurrent documents`
+		);
+
+		// Set up graceful shutdown handlers
+		this.setupGracefulShutdown();
+	}
+
+	/**
+	 * Setup graceful shutdown handlers to save progress before exit
+	 */
+	private setupGracefulShutdown(): void {
+		const gracefulShutdown = async (signal: string) => {
+			logger.info(`Received ${signal}. Performing graceful shutdown...`);
+			this.isShuttingDown = true;
+
+			// Clear the save interval
+			if (this.processedFilesSaveInterval) {
+				clearInterval(this.processedFilesSaveInterval);
+			}
+
+			// Save current progress
+			await this.saveProcessedFilesRecord();
+			
+			// Clean up lock file
+			try {
+				const lockFilePath = path.join(this.documentsDirectory, '.lock');
+				await fs.unlink(lockFilePath).catch(() => {
+					// Ignore if file doesn't exist
+				}); // Fixed empty function lint error
+			} catch (error) {
+				logger.warn('Could not clean up lock file during shutdown:', error);
+			}
+
+			logger.info('Graceful shutdown completed');
+			process.exit(0);
+		};
+
+		// Handle various shutdown signals
+		process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+		process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+		process.on('SIGUSR2', () => gracefulShutdown('SIGUSR2')); // nodemon restart
+		
+		// Handle uncaught exceptions
+		process.on('uncaughtException', async (error) => {
+			logger.error('Uncaught exception:', error);
+			await gracefulShutdown('UNCAUGHT_EXCEPTION');
+		});
+
+		process.on('unhandledRejection', async (reason, promise) => {
+			logger.error('Unhandled rejection at:', promise, 'reason:', reason);
+			await gracefulShutdown('UNHANDLED_REJECTION');
+		});
+	}
+
+	/**
+	 * Start periodic saving of processed files during long operations
+	 */
+	private startPeriodicSaving(): void {
+		if (this.processedFilesSaveInterval) {
+			clearInterval(this.processedFilesSaveInterval);
+		}
+
+		// Save progress every 30 seconds during processing
+		this.processedFilesSaveInterval = setInterval(async () => {
+			if (!this.isShuttingDown) {
+				try {
+					await this.saveProcessedFilesRecord();
+					logger.debug('Periodic save of processed files completed');
+				} catch (error) {
+					logger.warn('Error during periodic save:', error);
+				}
+			}
+		}, 30000); // 30 seconds
+	}
+
+	/**
+	 * Stop periodic saving
+	 */
+	private stopPeriodicSaving(): void {
+		if (this.processedFilesSaveInterval) {
+			clearInterval(this.processedFilesSaveInterval);
+			this.processedFilesSaveInterval = null;
+		}
+	}
+
+	/**
+	 * AI-powered document categorization that analyzes content to determine appropriate tool category
+	 */
+	private async categorizeDocumentWithAI(filePath: string, filename: string): Promise<{
+		documentType: string;
+		confidence: number;
+		reasoning: string;
+		tags: string[];
+	}> {
+		try {
+			// First extract text from the document
+			let documentText = '';
+			try {
+				const fileExtension = path.extname(filePath).toLowerCase();
+				if (fileExtension === '.pdf') {
+					documentText = await documentProcessingService.extractTextFromPdf(filePath);
+				} else if (fileExtension === '.html' || fileExtension === '.htm') {
+					const html = await fs.readFile(filePath, 'utf-8');
+					documentText = documentProcessingService.extractTextFromHtmlString(html);
+				} else {
+					documentText = await fs.readFile(filePath, 'utf-8');
+				}
+			} catch (extractError) {
+				logger.warn(`Could not extract text from ${filePath}, using filename only:`, extractError);
+				documentText = filename; // Fallback to filename analysis
+			}
+
+			// Limit text to first 4000 characters to avoid token limits
+			const textToAnalyze = documentText.substring(0, 4000);
+
+			const completion = await this.openai.chat.completions.create({
+				model: 'gpt-4o-mini',
+				messages: [
+					{
+						role: 'system',
+						content: `You are a real estate document categorization expert. Analyze documents and categorize them into EXACTLY ONE of these categories with NO OVERLAP:
+
+**REGULATORY INFORMATION TOOL CATEGORIES:**
+- "legal" - Purchase agreements, contracts, legal documents, compliance docs (non-TREC)
+- "regulatory" - Government regulations, licensing requirements, compliance guidelines  
+- "compliance" - Ethics rules, regulatory compliance, professional standards
+
+**MARKET INSIGHTS TOOL CATEGORIES:**
+- "market_report" - Market analyses, housing reports, market statistics
+- "analysis" - Economic analysis, investment analysis, market studies
+- "forecast" - Market predictions, economic forecasts, trend projections
+
+**DOCUMENTATION INFORMATION TOOL CATEGORIES:**
+- "financing" - Loan documents, mortgage info, credit applications
+- "contract" - Service contracts, agreements, disclosures
+- "form" - TREC forms, general forms, applications, worksheets
+- "transaction" - Transaction guides, closing documents, settlement info
+
+**REALTOR GUIDES TOOL CATEGORIES:**
+- "educational" - Learning materials, educational content, how-to guides
+- "guide" - Best practices, process guides, professional development
+- "tutorial" - Step-by-step instructions, training materials
+- "training" - Training programs, skill development, certification prep
+- "manual" - Reference manuals, handbooks, procedural documentation
+
+IMPORTANT: Respond with ONLY valid JSON (no markdown code blocks, no extra text). Use this exact format:
+{"documentType": "category", "confidence": 0-100, "reasoning": "explanation", "tags": ["tag1", "tag2"]}`
+					},
+					{
+						role: 'user',
+						content: `Categorize this real estate document:
+
+FILENAME: ${filename}
+
+CONTENT PREVIEW:
+${textToAnalyze}
+
+Analyze the content and determine which single category this document belongs to. Consider the primary purpose and intended use of the document.`
+					}
+				],
+				temperature: 0.1,
+				max_tokens: 500
+			});
+
+			const response = completion.choices[0].message.content;
+			if (!response) {
+				throw new Error('No response from AI categorization');
+			}
+
+			// Clean up the response - remove markdown code blocks if present
+			let cleanedResponse = response.trim();
+			if (cleanedResponse.startsWith('```json')) {
+				cleanedResponse = cleanedResponse.replace(/^```json\s*/, '').replace(/\s*```$/, '');
+			} else if (cleanedResponse.startsWith('```')) {
+				cleanedResponse = cleanedResponse.replace(/^```\s*/, '').replace(/\s*```$/, '');
+			}
+
+			// Additional cleanup - extract JSON from potential extra text
+			const jsonMatch = cleanedResponse.match(/\{[\s\S]*\}/);
+			if (jsonMatch) {
+				cleanedResponse = jsonMatch[0];
+			}
+
+			let result;
+			try {
+				result = JSON.parse(cleanedResponse);
+			} catch (parseError) {
+				logger.warn(`Failed to parse AI response for ${filename}. Raw response: ${response}`);
+				throw new Error(`Invalid JSON response from AI: ${parseError}`);
+			}
+			
+			// Validate the result
+			const validTypes = [
+				'legal', 'regulatory', 'compliance', 
+				'market_report', 'analysis', 'forecast',
+				'financing', 'contract', 'form', 'transaction',
+				'educational', 'guide', 'tutorial', 'training', 'manual'
+			];
+
+			if (!validTypes.includes(result.documentType)) {
+				logger.warn(`AI returned invalid document type: ${result.documentType}, falling back to filename analysis`);
+				return this.fallbackCategorization(filename);
+			}
+
+			logger.info(`AI categorized ${filename} as ${result.documentType} with ${result.confidence}% confidence: ${result.reasoning}`);
+			return result;
+
+		} catch (error) {
+			logger.error(`Error in AI categorization for ${filename}:`, error);
+			return this.fallbackCategorization(filename);
+		}
+	}
+
+	/**
+	 * Fallback categorization based on filename keywords
+	 */
+	private fallbackCategorization(filename: string): {
+		documentType: string;
+		confidence: number;
+		reasoning: string;
+		tags: string[];
+	} {
+		const lowerFilename = filename.toLowerCase();
+		const documentType = this.determineDocumentType(lowerFilename);
+		const tags = this.extractTagsFromFilename(lowerFilename);
+		
+		return {
+			documentType,
+			confidence: 60, // Lower confidence for filename-based categorization
+			reasoning: `Categorized based on filename keywords from: ${filename}`,
+			tags
+		};
 	}
 
 	/**
@@ -121,16 +388,28 @@ class SystemDocumentsService {
 			// Load processed files record
 			await this.loadProcessedFilesRecord();
 
-			// Process documents with locking
-			const results = await this.executeWithLock(async () => {
-				return await this.scanAndProcessDocuments();
-			});
+			// Start periodic saving during processing
+			this.startPeriodicSaving();
 
-			// Save updated record
-			await this.saveProcessedFilesRecord();
+			let results: ProcessingResult;
+			
+			try {
+				// Process documents with locking
+				results = await this.executeWithLock(async () => {
+					return await this.scanAndProcessDocuments();
+				});
 
-			// Perform health checks on all processed documents
-			await this.performBulkHealthCheck();
+				// Final save
+				await this.saveProcessedFilesRecord();
+				
+				// Perform health checks on all processed documents (if not shutting down)
+				if (!this.isShuttingDown) {
+					await this.performBulkHealthCheck();
+				}
+			} finally {
+				// Always stop periodic saving
+				this.stopPeriodicSaving();
+			}
 
 			logger.info(
 				`System documents initialization completed: Total: ${results.total}, Processed: ${results.processed}, Failed: ${results.failed}`,
@@ -166,52 +445,87 @@ class SystemDocumentsService {
 			const extension = path.extname(filePath).toLowerCase();
 			const mimetype = this.getMimetypeFromExtension(extension);
 
-			// Generate unique filename for storage
-			const filename = `${uuidv4()}${extension}`;
-
-			// Copy file to storage directory
-			const storageDir = await fileStorage.getUploadDirectory();
-			const storagePath = path.join(storageDir, filename);
-			await fs.copyFile(filePath, storagePath);
-
 			const isSystemDocument =
 				filePath.includes('system-documents') ||
 				filePath.includes('/assets/system-documents/') ||
 				this.documentsDirectory.includes('system-documents');
 
-			// Create system document record
-			const systemDocument = await SystemDocument.create({
-				documentId: documentInfo.documentId,
-				title: documentInfo.title,
-				description: documentInfo.description,
-				documentType: documentInfo.documentType,
-				fileReference: filename,
-				size: fileSize,
-				mimetype,
-				status: 'available',
-				isRagEnabled: true,
-				ragProcessingStatus: 'pending',
-				lastHealthCheck: new Date(),
-				nextHealthCheck: new Date(
-					new Date().getTime() + 60 * 60 * 1000,
-				), // 1 hour from now
-				uptimeStats: {
-					uptimePercentage: 100,
-					totalChecks: 0,
-					successfulChecks: 0,
-					failedChecks: 0,
-					downtimeEvents: [],
-				},
-				isSystemDocument: isSystemDocument, // ✅ NOW IT'S DYNAMIC!
-				metadata: {
-					...documentInfo.metadata,
-					checksum,
-					sourceFile: path.basename(filePath),
-					lastHealthCheck: new Date(),
-					healthCheckInterval: 60,
-				},
-				priority: documentInfo.priority || 0,
-			});
+			let fileReference: string;
+			let storagePath: string;
+
+			if (isSystemDocument) {
+				// For system documents, use relative path from system documents directory
+				// This avoids copying files and keeps them in their original location
+				fileReference = path.relative(this.documentsDirectory, filePath);
+				storagePath = filePath; // Keep original path
+				logger.debug(`System document will be stored at original location: ${fileReference}`);
+			} else {
+				// For user uploads, copy to uploads directory with UUID filename
+				const filename = `${uuidv4()}${extension}`;
+				const storageDir = await fileStorage.getUploadDirectory();
+				storagePath = path.join(storageDir, filename);
+				await fs.copyFile(filePath, storagePath);
+				fileReference = filename;
+				logger.debug(`User document copied to uploads directory: ${filename}`);
+			}
+
+			// Create system document record with retry for duplicate IDs
+			let systemDocument: SystemDocument | undefined;
+			let retryCount = 0;
+			const maxRetries = 3;
+
+			while (retryCount < maxRetries) {
+				try {
+					systemDocument = await SystemDocument.create({
+						documentId: documentInfo.documentId,
+						title: documentInfo.title,
+						description: documentInfo.description,
+						documentType: documentInfo.documentType,
+						fileReference: fileReference,
+						size: fileSize,
+						mimetype,
+						status: 'available',
+						isRagEnabled: true,
+						ragProcessingStatus: 'pending',
+						lastHealthCheck: new Date(),
+						nextHealthCheck: new Date(
+							new Date().getTime() + 60 * 60 * 1000,
+						), // 1 hour from now
+						uptimeStats: {
+							uptimePercentage: 100,
+							totalChecks: 0,
+							successfulChecks: 0,
+							failedChecks: 0,
+							downtimeEvents: [],
+						},
+						isSystemDocument: isSystemDocument,
+						metadata: {
+							...documentInfo.metadata,
+							checksum,
+							sourceFile: path.basename(filePath),
+							lastHealthCheck: new Date(),
+							healthCheckInterval: 60,
+						},
+						priority: documentInfo.priority || 0,
+					});
+					break; // Success, exit retry loop
+				} catch (error: any) {
+					if (error.name === 'SequelizeUniqueConstraintError' && retryCount < maxRetries - 1) {
+						// Generate new document ID and retry
+						retryCount++;
+						documentInfo.documentId = this.generateDocumentId();
+						logger.warn(`Document ID collision, retrying with new ID: ${documentInfo.documentId} (attempt ${retryCount + 1})`);
+						await new Promise(resolve => setTimeout(resolve, 100 * retryCount)); // Brief delay
+					} else {
+						throw error; // Re-throw if not a duplicate ID error or max retries reached
+					}
+				}
+			}
+
+			// Ensure systemDocument was created successfully
+			if (!systemDocument) {
+				throw new Error('Failed to create system document after maximum retries');
+			}
 
 			// Process for RAG
 			if (systemDocument.isRagEnabled) {
@@ -431,6 +745,293 @@ class SystemDocumentsService {
 	}
 
 	/**
+	 * Get current processing status with detailed progress information
+	 */
+	public getProcessingStatus(): {
+		isProcessing: boolean;
+		isShuttingDown: boolean;
+		processedFilesCount: number;
+		hasLock: boolean;
+		lastSaveTime?: Date;
+		progress?: {
+			totalFiles: number;
+			completed: number;
+			currentlyProcessing: string[];
+			percentage: number;
+			estimatedTimeRemaining?: number;
+			processingRate?: number;
+		};
+	} {
+		const lockFilePath = path.join(this.documentsDirectory, '.lock');
+		let hasLock = false;
+		
+		try {
+			accessSync(lockFilePath);
+			hasLock = true;
+		} catch {
+			hasLock = false;
+		}
+
+		let progress: any = undefined;
+		
+		// Add progress information if currently processing
+		if (hasLock && this.progressTracker.totalFiles > 0) {
+			const elapsedTime = (Date.now() - this.progressTracker.startTime) / 1000;
+			const processingRate = this.progressTracker.completed / elapsedTime;
+			const remainingFiles = this.progressTracker.totalFiles - this.progressTracker.completed;
+			
+			progress = {
+				totalFiles: this.progressTracker.totalFiles,
+				completed: this.progressTracker.completed,
+				currentlyProcessing: Array.from(this.progressTracker.currentlyProcessing),
+				percentage: Math.round((this.progressTracker.completed / this.progressTracker.totalFiles) * 100),
+				estimatedTimeRemaining: processingRate > 0 ? Math.round(remainingFiles / processingRate) : undefined,
+				processingRate: Math.round(processingRate * 100) / 100, // Round to 2 decimal places
+				activeWorkers: this.activeWorkers.size,
+				memoryUsage: {
+					heapUsed: Math.round(process.memoryUsage().heapUsed / 1024 / 1024),
+					heapTotal: Math.round(process.memoryUsage().heapTotal / 1024 / 1024)
+				}
+			};
+		}
+
+		return {
+			isProcessing: hasLock,
+			isShuttingDown: this.isShuttingDown,
+			processedFilesCount: this.processedFiles.size,
+			hasLock,
+			lastSaveTime: this.processedFilesSaveInterval ? new Date() : undefined,
+			progress
+		};
+	}
+
+	/**
+	 * Force save processed files (can be called externally)
+	 */
+	public async forceSaveProgress(): Promise<void> {
+		await this.saveProcessedFilesRecord();
+		logger.info('Progress forcefully saved');
+	}
+
+	/**
+	 * Check for hung workers and provide recovery options
+	 */
+	public getWorkerStatus(): {
+		activeWorkers: number;
+		currentlyProcessing: string[];
+		possibleHang: boolean;
+		recommendations: string[];
+	} {
+		const recommendations: string[] = [];
+		const currentTime = Date.now();
+		const elapsedTime = (currentTime - this.progressTracker.startTime) / 1000;
+		const avgTimePerFile = this.progressTracker.completed > 0 ? elapsedTime / this.progressTracker.completed : 0;
+		
+		// Detect possible hang (no progress for 2x average processing time)
+		const possibleHang = this.activeWorkers.size > 0 && avgTimePerFile > 0 && 
+			(currentTime - this.progressTracker.startTime) > (avgTimePerFile * 2 * 1000);
+
+		if (possibleHang) {
+			recommendations.push('Workers may be hung - consider restarting the process');
+			recommendations.push('Check memory usage and available disk space');
+			recommendations.push('Review logs for stuck AI categorization or RAG processing');
+		}
+
+		if (this.activeWorkers.size === 0 && this.progressTracker.completed < this.progressTracker.totalFiles) {
+			recommendations.push('No active workers but processing incomplete - system may have crashed');
+		}
+
+		return {
+			activeWorkers: this.activeWorkers.size,
+			currentlyProcessing: Array.from(this.progressTracker.currentlyProcessing),
+			possibleHang,
+			recommendations
+		};
+	}
+
+	/**
+	 * Check if garbage collection should be run based on memory usage
+	 */
+	private shouldRunGarbageCollection(): boolean {
+		const memUsage = process.memoryUsage();
+		const heapUsagePercent = (memUsage.heapUsed / memUsage.heapTotal) * 100;
+		return heapUsagePercent > 85; // Run GC if heap usage > 85%
+	}
+
+	/**
+	 * Get the actual file path for a document (handles both system docs and uploads)
+	 */
+	private async getDocumentFilePath(document: SystemDocument): Promise<string> {
+		if (document.isSystemDocument && !document.fileReference.includes('/')) {
+			// System document with relative path
+			return path.join(this.documentsDirectory, document.fileReference);
+		} else {
+			// User upload with UUID filename or absolute path
+			const uploadDir = await fileStorage.getUploadDirectory();
+			return path.join(uploadDir, document.fileReference);
+		}
+	}
+
+	/**
+	 * Process multiple files in parallel with controlled concurrency
+	 */
+	private async processFilesInParallel(documentFiles: string[], results: ProcessingResult): Promise<void> {
+		const semaphore = new Array(this.maxConcurrentProcessing).fill(null);
+		let fileIndex = 0;
+
+		const processNextBatch = async (): Promise<void> => {
+			const promises: Promise<void>[] = [];
+
+			// Create batch of concurrent processing tasks
+			for (let i = 0; i < semaphore.length && fileIndex < documentFiles.length; i++) {
+				if (this.isShuttingDown) {
+					logger.info('Shutdown signal received, stopping parallel file processing');
+					break;
+				}
+
+				const currentFileIndex = fileIndex++;
+				const file = documentFiles[currentFileIndex];
+				const workerId = `worker_${currentFileIndex}`;
+				
+				this.activeWorkers.add(workerId);
+				
+				// Wrap processing with timeout and proper cleanup
+				const processWithTimeout = async (): Promise<void> => {
+					try {
+						await Promise.race([
+							this.processSingleFile(file, currentFileIndex + 1, results.total, results),
+							new Promise<never>((_, reject) => 
+								setTimeout(() => reject(new Error(`Processing timeout after ${this.fileProcessingTimeout}ms`)), this.fileProcessingTimeout)
+							)
+						]);
+					} catch (error) {
+						logger.error(`Worker ${workerId} failed for file ${file}:`, error);
+						results.failed++;
+						results.details.push({
+							filePath: file,
+							documentId: 'timeout_error',
+							status: 'failed',
+							error: error instanceof Error ? error.message : String(error),
+						});
+					} finally {
+						this.activeWorkers.delete(workerId);
+						this.progressTracker.currentlyProcessing.delete(file);
+						this.progressTracker.completed++;
+					}
+				};
+				
+				promises.push(processWithTimeout());
+			}
+
+			// Wait for current batch to complete
+			await Promise.all(promises);
+			
+			// Memory management between batches
+			if (global.gc && this.shouldRunGarbageCollection()) {
+				logger.info('Running garbage collection due to high memory usage');
+				global.gc();
+			}
+			
+			// Log progress and active workers
+			const memUsage = process.memoryUsage();
+			logger.info(`Batch completed. Memory: ${Math.round(memUsage.heapUsed / 1024 / 1024)}MB, Active workers: ${this.activeWorkers.size}, Progress: ${this.progressTracker.completed}/${this.progressTracker.totalFiles}`);
+
+			// Continue with next batch if there are more files
+			if (fileIndex < documentFiles.length && !this.isShuttingDown) {
+				await processNextBatch();
+			}
+		};
+
+		// Initialize progress tracking
+		this.progressTracker.totalFiles = documentFiles.length;
+		this.progressTracker.completed = 0;
+		this.progressTracker.currentlyProcessing.clear();
+		this.progressTracker.startTime = Date.now();
+
+		logger.info(`Starting parallel processing with ${this.maxConcurrentProcessing} concurrent workers`);
+		await processNextBatch();
+		
+		const duration = (Date.now() - this.progressTracker.startTime) / 1000;
+		logger.info(`Parallel processing completed in ${duration.toFixed(1)}s. Processed: ${results.processed}, Skipped: ${results.skipped}, Failed: ${results.failed}`);
+	}
+
+	/**
+	 * Process a single file (used by parallel processing)
+	 */
+	private async processSingleFile(
+		file: string, 
+		fileNumber: number, 
+		totalFiles: number, 
+		results: ProcessingResult
+	): Promise<void> {
+		try {
+			// Track current processing
+			this.progressTracker.currentlyProcessing.add(file);
+			
+			const fullPath = path.join(this.documentsDirectory, file);
+			const content = await fs.readFile(fullPath);
+			const checksum = crypto
+				.createHash('sha256')
+				.update(content)
+				.digest('hex');
+
+			const existingRecord = this.processedFiles.get(file);
+
+			if (existingRecord && existingRecord.checksum === checksum) {
+				results.skipped++;
+				results.details.push({
+					filePath: file,
+					documentId: existingRecord.documentId,
+					status: 'skipped',
+				});
+				logger.debug(`[${fileNumber}/${totalFiles}] Skipped ${file} (unchanged)`);
+				return;
+			}
+
+			// Process new/updated file using AI-powered categorization
+			logger.info(`[${fileNumber}/${totalFiles}] Processing: ${file}`);
+			const documentInfo = await this.parseDocumentInfoFromFileWithAI(fullPath);
+			const systemDocument = await this.addSystemDocumentFromFile(
+				fullPath,
+				documentInfo,
+			);
+
+			// Record successful processing (thread-safe update)
+			this.processedFiles.set(file, {
+				filePath: file,
+				checksum,
+				processedAt: new Date().toISOString(),
+				documentId: documentInfo.documentId,
+				systemDocumentId: systemDocument.id, // Safe since we verified existence above
+				status: 'success',
+			});
+
+			results.processed++;
+			results.details.push({
+				filePath: file,
+				documentId: documentInfo.documentId,
+				status: existingRecord ? 'updated' : 'new',
+			});
+
+			logger.info(`[${fileNumber}/${totalFiles}] ✅ Completed: ${file} -> ${documentInfo.documentType}`);
+		} catch (error) {
+			results.failed++;
+			results.details.push({
+				filePath: file,
+				documentId: 'unknown',
+				status: 'failed',
+				error: error instanceof Error ? error.message : String(error),
+			});
+
+			logger.error(`[${fileNumber}/${totalFiles}] ❌ Failed: ${file}:`, error);
+		} finally {
+			// Update progress tracking
+			this.progressTracker.currentlyProcessing.delete(file);
+			this.progressTracker.completed++;
+		}
+	}
+
+	/**
 	 * Private methods
 	 */
 
@@ -500,79 +1101,22 @@ class SystemDocumentsService {
 		};
 
 		try {
+			logger.info(`Scanning for documents in: ${this.documentsDirectory}`);
 			const files = await this.scanDirectory(this.documentsDirectory);
 			const documentFiles = files.filter(
 				(file) =>
 					!file.startsWith('.') &&
+					!file.includes('upload') && // Explicitly exclude upload directory
 					['.pdf', '.docx', '.doc', '.txt'].includes(
 						path.extname(file).toLowerCase(),
 					),
 			);
 
+			logger.info(`Found ${documentFiles.length} document files to process (excluding uploads)`);
 			results.total = documentFiles.length;
 
-			for (const file of documentFiles) {
-				try {
-					const fullPath = path.join(this.documentsDirectory, file);
-					const content = await fs.readFile(fullPath);
-					const checksum = crypto
-						.createHash('sha256')
-						.update(content)
-						.digest('hex');
-
-					const existingRecord = this.processedFiles.get(file);
-
-					if (
-						existingRecord &&
-						existingRecord.checksum === checksum
-					) {
-						results.skipped++;
-						results.details.push({
-							filePath: file,
-							documentId: existingRecord.documentId,
-							status: 'skipped',
-						});
-						continue;
-					}
-
-					// Process new/updated file
-					const documentInfo = this.parseDocumentInfoFromFile(file);
-					const systemDocument = await this.addSystemDocumentFromFile(
-						fullPath,
-						documentInfo,
-					);
-
-					// Record successful processing
-					this.processedFiles.set(file, {
-						filePath: file,
-						checksum,
-						processedAt: new Date().toISOString(),
-						documentId: documentInfo.documentId,
-						systemDocumentId: systemDocument.id,
-						status: 'success',
-					});
-
-					results.processed++;
-					results.details.push({
-						filePath: file,
-						documentId: documentInfo.documentId,
-						status: existingRecord ? 'updated' : 'new',
-					});
-				} catch (error) {
-					results.failed++;
-					results.details.push({
-						filePath: file,
-						documentId: 'unknown',
-						status: 'failed',
-						error:
-							error instanceof Error
-								? error.message
-								: String(error),
-					});
-
-					logger.error(`Error processing file ${file}:`, error);
-				}
-			}
+			// Process files in parallel with controlled concurrency
+			await this.processFilesInParallel(documentFiles, results);
 
 			return results;
 		} catch (error) {
@@ -613,12 +1157,54 @@ class SystemDocumentsService {
 		};
 	}
 
+	/**
+	 * Enhanced AI-powered document parsing with intelligent categorization
+	 */
+	private async parseDocumentInfoFromFileWithAI(
+		filePath: string,
+	): Promise<Omit<SystemDocumentFile, 'filePath'>> {
+		const basename = path.basename(filePath, path.extname(filePath));
+
+		// Try to extract document ID from filename (e.g., REG2024001_document_name.pdf)
+		const documentIdMatch = basename.match(/^([A-Z]{3}\d{7})/);
+		const documentId = documentIdMatch
+			? documentIdMatch[1]
+			: this.generateDocumentId();
+
+		// Extract title (remove document ID prefix if present)
+		const title = documentIdMatch
+			? basename.replace(/^[A-Z]{3}\d{7}_?/, '').replace(/[_-]/g, ' ')
+			: basename.replace(/[_-]/g, ' ');
+
+		const formattedTitle = this.formatTitle(title);
+
+		// Use AI-powered categorization for more accurate document type detection
+		const aiCategorization = await this.categorizeDocumentWithAI(filePath, basename);
+
+		return {
+			documentId,
+			title: formattedTitle,
+			documentType: aiCategorization.documentType,
+			metadata: {
+				tags: aiCategorization.tags,
+				sourceFile: path.basename(filePath),
+				category: aiCategorization.documentType,
+				aiCategorization: {
+					confidence: aiCategorization.confidence,
+					reasoning: aiCategorization.reasoning,
+					method: 'ai-powered'
+				}
+			},
+		};
+	}
+
 	private generateDocumentId(): string {
 		const year = new Date().getFullYear();
-		const random = Math.floor(Math.random() * 9999)
+		const timestamp = Date.now().toString().slice(-6); // Last 6 digits of timestamp
+		const random = Math.floor(Math.random() * 999)
 			.toString()
-			.padStart(4, '0');
-		return `SYS${year}${random}`;
+			.padStart(3, '0');
+		return `SYS${year}${timestamp}${random}`;
 	}
 
 	private formatTitle(title: string): string {
@@ -708,11 +1294,12 @@ class SystemDocumentsService {
 			};
 
 			// Save buffer to temporary file for processing
-			const tempFilePath = path.join(
-				await fileStorage.getUploadDirectory(),
-				`temp_${document.fileReference}`,
-			);
-
+			const uploadDir = await fileStorage.getUploadDirectory();
+			const sanitizedFileName = document.fileReference.replace(/[^a-zA-Z0-9.-]/g, '_');
+			const tempFilePath = path.join(uploadDir, `temp_${document.id}_${sanitizedFileName}`);
+			
+			// Ensure temp file directory exists
+			await fs.mkdir(path.dirname(tempFilePath), { recursive: true });
 			await fs.writeFile(tempFilePath, fileBuffer);
 
 			try {
@@ -764,12 +1351,13 @@ class SystemDocumentsService {
 
 		// Check file existence
 		try {
-			const uploadDir = await fileStorage.getUploadDirectory();
-			const filePath = path.join(uploadDir, document.fileReference);
+			const filePath = await this.getDocumentFilePath(document);
 			await fs.access(filePath);
+			logger.debug(`Health check: File exists at ${filePath}`);
 		} catch (error) {
 			issues.push('File not found on disk');
 			isHealthy = false;
+			logger.warn(`Health check: File not found for document ${document.documentId}:`, error);
 		}
 
 		// Check document age

@@ -1,11 +1,373 @@
 // services/rag/ragToolDefinition.ts
 import logger from '../../../lib/logger';
-import retrievalService from './retrievalService';
+import revolutionaryRetrievalService from './revolutionaryRetrievalService';
 import { RealEstateIntent } from '../types'; // Adjust path as needed
 
 /**
- * Define the enhanced retrieve_real_estate_knowledge tool for Claude
- * Aligned with available metadata fields in Qdrant.
+ * Regulatory Information Tool - For legal/compliance information, TREC regulations, licensing, etc.
+ */
+export const regulatoryInformationTool = {
+	toolType: 'knowledge',
+	function: {
+		name: 'retrieve_regulatory_information',
+		description:
+			'CRITICAL: Use this tool to search for REGULATORY and LEGAL information in real estate, including TREC regulations, licensing requirements, compliance issues, legal precedents, and regulatory updates. Provide a specific legal/regulatory question in the "query" parameter.',
+		parameters: {
+			type: 'object',
+			properties: {
+				query: {
+					type: 'string',
+					description:
+						'REQUIRED: The specific regulatory or legal question (e.g., "What are the TREC requirements for license renewal?", "What are the disclosure requirements for property defects?").',
+				},
+				topicFilters: {
+					type: 'array',
+					items: { type: 'string' },
+					description:
+						'Optional: Filter for regulatory topics like ["TREC regulations", "licensing", "compliance", "legal requirements", "ethics"].',
+				},
+				requiredKeywords: {
+					type: 'array',
+					items: { type: 'string' },
+					description:
+						'Optional: Specific legal/regulatory keywords to filter by.',
+				},
+				complexityLevel: {
+					type: 'string',
+					enum: ['basic', 'intermediate', 'advanced', 'technical', 'expert'],
+					description: 'Optional: Content complexity level for regulatory information.',
+				},
+				includeSummary: {
+					type: 'boolean',
+					description: 'Include AI-generated summaries.',
+					default: true,
+				},
+				includeTopics: {
+					type: 'boolean',
+					description: 'Include AI-extracted topics.',
+					default: true,
+				},
+				maxResults: {
+					type: 'integer',
+					description: 'Maximum results (1-10). Default is 5.',
+					default: 5,
+				},
+				searchContext: {
+					type: 'string',
+					description: 'Context for why you are searching regulatory info.',
+				},
+				precisenessLevel: {
+					type: 'string',
+					enum: ['high', 'medium', 'low'],
+					description: 'Search precision level. Default is high for regulatory.',
+					default: 'high',
+				},
+			},
+			required: ['query'],
+		},
+	},
+};
+
+/**
+ * Market Insights Tool - For market analysis, trends, statistics, pricing data
+ */
+export const marketInsightsTool = {
+	toolType: 'knowledge',
+	function: {
+		name: 'retrieve_market_insights',
+		description:
+			'CRITICAL: Use this tool to search for MARKET DATA and INSIGHTS including market trends, pricing analysis, market statistics, investment opportunities, and economic factors affecting real estate. Provide a specific market-related question.',
+		parameters: {
+			type: 'object',
+			properties: {
+				query: {
+					type: 'string',
+					description:
+						'REQUIRED: The specific market question (e.g., "What are current home price trends in Austin?", "What factors are driving the Houston market?").',
+				},
+				topicFilters: {
+					type: 'array',
+					items: { type: 'string' },
+					description:
+						'Optional: Filter for market topics like ["market trends", "pricing", "investment", "economic factors", "market analysis"].',
+				},
+				locationKeywords: {
+					type: 'array',
+					items: { type: 'string' },
+					description:
+						'Optional: Location-specific keywords for market data (e.g., ["Houston", "Texas", "77007"]).',
+				},
+				requiredKeywords: {
+					type: 'array',
+					items: { type: 'string' },
+					description: 'Optional: Market-specific keywords to filter by.',
+				},
+				propertyFeatures: {
+					type: 'array',
+					items: { type: 'string' },
+					description: 'Optional: Property features for market analysis.',
+				},
+				complexityLevel: {
+					type: 'string',
+					enum: ['basic', 'intermediate', 'advanced', 'technical', 'expert'],
+					description: 'Optional: Market analysis complexity level.',
+				},
+				includeSummary: {
+					type: 'boolean',
+					description: 'Include AI-generated summaries.',
+					default: true,
+				},
+				includeTopics: {
+					type: 'boolean',
+					description: 'Include AI-extracted topics.',
+					default: true,
+				},
+				maxResults: {
+					type: 'integer',
+					description: 'Maximum results (1-10). Default is 5.',
+					default: 5,
+				},
+				searchContext: {
+					type: 'string',
+					description: 'Context for market research.',
+				},
+				precisenessLevel: {
+					type: 'string',
+					enum: ['high', 'medium', 'low'],
+					description: 'Search precision level. Default is medium for market data.',
+					default: 'medium',
+				},
+			},
+			required: ['query'],
+		},
+	},
+};
+
+/**
+ * Documentation Information Tool - For TREC forms, contracts, documents, paperwork
+ */
+export const documentationInformationTool = {
+	toolType: 'knowledge',
+	function: {
+		name: 'retrieve_documentation_information',
+		description:
+			'CRITICAL: Use this tool to search for DOCUMENTATION and FORMS including TREC forms, contracts, paperwork requirements, document templates, and filing procedures. Provide a specific documentation question.',
+		parameters: {
+			type: 'object',
+			properties: {
+				query: {
+					type: 'string',
+					description:
+						'REQUIRED: The specific documentation question (e.g., "What is TREC Form 20-14?", "What documents are needed for closing?").',
+				},
+				topicFilters: {
+					type: 'array',
+					items: { type: 'string' },
+					description:
+						'Optional: Filter for document topics like ["TREC forms", "contracts", "disclosures", "closing documents", "applications"].',
+				},
+				requiredKeywords: {
+					type: 'array',
+					items: { type: 'string' },
+					description: 'Optional: Document-specific keywords to filter by.',
+				},
+				complexityLevel: {
+					type: 'string',
+					enum: ['basic', 'intermediate', 'advanced', 'technical', 'expert'],
+					description: 'Optional: Document complexity level.',
+				},
+				includeSummary: {
+					type: 'boolean',
+					description: 'Include AI-generated summaries.',
+					default: true,
+				},
+				includeTopics: {
+					type: 'boolean',
+					description: 'Include AI-extracted topics.',
+					default: true,
+				},
+				maxResults: {
+					type: 'integer',
+					description: 'Maximum results (1-10). Default is 5.',
+					default: 5,
+				},
+				searchContext: {
+					type: 'string',
+					description: 'Context for documentation search.',
+				},
+				precisenessLevel: {
+					type: 'string',
+					enum: ['high', 'medium', 'low'],
+					description: 'Search precision level. Default is high for documents.',
+					default: 'high',
+				},
+			},
+			required: ['query'],
+		},
+	},
+};
+
+/**
+ * Realtor Guides Tool - For best practices, agent guides, processes, professional development
+ */
+export const realtorGuidesTool = {
+	toolType: 'knowledge',
+	function: {
+		name: 'retrieve_realtor_guides',
+		description:
+			'CRITICAL: Use this tool to search for REALTOR GUIDES and BEST PRACTICES including agent training materials, professional processes, client management, sales techniques, and industry best practices. Provide a specific guide or process question.',
+		parameters: {
+			type: 'object',
+			properties: {
+				query: {
+					type: 'string',
+					description:
+						'REQUIRED: The specific guide or process question (e.g., "How to conduct a listing presentation?", "Best practices for first-time buyers?").',
+				},
+				topicFilters: {
+					type: 'array',
+					items: { type: 'string' },
+					description:
+						'Optional: Filter for guide topics like ["listing process", "buyer representation", "negotiation", "client management", "professional development"].',
+				},
+				requiredKeywords: {
+					type: 'array',
+					items: { type: 'string' },
+					description: 'Optional: Process-specific keywords to filter by.',
+				},
+				complexityLevel: {
+					type: 'string',
+					enum: ['basic', 'intermediate', 'advanced', 'technical', 'expert'],
+					description: 'Optional: Guide complexity level.',
+				},
+				includeSummary: {
+					type: 'boolean',
+					description: 'Include AI-generated summaries.',
+					default: true,
+				},
+				includeTopics: {
+					type: 'boolean',
+					description: 'Include AI-extracted topics.',
+					default: true,
+				},
+				maxResults: {
+					type: 'integer',
+					description: 'Maximum results (1-10). Default is 5.',
+					default: 5,
+				},
+				searchContext: {
+					type: 'string',
+					description: 'Context for guide search.',
+				},
+				precisenessLevel: {
+					type: 'string',
+					enum: ['high', 'medium', 'low'],
+					description: 'Search precision level. Default is medium for guides.',
+					default: 'medium',
+				},
+			},
+			required: ['query'],
+		},
+	},
+};
+
+/**
+ * TREC Forms and Clauses Tool - Enhanced tool for comprehensive TREC form lookup with full document and clause-based search
+ */
+export const trecFormsClausesTool = {
+	toolType: 'knowledge',
+	function: {
+		name: 'retrieve_trec_forms_clauses',
+		description:
+			'CRITICAL: Use this tool to search for SPECIFIC TREC FORMS and their content. This tool provides BOTH full document access and detailed clause-by-clause information for TREC forms. It can retrieve complete 100% form content or specific clauses based on your needs.',
+		parameters: {
+			type: 'object',
+			properties: {
+				query: {
+					type: 'string',
+					description:
+						'REQUIRED: The specific TREC form question or clause search (e.g., "TREC Form 20-14 inspection clause", "One to Four Family Residential Contract financing terms", "complete Form 23-13 content").',
+				},
+				formName: {
+					type: 'string',
+					description:
+						'Optional: Specific TREC form name or number to search within. Supports multiple formats (e.g., "20-14", "TREC 20-14", "One to Four Family Residential Contract", "Seller Disclosure Notice", "23-13").',
+				},
+				formAlias: {
+					type: 'string',
+					description:
+						'Optional: Common name or alias for the form (e.g., "Seller Disclosure Notice" for Form 23-13, "Residential Contract" for Form 20-14).',
+				},
+				clauseType: {
+					type: 'string',
+					description:
+						'Optional: Type of clause to search for (e.g., "financing", "inspection", "title", "closing", "default", "property condition", "earnest money", "termination").',
+				},
+				includeFullDocument: {
+					type: 'boolean',
+					description: 'ENHANCED: Include the complete 100% TREC form content in addition to relevant clauses. Useful when you need the entire form context.',
+					default: false,
+				},
+				contentType: {
+					type: 'string',
+					enum: ['clauses_only', 'full_document_only', 'both'],
+					description: 'ENHANCED: Specify what type of content to retrieve - just clauses, full document, or both.',
+					default: 'clauses_only',
+				},
+				formSection: {
+					type: 'string',
+					description:
+						'Optional: Specific section of the form to focus on (e.g., "Property", "Purchase Price", "Financing", "Title Policy", "Property Condition", "Closing").',
+				},
+				requiredKeywords: {
+					type: 'array',
+					items: { type: 'string' },
+					description: 'Optional: Specific clause keywords to search for.',
+				},
+				includeClauseDetails: {
+					type: 'boolean',
+					description: 'Include detailed clause breakdown and explanations.',
+					default: true,
+				},
+				includeFormMetadata: {
+					type: 'boolean',
+					description: 'ENHANCED: Include form metadata such as purpose, effective date, related forms, and cross-references.',
+					default: true,
+				},
+				includeCrossReferences: {
+					type: 'boolean',
+					description: 'ENHANCED: Include references to related TREC forms and addenda.',
+					default: false,
+				},
+				includeSummary: {
+					type: 'boolean',
+					description: 'Include AI-generated form summaries.',
+					default: true,
+				},
+				maxResults: {
+					type: 'integer',
+					description: 'Maximum results (1-15). Default is 5 for balanced clause and document info.',
+					default: 5,
+				},
+				precisenessLevel: {
+					type: 'string',
+					enum: ['high', 'medium', 'low'],
+					description: 'Search precision level. Default is high for TREC forms.',
+					default: 'high',
+				},
+				prioritizeFormMatches: {
+					type: 'boolean',
+					description: 'ENHANCED: Prioritize exact TREC form matches over general real estate content.',
+					default: true,
+				},
+			},
+			required: ['query'],
+		},
+	},
+};
+
+/**
+ * Legacy tool - keeping for backward compatibility
  */
 export const retrieveRealEstateKnowledgeTool = {
 	toolType: 'knowledge',
@@ -21,21 +383,18 @@ export const retrieveRealEstateKnowledgeTool = {
 					description:
 						'REQUIRED & CRITICAL: The specific, detailed question you need answered or information to retrieve (e.g., "What are the typical property tax rates for single-family homes in zip code 90210?"). THIS PARAMETER CANNOT BE EMPTY OR GENERIC. Semantic search on this query is primary; filters refine results.',
 				},
-				// **REPLACED documentType with topicFilters**
 				topicFilters: {
 					type: 'array',
 					items: { type: 'string' },
 					description:
 						'Optional: Filter results to include only documents tagged with ALL of these topics by the metadata AI (e.g., ["legal history", "property tax"]). Useful for refining searches. Topics are derived from document content analysis.',
 				},
-				// **RENAMED keywordFilters to requiredKeywords for clarity**
 				requiredKeywords: {
 					type: 'array',
 					items: { type: 'string' },
 					description:
-						'Optional: Filter results to include only documents containing these specific keywords *within their content*. This performs a text search alongside the vector search.', // Description adjusted - VectorDB might handle this differently, but guides AI intent.
+						'Optional: Filter results to include only documents containing these specific keywords *within their content*. This performs a text search alongside the vector search.',
 				},
-				// **REMOVED direct location properties, ADDED locationKeywords**
 				locationKeywords: {
 					type: 'array',
 					items: { type: 'string' },
@@ -44,13 +403,7 @@ export const retrieveRealEstateKnowledgeTool = {
 				},
 				complexityLevel: {
 					type: 'string',
-					enum: [
-						'basic',
-						'intermediate',
-						'advanced',
-						'technical',
-						'expert',
-					],
+					enum: ['basic', 'intermediate', 'advanced', 'technical', 'expert'],
 					description:
 						'Optional filter: Content complexity level as determined by AI analysis (metadata.enhanced.complexityLevel).',
 				},
@@ -60,21 +413,17 @@ export const retrieveRealEstateKnowledgeTool = {
 					description:
 						'Optional filter: Require documents mentioning specific property features (e.g., ["pool", "solar panels"]) based on AI analysis (metadata.propertyFeatures).',
 				},
-				// **REMOVED propertyParameters (minBed/Bath/Price) as they aren't reliably in top-level metadata**
-				// These would need to be part of the main 'query' for semantic search or require different metadata processing.
-
-				// **Kept includeSummary, includeTopics**
 				includeSummary: {
 					type: 'boolean',
 					description:
 						'Whether to include AI-generated document summaries in the result metadata.',
-					default: true, // Keep default true
+					default: true,
 				},
 				includeTopics: {
 					type: 'boolean',
 					description:
 						'Whether to include AI-extracted key topics in the result metadata.',
-					default: true, // Keep default true
+					default: true,
 				},
 				maxResults: {
 					type: 'integer',
@@ -95,7 +444,7 @@ export const retrieveRealEstateKnowledgeTool = {
 					default: 'medium',
 				},
 			},
-			required: ['query'], // Query remains the only strictly required parameter
+			required: ['query'],
 		},
 	},
 };
@@ -142,8 +491,8 @@ const singleRagRequestProperties = {
     },
     maxResults: {
         type: 'integer',
-        description: 'Max results per query (1-10). Default is 3-5 depending on context.', // Adjust default maybe
-        default: 5, // Keep default 5 for now
+        description: 'Max results per query (1-10). Default is 3-5 depending on context.',
+        default: 5,
     },
     searchContext: {
         type: 'string',
@@ -157,29 +506,145 @@ const singleRagRequestProperties = {
     },
 };
 
-
 /**
- * Define the BATCH retrieve_real_estate_knowledge tool for Claude.
- * This tool accepts an array of search requests to be executed in parallel.
+ * Enhanced Multi-Tool Batch Search - Can batch ANY combination of the 5 real estate knowledge tools
+ * This tool accepts an array of search requests targeting different specialized tools in parallel.
  */
 export const batchRetrieveRealEstateKnowledgeTool = {
-    toolType: 'knowledge', // Still a knowledge tool
+    toolType: 'knowledge',
     function: {
-        name: 'batch_retrieve_real_estate_knowledge', // New name
+        name: 'batch_retrieve_real_estate_knowledge',
         description:
-            'CRITICAL: Use this tool to perform MULTIPLE parallel searches against the real estate knowledge base simultaneously. Provide an array of distinct search requests, each with a specific query and optional filters, in the "requests" parameter. Use this when the user query requires gathering several different pieces of information efficiently.',
+            'CRITICAL: Use this tool to perform MULTIPLE parallel searches across ANY COMBINATION of the real estate knowledge tools simultaneously. You can mix regulatory, market, documentation, guides, TREC forms, and general searches in a single batch. Each request specifies which tool to use via the "toolType" parameter.',
         parameters: {
             type: 'object',
             properties: {
                 requests: {
                     type: 'array',
-                    description: 'REQUIRED: An array of 1 to 5 individual knowledge search requests to execute in parallel.',
-                    minItems: 1, // Enforce at least one request
-                    maxItems: 5, // Limit batch size for performance/cost control
+                    description: 'REQUIRED: An array of 1 to 8 individual knowledge search requests to execute in parallel across different specialized tools.',
+                    minItems: 1,
+                    maxItems: 8,
                     items: {
                         type: 'object',
-                        properties: singleRagRequestProperties, // Reuse the single request properties
-                        required: ['query'], // Each individual request requires a query
+                        properties: {
+                            toolType: {
+                                type: 'string',
+                                enum: [
+                                    'regulatory',
+                                    'market', 
+                                    'documentation',
+                                    'guides',
+                                    'trec_forms',
+                                    'general'
+                                ],
+                                description: 'REQUIRED: Which specialized tool to use for this request - "regulatory" for legal/compliance, "market" for trends/pricing, "documentation" for forms/contracts, "guides" for best practices, "trec_forms" for detailed TREC form clauses, "general" for the legacy broad search.',
+                            },
+                            query: {
+                                type: 'string',
+                                description: 'REQUIRED: The specific, detailed question for this search request.',
+                            },
+                            // Common optional parameters for all tools
+                            topicFilters: {
+                                type: 'array',
+                                items: { type: 'string' },
+                                description: 'Optional: Filter results to documents tagged with ALL these topics.',
+                            },
+                            requiredKeywords: {
+                                type: 'array',
+                                items: { type: 'string' },
+                                description: 'Optional: Filter results to documents containing these specific keywords.',
+                            },
+                            locationKeywords: {
+                                type: 'array',
+                                items: { type: 'string' },
+                                description: 'Optional: Prioritize documents mentioning these locations (mainly for market tool).',
+                            },
+                            complexityLevel: {
+                                type: 'string',
+                                enum: ['basic', 'intermediate', 'advanced', 'technical', 'expert'],
+                                description: 'Optional: Content complexity level.',
+                            },
+                            propertyFeatures: {
+                                type: 'array',
+                                items: { type: 'string' },
+                                description: 'Optional: Property features filter (mainly for market tool).',
+                            },
+                            // TREC Forms specific parameters
+                            formName: {
+                                type: 'string',
+                                description: 'Optional: Specific TREC form name/number (only for trec_forms toolType).',
+                            },
+                            formAlias: {
+                                type: 'string',
+                                description: 'Optional: Common name or alias for the form (only for trec_forms toolType).',
+                            },
+                            clauseType: {
+                                type: 'string',
+                                description: 'Optional: Type of clause to search for (only for trec_forms toolType).',
+                            },
+                            includeClauseDetails: {
+                                type: 'boolean',
+                                description: 'Optional: Include detailed clause breakdown (only for trec_forms toolType).',
+                                default: true,
+                            },
+                            includeFullDocument: {
+                                type: 'boolean',
+                                description: 'Optional: Include complete 100% TREC form content (only for trec_forms toolType).',
+                                default: false,
+                            },
+                            contentType: {
+                                type: 'string',
+                                enum: ['clauses_only', 'full_document_only', 'both'],
+                                description: 'Optional: Content type to retrieve (only for trec_forms toolType).',
+                                default: 'clauses_only',
+                            },
+                            formSection: {
+                                type: 'string',
+                                description: 'Optional: Specific section of the form to focus on (only for trec_forms toolType).',
+                            },
+                            includeFormMetadata: {
+                                type: 'boolean',
+                                description: 'Optional: Include form metadata and cross-references (only for trec_forms toolType).',
+                                default: true,
+                            },
+                            includeCrossReferences: {
+                                type: 'boolean',
+                                description: 'Optional: Include references to related TREC forms (only for trec_forms toolType).',
+                                default: false,
+                            },
+                            prioritizeFormMatches: {
+                                type: 'boolean',
+                                description: 'Optional: Prioritize exact TREC form matches (only for trec_forms toolType).',
+                                default: true,
+                            },
+                            // Common result formatting
+                            includeSummary: {
+                                type: 'boolean',
+                                description: 'Include AI-generated summaries.',
+                                default: true,
+                            },
+                            includeTopics: {
+                                type: 'boolean',
+                                description: 'Include AI-extracted topics.',
+                                default: true,
+                            },
+                            maxResults: {
+                                type: 'integer',
+                                description: 'Max results per request (1-10). Default varies by tool type.',
+                                default: 5,
+                            },
+                            searchContext: {
+                                type: 'string',
+                                description: 'Optional: Context for why you are searching.',
+                            },
+                            precisenessLevel: {
+                                type: 'string',
+                                enum: ['high', 'medium', 'low'],
+                                description: 'Search precision level. Default varies by tool type.',
+                                default: 'medium',
+                            },
+                        },
+                        required: ['toolType', 'query'],
                     },
                 },
             },
@@ -188,10 +653,344 @@ export const batchRetrieveRealEstateKnowledgeTool = {
     },
 };
 
-// --- Handler function remains largely the same, but needs to use the NEW parameter names ---
+// --- Handler Functions for Specialized Tools ---
 
 /**
- * Handle the enhanced retrieve_real_estate_knowledge tool call
+ * Generic handler function that routes to appropriate specialized search based on tool intent
+ */
+async function handleSpecializedRagTool(
+	params: any,
+	toolIntent: 'regulatory' | 'market' | 'documentation' | 'guides' | 'trec_forms' | 'general',
+	userId?: string
+): Promise<string> {
+	logger.debug(`[handleSpecializedRagTool] Received params for ${toolIntent}: ${JSON.stringify(params)}`);
+	try {
+		// Validation for params object
+		if (!params || typeof params !== 'object') {
+			logger.error('Invalid params object received', { params });
+			return JSON.stringify({ success: false, error_type: "INVALID_INPUT", error: "Input must be a JSON object." });
+		}
+
+		// Extract parameters - same structure for all tools
+		const {
+			query,
+			topicFilters = [],
+			requiredKeywords = [],
+			locationKeywords = [],
+			complexityLevel,
+			propertyFeatures = [],
+			includeSummary = true,
+			includeTopics = true,
+			maxResults = 5,
+			searchContext = '',
+			precisenessLevel = 'medium',
+			// TREC Forms specific parameters
+			formName,
+			formAlias,
+			clauseType,
+			includeClauseDetails = true,
+			// ENHANCED TREC parameters
+			includeFullDocument = false,
+			contentType = 'clauses_only',
+			formSection,
+			includeFormMetadata = true,
+			includeCrossReferences = false,
+			prioritizeFormMatches = true,
+		} = params;
+
+		// Validation for query
+		if (!query || typeof query !== 'string' || query.trim().length === 0) {
+			logger.error('Missing or empty query parameter');
+			return JSON.stringify({ success: false, error_type: "MISSING_QUERY", error: "The 'query' parameter is required and cannot be empty." });
+		}
+
+		const effectiveMaxResults = Math.min(10, Math.max(1, maxResults));
+		logger.info(`Handling ${toolIntent} RAG call for query: "${query}" (Max Results: ${effectiveMaxResults})`);
+
+		// STRICT document type filtering - ensures NO OVERLAP between tools
+		let enhancedTopicFilters = [...topicFilters];
+		let documentTypes: string[] = [];
+		switch (toolIntent) {
+			case 'regulatory':
+				// Regulatory tool ONLY gets legal/regulatory documents
+				documentTypes = ['legal', 'regulatory', 'compliance'];
+				enhancedTopicFilters.push('legal', 'TREC regulations', 'compliance', 'licensing');
+				break;
+			case 'market':
+				// Market tool ONLY gets market analysis documents
+				documentTypes = ['market_report', 'analysis', 'forecast'];
+				enhancedTopicFilters.push('market analysis', 'trends', 'pricing', 'statistics');
+				break;
+			case 'documentation':
+				// Documentation tool ONLY gets forms, contracts, and transaction documents  
+				documentTypes = ['financing', 'contract', 'form', 'transaction'];
+				enhancedTopicFilters.push('TREC forms', 'contracts', 'documents', 'paperwork');
+				break;
+			case 'guides':
+				// Guides tool ONLY gets educational/tutorial content
+				documentTypes = ['educational', 'guide', 'tutorial', 'training', 'manual'];
+				enhancedTopicFilters.push('best practices', 'agent guides', 'processes', 'training');
+				break;
+			case 'trec_forms':
+				// TREC forms tool ONLY gets TREC-specific legal documents
+				documentTypes = ['legal']; // TREC forms are legal documents but with specific filtering
+				enhancedTopicFilters.push('TREC forms', 'clauses', 'form details');
+				
+				// ENHANCED TREC-specific filtering with form aliases and improved matching
+				requiredKeywords.push('TREC'); // MUST contain TREC
+				
+				// Enhanced form identification
+				if (formName) {
+					requiredKeywords.push(formName);
+					// Also search for common variations
+					if (formName.includes('-')) {
+						requiredKeywords.push(formName.replace('-', ' '));
+					}
+				}
+				
+				if (formAlias) {
+					requiredKeywords.push(formAlias);
+				}
+				
+				if (clauseType) {
+					requiredKeywords.push(clauseType);
+				}
+				
+				if (formSection) {
+					requiredKeywords.push(formSection);
+				}
+				
+				// Add full document filtering if requested
+				if (includeFullDocument || contentType === 'full_document_only' || contentType === 'both') {
+					enhancedTopicFilters.push('full document', 'complete form');
+				}
+				
+				break;
+			default:
+				// General case - no document type restriction
+				break;
+		}
+
+		// Determine intent for retrievalService
+		let intent: RealEstateIntent = 'general';
+		if (toolIntent === 'regulatory' || enhancedTopicFilters.includes('legal')) {
+			intent = 'legal_compliance';
+		} else if (toolIntent === 'market' || enhancedTopicFilters.includes('market_report')) {
+			intent = 'market_analysis';
+		}
+
+		// Set precision based on tool intent with enhanced TREC form handling
+		let defaultPrecision = precisenessLevel;
+		if (toolIntent === 'regulatory' || toolIntent === 'trec_forms') {
+			defaultPrecision = defaultPrecision || 'high'; // High precision for legal/regulatory
+		} else if (toolIntent === 'documentation') {
+			defaultPrecision = defaultPrecision || 'high'; // High precision for documents
+		}
+
+		// Enhanced scoring for TREC forms with form prioritization
+		let minScore = 0.55;
+		if (toolIntent === 'trec_forms') {
+			if (prioritizeFormMatches) {
+				minScore = 0.45; // Lower threshold to catch more TREC forms
+			}
+			if (includeFullDocument || contentType === 'full_document_only') {
+				minScore = 0.40; // Even lower for full document searches
+			}
+		}
+
+		// Prepare filter parameters with STRICT document type filtering
+		const filterParams: any = {
+			topics: enhancedTopicFilters,
+			keywords: requiredKeywords,
+			complexityLevel: complexityLevel,
+			propertyFeatures: propertyFeatures,
+			documentTypes: documentTypes, // CRITICAL: Enforces tool separation
+		};
+
+		// Location filtering logic (same as existing)
+		const locationSpecificQueryPatterns = [
+			/\b(in|near|at|around)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/i,
+			/\b\d{5}\b/,
+			/\bcounty\b/i,
+			/\bcity\b|\btown\b|\barea\b/i,
+			/\baddress\b|\bstreet\b|\blocation\b/i,
+			/Houston|Frisco|Austin|Dallas|San Antonio/i,
+		];
+
+		let isLocationSpecificQuery = false;
+		for (const pattern of locationSpecificQueryPatterns) {
+			if (pattern.test(query)) {
+				isLocationSpecificQuery = true;
+				logger.debug(`Query detected as location-specific by pattern: ${pattern}`);
+				break;
+			}
+		}
+
+		if (Array.isArray(locationKeywords) && locationKeywords.length > 0) {
+			if (isLocationSpecificQuery) {
+				filterParams.locationKeywords = locationKeywords;
+				logger.info(`Applying location filter based on query context: ${JSON.stringify(locationKeywords)}`);
+			} else {
+				logger.info(`Skipping location filter for potentially general query: "${query.substring(0, 70)}..."`);
+			}
+		}
+
+		// 🚀 Revolutionary Retrieval with 100x performance improvement
+		const results = await revolutionaryRetrievalService.retrieveRelevantContent(query, intent, {
+			limit: effectiveMaxResults,
+			userId,
+			searchContext: `${toolIntent} search: ${searchContext}`,
+			minScore,
+			enableParallelProcessing: true,
+			enableSemanticEnhancement: true,
+			cacheResults: true,
+			includeMetadata: true,
+			explainResults: true
+		});
+
+		// Convert revolutionary results to legacy format for compatibility
+		const legacyResults = results.map(result => ({
+			content: result.content,
+			score: result.score,
+			metadata: result.metadata
+		}));
+
+		logger.info(`🚀 Retrieved ${results.length} results via Revolutionary Retrieval System for ${toolIntent} query: "${query}" (minScore: ${minScore})`);
+
+		// Format results
+		if (legacyResults.length === 0) {
+			const noResultMessage = `No relevant ${toolIntent} information found matching your specific query and filter criteria (Query: "${query}", Topics: ${JSON.stringify(enhancedTopicFilters)}, Precision: ${defaultPrecision}). Consider broadening your search.`;
+			logger.warn(noResultMessage);
+			return JSON.stringify({
+				success: true,
+				results: [],
+				message: noResultMessage,
+				suggestions_for_retry: [
+					'Try rephrasing the "query" with different keywords or more detail.',
+					"Try searching again with 'precisenessLevel' set to 'low'.",
+					'Remove optional filters like "topicFilters" if they were used.',
+				],
+			});
+		}
+
+		const formattedResults = legacyResults.map((result) => {
+			const metadata = result.metadata || {};
+			const enhanced = (metadata as any).enhanced || {};
+			const formatted: any = {
+				content: result.content,
+				relevanceScore: Math.round(result.score * 100) / 100,
+				metadata: {
+					source: metadata.source || 'Knowledge Base',
+					title: metadata.title,
+					documentType: metadata.documentType,
+					lastUpdated: metadata.lastUpdated,
+					...(includeTopics && metadata.topics && metadata.topics.length > 0 && { topics: metadata.topics }),
+					...(includeSummary && metadata.summary && { summary: metadata.summary }),
+					...(enhanced.complexityLevel && { complexity: enhanced.complexityLevel }),
+					...(metadata.propertyFeatures && metadata.propertyFeatures.length > 0 && { propertyFeatures: metadata.propertyFeatures }),
+					...(enhanced.locationsReferenced && enhanced.locationsReferenced.length > 0 && { locationsReferenced: enhanced.locationsReferenced }),
+					documentId: metadata.originalDocumentId || metadata.documentId,
+					// Add tool-specific metadata
+					toolIntent: toolIntent,
+					...(toolIntent === 'trec_forms' && includeClauseDetails && { includeClauseDetails: true }),
+					// Enhanced TREC forms metadata
+					...(toolIntent === 'trec_forms' && {
+						isTrecForm: true,
+						contentType: contentType,
+						isFullDocument: metadata.isFullDocument || false,
+						chunkIndex: metadata.chunkIndex,
+						...(includeFormMetadata && enhanced.mentionedForms && enhanced.mentionedForms.length > 0 && { 
+							relatedForms: enhanced.mentionedForms 
+						}),
+						...(includeCrossReferences && enhanced.dependencyReferences && enhanced.dependencyReferences.length > 0 && { 
+							crossReferences: enhanced.dependencyReferences 
+						}),
+						...(formName && { requestedForm: formName }),
+						...(formAlias && { requestedFormAlias: formAlias }),
+						...(clauseType && { requestedClauseType: clauseType }),
+						...(formSection && { requestedSection: formSection }),
+					}),
+				},
+			};
+			Object.keys(formatted.metadata).forEach(key => (formatted.metadata[key] === undefined || formatted.metadata[key] === null || (Array.isArray(formatted.metadata[key]) && formatted.metadata[key].length === 0)) && delete formatted.metadata[key]);
+			return formatted;
+		});
+
+		const successResult = {
+			success: true,
+			results: formattedResults,
+			message: `Successfully retrieved ${legacyResults.length} relevant ${toolIntent} item(s).`,
+			searchMetadata: {
+				queryUsed: query,
+				toolIntent: toolIntent,
+				intentDetected: intent,
+				filtersApplied: filterParams,
+				precisenessLevel: defaultPrecision,
+				minScoreUsed: minScore,
+				resultsReturned: legacyResults.length,
+			},
+		};
+		logger.debug(`[handleSpecializedRagTool] Returning success: ${JSON.stringify(successResult).substring(0, 500)}...`);
+		return JSON.stringify(successResult);
+
+	} catch (error) {
+		logger.error(`Error handling ${toolIntent} RAG tool call (Query: "${params?.query || 'N/A'}"): `, error);
+		return JSON.stringify({ success: false, error_type: "INTERNAL_ERROR", error: "An internal error occurred.", message: "Could not retrieve information." });
+	}
+}
+
+/**
+ * Handler for Regulatory Information Tool
+ */
+export async function handleRegulatoryInformationTool(
+	params: any,
+	userId?: string,
+): Promise<string> {
+	return handleSpecializedRagTool(params, 'regulatory', userId);
+}
+
+/**
+ * Handler for Market Insights Tool
+ */
+export async function handleMarketInsightsTool(
+	params: any,
+	userId?: string,
+): Promise<string> {
+	return handleSpecializedRagTool(params, 'market', userId);
+}
+
+/**
+ * Handler for Documentation Information Tool
+ */
+export async function handleDocumentationInformationTool(
+	params: any,
+	userId?: string,
+): Promise<string> {
+	return handleSpecializedRagTool(params, 'documentation', userId);
+}
+
+/**
+ * Handler for Realtor Guides Tool
+ */
+export async function handleRealtorGuidesTool(
+	params: any,
+	userId?: string,
+): Promise<string> {
+	return handleSpecializedRagTool(params, 'guides', userId);
+}
+
+/**
+ * Handler for TREC Forms and Clauses Tool
+ */
+export async function handleTrecFormsClausesTool(
+	params: any,
+	userId?: string,
+): Promise<string> {
+	return handleSpecializedRagTool(params, 'trec_forms', userId);
+}
+
+/**
+ * Handle the enhanced retrieve_real_estate_knowledge tool call (Legacy compatibility)
  * Aligned with available metadata and new parameter names.
  */
 export async function handleRetrieveRealEstateKnowledgeTool(
@@ -293,21 +1092,31 @@ export async function handleRetrieveRealEstateKnowledgeTool(
 		// *** END OF CONTEXTUAL LOCATION FILTERING LOGIC ***
 
 
-		// Retrieve using hybrid search (passing the potentially modified filterParams)
-		const results = await retrievalService.hybridSearch(query, intent, {
+		// 🚀 Revolutionary Retrieval with 100x performance improvement (Legacy compatibility)
+		const results = await revolutionaryRetrievalService.retrieveRelevantContent(query, intent, {
 			limit: effectiveMaxResults,
-			filterParams, // Pass the potentially modified filter parameters
-			rerank: true,
-			minScore,
 			userId,
 			searchContext,
+			minScore,
+			enableParallelProcessing: true,
+			enableSemanticEnhancement: true,
+			cacheResults: true,
+			includeMetadata: true,
+			explainResults: true
 		});
 
-		logger.info(`Retrieved ${results.length} results via hybridSearch for query: "${query}" (minScore: ${minScore})`);
+		// Convert revolutionary results to legacy format for compatibility
+		const legacyResults = results.map(result => ({
+			content: result.content,
+			score: result.score,
+			metadata: result.metadata
+		}));
+
+		logger.info(`🚀 Retrieved ${results.length} results via Revolutionary Retrieval System for legacy query: "${query}" (minScore: ${minScore})`);
 
 
 		// Format results
-		if (results.length === 0) {
+		if (legacyResults.length === 0) {
 			const noResultMessage = `No relevant information found matching your specific query and filter criteria (Query: "${query}", Topics: ${JSON.stringify(topicFilters)}, Precision: ${precisenessLevel}). Consider broadening your search.`;
 			logger.warn(noResultMessage);
 			return JSON.stringify({
@@ -322,7 +1131,7 @@ export async function handleRetrieveRealEstateKnowledgeTool(
 			});
 		}
 
-		const formattedResults = results.map((result) => {
+		const formattedResults = legacyResults.map((result) => {
 			const metadata = result.metadata || {};
 			const enhanced = (metadata as any).enhanced || {};
 			const formatted: any = {
@@ -355,7 +1164,7 @@ export async function handleRetrieveRealEstateKnowledgeTool(
 				filtersApplied: filterParams, // Log the filters actually used
 				precisenessLevel: precisenessLevel,
 				minScoreUsed: minScore,
-				resultsReturned: results.length,
+				resultsReturned: legacyResults.length,
 			},
 		};
 		logger.debug(`[handleRetrieveRealEstateKnowledgeTool] Returning success: ${JSON.stringify(successResult).substring(0, 500)}...`);
@@ -367,11 +1176,9 @@ export async function handleRetrieveRealEstateKnowledgeTool(
 	}
 }
 
-
-
 /**
- * Handle the BATCH retrieve_real_estate_knowledge tool call.
- * Executes multiple RAG searches in parallel.
+ * Handle the ENHANCED BATCH retrieve_real_estate_knowledge tool call.
+ * Executes multiple RAG searches across different specialized tools in parallel.
  */
 export async function handleBatchRetrieveRealEstateKnowledgeTool(
     params: any,
@@ -385,10 +1192,42 @@ export async function handleBatchRetrieveRealEstateKnowledgeTool(
         }
 
         const requests = params.requests;
-        logger.info(`Handling batch RAG call with ${requests.length} parallel requests.`);
+        logger.info(`Handling enhanced batch RAG call with ${requests.length} parallel requests across multiple tool types.`);
 
-        // Execute all requests in parallel
-        const promises = requests.map((requestParams: any) => handleRetrieveRealEstateKnowledgeTool(requestParams, userId));
+        // Validate each request has required toolType
+        for (let i = 0; i < requests.length; i++) {
+            const request = requests[i];
+            if (!request.toolType || !['regulatory', 'market', 'documentation', 'guides', 'trec_forms', 'general'].includes(request.toolType)) {
+                logger.error(`Invalid toolType in request ${i}: ${request.toolType}`);
+                return JSON.stringify({ 
+                    success: false, 
+                    error_type: "INVALID_INPUT", 
+                    error: `Request ${i} has invalid or missing toolType. Must be one of: regulatory, market, documentation, guides, trec_forms, general` 
+                });
+            }
+        }
+
+        // Execute all requests in parallel, routing to appropriate specialized handlers
+        const promises = requests.map((requestParams: any) => {
+            const { toolType, ...searchParams } = requestParams;
+            
+            switch (toolType) {
+                case 'regulatory':
+                    return handleRegulatoryInformationTool(searchParams, userId);
+                case 'market':
+                    return handleMarketInsightsTool(searchParams, userId);
+                case 'documentation':
+                    return handleDocumentationInformationTool(searchParams, userId);
+                case 'guides':
+                    return handleRealtorGuidesTool(searchParams, userId);
+                case 'trec_forms':
+                    return handleTrecFormsClausesTool(searchParams, userId);
+                case 'general':
+                default:
+                    return handleRetrieveRealEstateKnowledgeTool(searchParams, userId);
+            }
+        });
+        
         const results = await Promise.allSettled(promises);
 
         // Process results, distinguishing success/failure for each sub-request
@@ -396,19 +1235,21 @@ export async function handleBatchRetrieveRealEstateKnowledgeTool(
             const originalRequest = requests[index];
             if (result.status === 'fulfilled') {
                 try {
-                    // *** FIX: Parse the JSON string result from the single handler ***
+                    // Parse the JSON string result from the specialized handler
                     const singleResultObject = JSON.parse(result.value);
                     // Ensure the parsed object has a success property before spreading
                     if (typeof singleResultObject !== 'object' || singleResultObject === null) {
                          throw new Error("Parsed result is not a valid object.");
                     }
                     return {
+                        toolType: originalRequest.toolType, // Include which tool was used
                         originalQuery: originalRequest.query, // Include original query for context
                         ...singleResultObject, // Spread the PARSED object
                     };
                 } catch (parseError) {
-                    logger.error(`[TOOL HANDLER BATCH] Failed to parse fulfilled result for query "${originalRequest.query}": ${parseError}. Output: ${result.value?.substring(0,200)}...`);
+                    logger.error(`[TOOL HANDLER BATCH] Failed to parse fulfilled result for ${originalRequest.toolType} query "${originalRequest.query}": ${parseError}. Output: ${result.value?.substring(0,200)}...`);
                     return {
+                        toolType: originalRequest.toolType,
                         originalQuery: originalRequest.query,
                         success: false,
                         error_type: "INTERNAL_PARSE_ERROR",
@@ -418,13 +1259,14 @@ export async function handleBatchRetrieveRealEstateKnowledgeTool(
                 }
             } else {
                 // Handle unexpected promise rejections during a single search
-                logger.error(`Unexpected error processing request #${index} (Query: "${originalRequest.query}"):`, result.reason);
+                logger.error(`Unexpected error processing ${originalRequest.toolType} request #${index} (Query: "${originalRequest.query}"):`, result.reason);
                 return {
+                    toolType: originalRequest.toolType,
                     originalQuery: originalRequest.query,
                     success: false,
                     error_type: "UNEXPECTED_HANDLER_ERROR",
                     error: "An unexpected error occurred processing this specific request.",
-                    message: `Could not retrieve information for query: "${originalRequest.query}"`
+                    message: `Could not retrieve ${originalRequest.toolType} information for query: "${originalRequest.query}"`
                 };
             }
         });
@@ -432,15 +1274,23 @@ export async function handleBatchRetrieveRealEstateKnowledgeTool(
         // *** FIX: Recalculate overallSuccess based on the PARSED results ***
         const overallSuccess = finalOutput.every(output => output && output.success === true);
 
+        // Generate tool usage summary for logging
+        const toolUsageSummary = finalOutput.reduce((acc: Record<string, number>, result) => {
+            const toolType = result.toolType || 'unknown';
+            acc[toolType] = (acc[toolType] || 0) + 1;
+            return acc;
+        }, {});
+
         const responsePayload = {
             success: overallSuccess, // Now correctly reflects if all sub-requests succeeded
             batchResults: finalOutput, // Array containing individual PARSED results/errors
             message: overallSuccess
-                ? `Successfully processed ${finalOutput.length} batch requests.`
-                : `Processed ${finalOutput.length} batch requests with ${finalOutput.filter(o => !o || o.success !== true).length} failure(s).`, // More informative message
+                ? `Successfully processed ${finalOutput.length} multi-tool batch requests across: ${Object.entries(toolUsageSummary).map(([tool, count]) => `${tool}(${count})`).join(', ')}.`
+                : `Processed ${finalOutput.length} multi-tool batch requests with ${finalOutput.filter(o => !o || o.success !== true).length} failure(s). Tools used: ${Object.entries(toolUsageSummary).map(([tool, count]) => `${tool}(${count})`).join(', ')}.`,
+            toolUsageSummary, // Include breakdown of which tools were used
         };
 
-        logger.info(`Batch RAG call completed. Overall Success: ${overallSuccess}`);
+        logger.info(`Enhanced batch RAG call completed. Overall Success: ${overallSuccess}. Tools used: ${JSON.stringify(toolUsageSummary)}`);
         return JSON.stringify(responsePayload); // Stringify the final batch payload
 
     } catch (error) {

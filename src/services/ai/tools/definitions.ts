@@ -1,6 +1,11 @@
 import {
 	retrieveRealEstateKnowledgeTool,
 	batchRetrieveRealEstateKnowledgeTool,
+	regulatoryInformationTool,
+	marketInsightsTool,
+	documentationInformationTool,
+	realtorGuidesTool,
+	trecFormsClausesTool,
 } from '../rag/ragToolDefinition';
 
 /**
@@ -881,8 +886,15 @@ export const getAllTools = (toolType?: string) => {
 		// DOCUMENT_TOOL,
 		PROPERTY_DATA_TOOL,
 		CLIENT_INFO_TOOL,
+		// Legacy tool for backward compatibility
 		retrieveRealEstateKnowledgeTool,
 		batchRetrieveRealEstateKnowledgeTool,
+		// New specialized tools
+		regulatoryInformationTool,
+		marketInsightsTool,
+		documentationInformationTool,
+		realtorGuidesTool,
+		trecFormsClausesTool,
 		TAVILY_SEARCH_TOOL,
 		// THINK_TOOL
 	];
@@ -939,4 +951,9 @@ export const getThinkTool = () => [THINK_TOOL];
 export {
 	retrieveRealEstateKnowledgeTool,
 	batchRetrieveRealEstateKnowledgeTool,
+	regulatoryInformationTool,
+	marketInsightsTool,
+	documentationInformationTool,
+	realtorGuidesTool,
+	trecFormsClausesTool,
 };

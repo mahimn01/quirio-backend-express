@@ -4,32 +4,22 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { OpenAI } from 'openai';
 import * as cheerio from 'cheerio';
-import axios from 'axios';
-import FormData from 'form-data';
 import logger from '../../../lib/logger';
 import vectorDatabaseService, {
 	DocumentMetadata,
 	VectorRecord,
 } from './vectorDatabaseService';
 import metadataEnhancementService from './metadataEnhancementService';
+import { LlamaParseReader } from 'llamaindex';
 
-// Define Unstructured API types
-interface UnstructuredElement {
-	type: string;
+// Define LlamaParse result types
+interface LlamaParseResult {
 	text: string;
-	metadata: {
+	metadata?: {
 		filename?: string;
-		filetype?: string;
-		page_number?: number;
-		parent_id?: string;
+		pages?: number;
 		[key: string]: any;
 	};
-	id?: string;
-	coordinates?: {
-		points: [number, number][];
-		system: string;
-	};
-	element_id?: string;
 }
 
 /**
@@ -43,14 +33,14 @@ interface ChunkingConfig {
 
 /**
  * Document processing service for RAG pipeline
- * Enhanced with Unstructured API for superior document parsing
+ * Enhanced with LlamaParse for superior document parsing
  */
 class DocumentProcessingService {
 	private openai: OpenAI;
 	private chunkingConfig: ChunkingConfig;
 	private metadataEnhancementEnabled: boolean;
-	private unstructuredApiKey: string;
-	private unstructuredApiUrl: string;
+	private llamaParse?: LlamaParseReader;
+	private llamaParseApiKey: string;
 	private fallbackToPdfJs: boolean;
 	private fallbackToBasicParsing: boolean;
 
@@ -64,11 +54,21 @@ class DocumentProcessingService {
 		// Initialize API clients
 		this.openai = new OpenAI({ apiKey: openaiApiKey });
 
-		// Unstructured API configuration
-		this.unstructuredApiKey = process.env.UNSTRUCTURED_API_KEY || '';
-		this.unstructuredApiUrl =
-			process.env.UNSTRUCTURED_API_URL ||
-			'https://api.unstructured.io/general/v0/general';
+		// LlamaParse configuration
+		this.llamaParseApiKey = process.env.LLAMA_CLOUD_API_KEY || '';
+		if (!this.llamaParseApiKey) {
+			logger.warn('LLAMA_CLOUD_API_KEY not found, LlamaParse will not be available');
+		}
+		
+		// Initialize LlamaParse if API key is available
+		if (this.llamaParseApiKey) {
+			this.llamaParse = new LlamaParseReader({
+				apiKey: this.llamaParseApiKey,
+				resultType: "text", // "text" or "markdown"
+				verbose: false,
+			});
+		}
+		
 		this.fallbackToPdfJs = process.env.FALLBACK_TO_PDFJS !== 'false';
 		this.fallbackToBasicParsing =
 			process.env.FALLBACK_TO_BASIC_PARSING !== 'false';
@@ -92,7 +92,7 @@ class DocumentProcessingService {
 			`Metadata enhancement: ${this.metadataEnhancementEnabled ? 'enabled' : 'disabled'}`,
 		);
 		logger.info(
-			`Unstructured API: ${this.unstructuredApiKey ? 'configured' : 'not configured'}`,
+			`LlamaParse: ${this.llamaParseApiKey ? 'configured' : 'not configured'}`,
 		);
 		logger.info(
 			`Fallbacks: PDF.js=${this.fallbackToPdfJs ? 'enabled' : 'disabled'}, Basic=${this.fallbackToBasicParsing ? 'enabled' : 'disabled'}`,
@@ -100,7 +100,7 @@ class DocumentProcessingService {
 	}
 
 	/**
-	 * Process a document file with the Unstructured API and comprehensive fallbacks
+	 * Process a document file with LlamaParse and comprehensive fallbacks
 	 * @param filePath Path to the document file
 	 * @param metadata Document metadata
 	 */
@@ -132,29 +132,25 @@ class DocumentProcessingService {
 			let text: string;
 			let extractionMethod: string;
 
-			// Skip Unstructured API for very large files (>10MB) to avoid timeouts
+			// Skip LlamaParse for very large files (>10MB) to avoid timeouts
 			const isLargeFile = fileSize > 10 * 1024 * 1024; // >10MB
 
-			// Try Unstructured API first if configured and file is not too large
-			if (this.unstructuredApiKey && !isLargeFile) {
+			// Try LlamaParse first if configured and file is not too large
+			if (this.llamaParse && !isLargeFile) {
 				try {
 					logger.info(
-						`Attempting to extract text using Unstructured API for ${path.basename(filePath)}`,
+						`Attempting to extract text using LlamaParse for ${path.basename(filePath)}`,
 					);
-					const extractionResult =
-						await this.extractWithUnstructuredApi(
-							filePath,
-							fileType,
-						);
+					const extractionResult = await this.extractWithLlamaParse(filePath);
 					text = extractionResult.text;
 					metadata.extractionMetadata = extractionResult.metadata;
-					extractionMethod = 'unstructured_api';
+					extractionMethod = 'llamaparse';
 					logger.info(
-						`Successfully extracted ${text.length} characters using Unstructured API`,
+						`Successfully extracted ${text.length} characters using LlamaParse`,
 					);
-				} catch (unstructuredError) {
+				} catch (llamaParseError) {
 					logger.warn(
-						`Unstructured API extraction failed: ${unstructuredError instanceof Error ? unstructuredError.message : String(unstructuredError)}`,
+						`LlamaParse extraction failed: ${llamaParseError instanceof Error ? llamaParseError.message : String(llamaParseError)}`,
 					);
 
 					// Fall back to other methods
@@ -167,10 +163,10 @@ class DocumentProcessingService {
 					extractionMethod = fallbackResult.method;
 				}
 			} else {
-				// Skip Unstructured API due to size or not configured
+				// Skip LlamaParse due to size or not configured
 				if (isLargeFile) {
 					logger.info(
-						`Skipping Unstructured API for large file (${fileSize} bytes), using fallback methods`,
+						`Skipping LlamaParse for large file (${fileSize} bytes), using fallback methods`,
 					);
 				}
 
@@ -231,283 +227,72 @@ class DocumentProcessingService {
 	}
 
 	/**
-	 * Extract text from a file using the Unstructured API
+	 * Extract text from a file using LlamaParse
 	 * @param filePath Path to the file
-	 * @param fileType Type of the file
 	 * @returns Extracted text and metadata
 	 */
-	private async extractWithUnstructuredApi(
+	private async extractWithLlamaParse(
 		filePath: string,
-		fileType: string,
 	): Promise<{ text: string; metadata: any }> {
 		try {
 			logger.info(
-				`Extracting content from ${filePath} using Unstructured API`,
+				`Extracting content from ${filePath} using LlamaParse`,
 			);
 
-			// Read the file
-			const fileData = await fs.readFile(filePath);
-			const fileSize = fileData.length;
-
-			// Adjust timeout based on file size
-			let timeout = 180000; // Default 3 minutes
-			if (fileSize > 5 * 1024 * 1024) {
-				// > 5MB
-				timeout = 300000; // 5 minutes
-			}
-
-			// Create form data
-			const formData = new FormData();
-
-			// Files must be added with proper filename
 			const filename = path.basename(filePath);
-			formData.append('files', Buffer.from(fileData), {
-				filename,
-				contentType: this.getMimeTypeForFile(fileType),
-			});
-
-			// Add simplified parameters
-			formData.append('strategy', 'auto');
-
-			// Log request details
-			logger.debug(`Unstructured API request details:
+			const fileStats = await fs.stat(filePath);
+			
+			logger.debug(`LlamaParse request details:
 	  - File: ${filename}
-	  - File Type: ${fileType}
-	  - File Size: ${fileData.length} bytes
-	  - MIME Type: ${this.getMimeTypeForFile(fileType)}
-	  - API URL: ${this.unstructuredApiUrl}
-	  - Using API Key: ${this.unstructuredApiKey ? 'Yes' : 'No'}
-	  - Timeout: ${timeout}ms`);
+	  - File Size: ${fileStats.size} bytes
+	  - Using API Key: ${this.llamaParseApiKey ? 'Yes' : 'No'}`);
 
-			// Make the API request with improved error handling and adjusted timeout
-			try {
-				const response = await axios.post(
-					this.unstructuredApiUrl,
-					formData,
-					{
-						headers: {
-							...formData.getHeaders(),
-							accept: 'application/json',
-							'unstructured-api-key': this.unstructuredApiKey,
-						},
-						maxBodyLength: Infinity,
-						timeout: timeout, // Use adjusted timeout
-					},
-				);
+			// Use LlamaParse to extract text from the document
+			const documents = await this.llamaParse!.loadData(filePath);
 
-				// Process the response
-				const elements = response.data;
-
-				if (!Array.isArray(elements) || elements.length === 0) {
-					logger.warn(
-						'Unstructured API returned empty or invalid response format',
-					);
-					throw new Error('Invalid response from Unstructured API');
-				}
-
-				// Log success
-				logger.info(
-					`Unstructured API successfully processed file, returned ${elements.length} elements`,
-				);
-
-				// Extract metadata for the document
-				const extractionMetadata =
-					this.processUnstructuredMetadata(elements);
-
-				// Combine elements in a structured way
-				const textContent = this.combineUnstructuredElements(elements);
-
-				return {
-					text: textContent,
-					metadata: extractionMetadata,
-				};
-			} catch (apiError: any) {
-				// Enhanced error logging for API errors
-				logger.error(`Unstructured API error: ${apiError.message}`);
-
-				// If we have a response, log more details
-				if (apiError.response) {
-					logger.error(
-						`API Response Status: ${apiError.response.status}`,
-					);
-					logger.error(
-						`API Response Data: ${JSON.stringify(apiError.response.data || {})}`,
-					);
-
-					// For 422 errors, provide more specific information
-					if (apiError.response.status === 422) {
-						logger.error(
-							'Unstructured API 422 Error: Unprocessable Entity - The request was well-formed but contains invalid parameters',
-						);
-						logger.error(
-							'This could be due to unsupported file type, corrupted file, or invalid parameter combinations',
-						);
-					}
-				}
-
-				throw new Error(
-					`Unstructured API extraction failed: ${apiError.message}`,
-				);
+			if (!documents || documents.length === 0) {
+				logger.warn('LlamaParse returned empty result');
+				throw new Error('No documents returned from LlamaParse');
 			}
+
+			// Combine all document texts
+			const textContent = documents.map((doc: any) => doc.getText()).join('\n\n');
+
+			if (!textContent || textContent.trim().length === 0) {
+				logger.warn('LlamaParse extracted empty text');
+				throw new Error('Empty text extracted from LlamaParse');
+			}
+
+			// Create basic metadata 
+			const extractionMetadata = {
+				pages: documents.length,
+				filename: filename,
+				extractionMethod: 'llamaparse',
+				totalCharacters: textContent.length,
+				documentsProcessed: documents.length,
+			};
+
+			logger.info(
+				`LlamaParse successfully processed file: ${documents.length} documents, ${textContent.length} characters`,
+			);
+
+			return {
+				text: textContent,
+				metadata: extractionMetadata,
+			};
+
 		} catch (error) {
 			logger.error(
-				`Error using Unstructured API: ${error instanceof Error ? error.message : String(error)}`,
+				`Error using LlamaParse: ${error instanceof Error ? error.message : String(error)}`,
 			);
 			throw new Error(
-				`Unstructured API extraction failed: ${error instanceof Error ? error.message : String(error)}`,
+				`LlamaParse extraction failed: ${error instanceof Error ? error.message : String(error)}`,
 			);
 		}
 	}
 
 	/**
-	 * Process metadata from Unstructured API elements
-	 */
-	private processUnstructuredMetadata(elements: UnstructuredElement[]): any {
-		// Extract useful metadata from the elements
-		const metadata: any = {
-			elementTypes: {},
-			pageCount: 0,
-			tables: 0,
-			formFields: 0,
-			images: 0,
-			textSections: 0,
-		};
-
-		// Get page count
-		const pages = new Set<number>();
-
-		// Process each element
-		elements.forEach((element) => {
-			// Count element types
-			metadata.elementTypes[element.type] =
-				(metadata.elementTypes[element.type] || 0) + 1;
-
-			// Track page numbers
-			if (element.metadata?.page_number) {
-				pages.add(element.metadata.page_number);
-			}
-
-			// Count specific element types
-			if (element.type === 'Table') {
-				metadata.tables++;
-			} else if (element.type === 'FormField') {
-				metadata.formFields++;
-			} else if (element.type === 'Image' || element.type === 'Figure') {
-				metadata.images++;
-			} else if (
-				element.type.includes('Text') ||
-				element.type === 'NarrativeText' ||
-				element.type === 'Title'
-			) {
-				metadata.textSections++;
-			}
-		});
-
-		metadata.pageCount = pages.size;
-
-		return metadata;
-	}
-
-	/**
-	 * Combine elements from Unstructured API into coherent text
-	 */
-	private combineUnstructuredElements(
-		elements: UnstructuredElement[],
-	): string {
-		// Sort elements by page number and position
-		elements.sort((a, b) => {
-			// First sort by page number
-			const pageA = a.metadata?.page_number || 0;
-			const pageB = b.metadata?.page_number || 0;
-
-			if (pageA !== pageB) {
-				return pageA - pageB;
-			}
-
-			// If on same page, sort by vertical position if available
-			if (a.coordinates?.points && b.coordinates?.points) {
-				return a.coordinates.points[0][1] - b.coordinates.points[0][1];
-			}
-
-			return 0;
-		});
-
-		// Combine elements based on type for better structuring
-		let combinedText = '';
-		let currentPage = 0;
-
-		elements.forEach((element) => {
-			// Handle page breaks
-			const elementPage = element.metadata?.page_number || 0;
-			if (elementPage > currentPage) {
-				combinedText += '\n\n----- Page ' + elementPage + ' -----\n\n';
-				currentPage = elementPage;
-			}
-
-			// Format based on element type
-			switch (element.type) {
-				case 'Title':
-					combinedText += `\n## ${element.text.trim()}\n\n`;
-					break;
-				case 'Table':
-					combinedText += `\nTABLE:\n${element.text.trim()}\n\n`;
-					break;
-				case 'ListItem':
-					combinedText += `• ${element.text.trim()}\n`;
-					break;
-				case 'FormField':
-					combinedText += `FORM FIELD: ${element.text.trim()}\n`;
-					break;
-				case 'Image':
-				case 'Figure':
-					if (element.text && element.text.trim().length > 0) {
-						combinedText += `[IMAGE: ${element.text.trim()}]\n\n`;
-					}
-					break;
-				case 'Header':
-					combinedText += `\n### ${element.text.trim()}\n\n`;
-					break;
-				case 'Footer':
-					combinedText += `\n[Footer: ${element.text.trim()}]\n`;
-					break;
-				case 'NarrativeText':
-				case 'Text':
-				case 'Paragraph':
-					combinedText += `${element.text.trim()}\n\n`;
-					break;
-				default:
-					// If unknown type, just add the text
-					if (element.text && element.text.trim().length > 0) {
-						combinedText += `${element.text.trim()}\n\n`;
-					}
-			}
-		});
-
-		return combinedText.trim();
-	}
-
-	/**
-	 * Get the appropriate Unstructured API strategy for a file type
-	 */
-	private getUnstructuredStrategy(fileType: string): string {
-		switch (fileType) {
-			case 'pdf':
-				return 'hi_res';
-			case 'excel':
-			case 'spreadsheet':
-				return 'fast';
-			case 'word':
-			case 'powerpoint':
-			case 'document':
-			case 'presentation':
-				return 'auto';
-			default:
-				return 'auto';
-		}
-	}
-
-	/**
-	 * Extract text using fallback methods when Unstructured API fails
+	 * Extract text using fallback methods when LlamaParse fails
 	 */
 	private async extractWithFallbackMethods(
 		filePath: string,
@@ -797,58 +582,8 @@ class DocumentProcessingService {
 			metadata.source = 'url';
 			metadata.sourceUrl = url;
 
-			// Try Unstructured API if configured (it handles URLs directly)
-			if (this.unstructuredApiKey) {
-				try {
-					logger.info(
-						`Attempting to process URL with Unstructured API: ${url}`,
-					);
-
-					// Create form data
-					const formData = new FormData();
-					formData.append('urls', url);
-					formData.append('strategy', 'auto');
-					formData.append('include_page_breaks', 'true');
-					formData.append('extract_image_block_types', 'auto');
-
-					// Make the API request
-					const response = await axios.post(
-						this.unstructuredApiUrl,
-						formData,
-						{
-							headers: {
-								...formData.getHeaders(),
-								accept: 'application/json',
-								'unstructured-api-key': this.unstructuredApiKey,
-							},
-							maxBodyLength: Infinity,
-							timeout: 120000, // 2 minute timeout
-						},
-					);
-
-					// Process the response
-					const elements: UnstructuredElement[] = response.data;
-
-					// Extract metadata for the document
-					metadata.extractionMetadata =
-						this.processUnstructuredMetadata(elements);
-
-					// Combine elements in a structured way
-					const text = this.combineUnstructuredElements(elements);
-
-					// Process the text
-					metadata.extractionMethod = 'unstructured_api_url';
-					await this.processText(text, metadata, {
-						isSystemDocument: false,
-					});
-					return;
-				} catch (unstructuredError) {
-					logger.warn(
-						`Unstructured API URL processing failed: ${unstructuredError instanceof Error ? unstructuredError.message : String(unstructuredError)}`,
-					);
-					// Fall back to standard URL fetching
-				}
-			}
+			// For URLs, we'll use standard web scraping since LlamaParse works with files
+			logger.info(`Processing URL with standard web scraping: ${url}`);
 
 			// Standard URL fetching
 			const response = await fetch(url);
@@ -991,7 +726,7 @@ class DocumentProcessingService {
 			}
 
 			// Split text into chunks
-			const chunks = this.splitTextIntoChunks(text);
+			const chunks = this.splitTextIntoChunks(text, metadata);
 			logger.info(`Split text into ${chunks.length} chunks`);
 
 			// Process each chunk
@@ -1100,7 +835,7 @@ class DocumentProcessingService {
 	/**
 	 * Split text into chunks with overlap
 	 */
-	private splitTextIntoChunks(text: string): string[] {
+	private splitTextIntoChunks(text: string, metadata?: DocumentMetadata): string[] {
 		const { chunkSize, chunkOverlap } = this.chunkingConfig;
 
 		// If text is smaller than chunk size, return as single chunk
@@ -1108,8 +843,290 @@ class DocumentProcessingService {
 			return [text];
 		}
 
+		// Check if this is a TREC form and use clause-based chunking
+		if (this.isTrecFormDocument(text, metadata)) {
+			logger.info('Detected TREC form document, using clause-based chunking');
+			return this.splitTrecFormIntoClauses(text, chunkSize, chunkOverlap);
+		}
+
 		// Try to split on semantic boundaries (paragraphs, then sentences)
 		return this.splitOnSemanticBoundaries(text, chunkSize, chunkOverlap);
+	}
+
+	/**
+	 * Enhanced TREC form detection with comprehensive pattern recognition
+	 */
+	private isTrecFormDocument(text: string, metadata?: DocumentMetadata): boolean {
+		logger.debug('Checking if document is a TREC form');
+		
+		// Check metadata first with enhanced patterns
+		if (metadata?.title) {
+			const title = metadata.title.toLowerCase();
+			if (
+				title.includes('trec') ||
+				title.includes('form') ||
+				/\d{2}-\d{2}/.test(metadata.title) || // Pattern like "20-14"
+				title.includes('residential contract') ||
+				title.includes('seller disclosure') ||
+				title.includes('listing agreement') ||
+				title.includes('texas real estate commission')
+			) {
+				logger.debug('TREC form detected via metadata title');
+				return true;
+			}
+		}
+
+		// Enhanced document content patterns for TREC form indicators
+		const trecFormPatterns = [
+			// Official TREC form numbers and identifiers
+			/TREC\s+NO\.?\s*\d{2}-\d{2}/i,
+			/TREC\s+FORM\s+\d{2}-\d{2}/i,
+			/FORM\s+\d{2}-\d{2}/i,
+			
+			// Texas Real Estate Commission references
+			/TEXAS\s+REAL\s+ESTATE\s+COMMISSION/i,
+			/PROMULGATED\s+BY\s+THE\s+TEXAS\s+REAL\s+ESTATE\s+COMMISSION/i,
+			/APPROVED\s+BY\s+THE\s+TEXAS\s+REAL\s+ESTATE\s+COMMISSION/i,
+			
+			// Specific TREC form titles (most common forms)
+			/ONE\s+TO\s+FOUR\s+FAMILY\s+RESIDENTIAL\s+CONTRACT/i,
+			/RESIDENTIAL\s+REAL\s+ESTATE\s+LISTING\s+AGREEMENT/i,
+			/UNIMPROVED\s+PROPERTY\s+CONTRACT/i,
+			/FARM\s+AND\s+RANCH\s+CONTRACT/i,
+			/OPTION\s+TO\s+PURCHASE\s+REAL\s+ESTATE/i,
+			/ADDENDUM\s+FOR\s+SELLER'S\s+DISCLOSURE/i,
+			/SELLER'S\s+DISCLOSURE\s+NOTICE/i,
+			/BUYER'S\s+WALK-THROUGH\s+CONFIRMATION/i,
+			/AMENDMENT\s+TO\s+CONTRACT/i,
+			/NOTICE\s+OF\s+BUYER'S\s+TERMINATION/i,
+			/PROPERTY\s+CONDITION\s+ADDENDUM/i,
+			/ENVIRONMENTAL\s+ASSESSMENT/i,
+			/FINANCING\s+ADDENDUM/i,
+			/INSPECTION\s+AND\s+FEASIBILITY\s+ADDENDUM/i,
+			
+			// Legal structure indicators
+			/THIS\s+IS\s+A\s+LEGALLY\s+BINDING\s+CONTRACT/i,
+			/EARNEST\s+MONEY\s+CONTRACT/i,
+			/EFFECTIVE\s+DATE\s+OF\s+CONTRACT/i,
+			
+			// Common TREC form section headers
+			/PARTIES:\s*Seller/i,
+			/PROPERTY:\s*The\s+land/i,
+			/SALES\s+PRICE/i,
+			/FINANCING:\s*Cash/i,
+			/TITLE\s+POLICY\s+AND\s+SURVEY/i,
+			/PROPERTY\s+CONDITION/i,
+			/CLOSING\s+AND\s+POSSESSION/i,
+			/SPECIAL\s+PROVISIONS/i,
+			/DEFAULT/i,
+			/MEDIATION/i,
+			/ATTORNEY'S\s+FEES/i,
+			/ESCROW/i,
+			/REPRESENTATIONS/i,
+			/AGREEMENT\s+OF\s+PARTIES/i,
+			/CONSULT\s+AN\s+ATTORNEY/i,
+		];
+
+		const isMatched = trecFormPatterns.some(pattern => pattern.test(text));
+		if (isMatched) {
+			logger.debug('TREC form detected via content patterns');
+		}
+		
+		return isMatched;
+	}
+
+	/**
+	 * Enhanced TREC form clause-based chunking with intelligent segmentation
+	 */
+	private splitTrecFormIntoClauses(text: string, chunkSize: number, chunkOverlap: number): string[] {
+		logger.info('Performing enhanced TREC form clause-based chunking');
+		const chunks: string[] = [];
+		
+		// Enhanced TREC form section patterns with hierarchical recognition
+		const clausePatterns = [
+			// Main numbered sections (highest priority)
+			/^\s*\d+\.\s+[A-Z][A-Z\s]*[.:]?\s*$/gm,
+			
+			// Lettered subsections within numbered sections
+			/^\s*[A-Z]\.\s+[A-Z][^.]*[.:]?\s*$/gm,
+			
+			// Sub-lettered sections (a., b., c., etc.)
+			/^\s*[a-z]\.\s+[A-Z][^.]*[.:]?\s*$/gm,
+			
+			// Roman numeral sections
+			/^\s*[IVX]+\.\s+[A-Z][^.]*[.:]?\s*$/gm,
+			
+			// Major section headers in ALL CAPS with colons
+			/^[A-Z][A-Z\s]{3,}:\s*$/gm,
+			
+			// Standard TREC form sections (specific to real estate contracts)
+			/^(PARTIES|PROPERTY|SALES\s+PRICE|FINANCING|EARNEST\s+MONEY|TITLE\s+POLICY\s+AND\s+SURVEY|PROPERTY\s+CONDITION|INSPECTIONS?|SELLER'S\s+DISCLOSURES?|BROKERS?|CLOSING\s+AND\s+POSSESSION|SPECIAL\s+PROVISIONS?|SETTLEMENT\s+AND\s+OTHER\s+EXPENSES|PRORATIONS|CASUALTY\s+LOSS|DEFAULT|MEDIATION|ATTORNEY'S\s+FEES|ESCROW|REPRESENTATIONS|FEDERAL\s+TAX|AGREEMENT\s+OF\s+PARTIES|CONSULT\s+AN\s+ATTORNEY|ADDENDA?|ATTACHMENTS?):\s*$/gmi,
+			
+			// Financing-related clauses
+			/^(THIRD\s+PARTY\s+FINANCING|SELLER\s+FINANCING|ASSUMPTION|LOAN\s+CONDITIONS?|VA\s+FINANCING|FHA\s+FINANCING|CONVENTIONAL\s+FINANCING):\s*$/gmi,
+			
+			// Property condition and inspection clauses
+			/^(ENVIRONMENTAL\s+MATTERS?|INSPECTIONS?\s+AND\s+FEASIBILITY|PROPERTY\s+CONDITIONS?|LEAD\s+BASED\s+PAINT|ASBESTOS|RADON|MOLD|STRUCTURAL\s+INSPECTION):\s*$/gmi,
+			
+			// Closing and settlement clauses
+			/^(CLOSING\s+PROCEDURES?|POSSESSION|TEMPORARY\s+LEASE|PRORATIONS?|SETTLEMENT\s+CHARGES|DEED|WARRANTIES?):\s*$/gmi,
+			
+			// Legal and procedural clauses
+			/^(DEFAULT\s+PROCEDURES?|REMEDIES|DISPUTE\s+RESOLUTION|MEDIATION\s+PROCEDURES?|ARBITRATION|ATTORNEY'S\s+FEES|NOTICES?|TIME\s+IS\s+OF\s+THE\s+ESSENCE):\s*$/gmi,
+			
+			// Disclosure and representation clauses
+			/^(SELLER'S\s+DISCLOSURES?|BUYER'S\s+REPRESENTATIONS?|BROKER'S\s+DISCLOSURES?|SQUARE\s+FOOTAGE|UTILITY\s+DISTRICTS?|MEMBERSHIP\s+IN\s+PROPERTY\s+OWNERS?\s+ASSOCIATION):\s*$/gmi,
+			
+			// Addenda and amendments
+			/^(ADDENDUM\s+FOR|AMENDMENT\s+TO|NOTICE\s+OF|TERMINATION\s+OF|EXTENSION\s+OF).*:\s*$/gmi,
+			
+			// Signature and execution sections
+			/^(BUYER|SELLER|LISTING\s+BROKER|OTHER\s+BROKER|OPTION\s+FEE\s+RECEIPT|EARNEST\s+MONEY\s+RECEIPT):\s*$/gmi,
+		];
+
+		// Find all clause boundaries with enhanced detection
+		const clauseBoundaries: { index: number; text: string; type: string; priority: number }[] = [];
+		
+		clausePatterns.forEach((pattern, patternIndex) => {
+			// Reset regex global flag
+			pattern.lastIndex = 0;
+			let match;
+			while ((match = pattern.exec(text)) !== null) {
+				// Assign priority based on pattern type (lower index = higher priority)
+				let priority = patternIndex;
+				if (patternIndex <= 4) priority = 1; // High priority for main structural patterns
+				else if (patternIndex <= 6) priority = 2; // Medium priority for standard sections
+				else priority = 3; // Lower priority for specific subsections
+				
+				clauseBoundaries.push({
+					index: match.index,
+					text: match[0].trim(),
+					type: `pattern_${patternIndex}`,
+					priority: priority
+				});
+				
+				// Avoid infinite loops with global regex
+				if (!pattern.global) break;
+			}
+		});
+
+		// Sort boundaries by position, then by priority
+		clauseBoundaries.sort((a, b) => {
+			if (a.index !== b.index) return a.index - b.index;
+			return a.priority - b.priority; // Higher priority (lower number) first
+		});
+
+		// Remove duplicate boundaries (same position, keep highest priority)
+		const uniqueBoundaries = [];
+		for (let i = 0; i < clauseBoundaries.length; i++) {
+			const current = clauseBoundaries[i];
+			const next = clauseBoundaries[i + 1];
+			
+			// Skip if next boundary is very close (within 10 characters) and has lower priority
+			if (next && Math.abs(next.index - current.index) <= 10 && next.priority > current.priority) {
+				continue;
+			}
+			uniqueBoundaries.push(current);
+		}
+
+		if (uniqueBoundaries.length === 0) {
+			logger.info('No TREC clauses detected, falling back to semantic chunking');
+			return this.splitOnSemanticBoundaries(text, chunkSize, chunkOverlap);
+		}
+
+		logger.info(`Found ${uniqueBoundaries.length} TREC form clause boundaries`);
+
+		// Enhanced clause extraction with context preservation
+		let currentClause = '';
+		let lastBoundaryIndex = 0;
+		let clauseContext = ''; // Track current section context
+
+		for (let i = 0; i < uniqueBoundaries.length; i++) {
+			const boundary = uniqueBoundaries[i];
+			const nextBoundary = uniqueBoundaries[i + 1];
+			
+			// Update context if this is a major section boundary
+			if (boundary.priority === 1) {
+				clauseContext = boundary.text;
+			}
+			
+			// Extract text from last boundary to current boundary (content before current section)
+			if (boundary.index > lastBoundaryIndex) {
+				const precedingText = text.substring(lastBoundaryIndex, boundary.index).trim();
+				if (precedingText) {
+					// Include preceding text with current clause if it fits
+					const potentialAddition = (currentClause ? '\n\n' : '') + precedingText;
+					if (currentClause.length + potentialAddition.length < chunkSize) {
+						currentClause += potentialAddition;
+					} else if (precedingText.length >= this.chunkingConfig.minChunkSize) {
+						// Preceding text is large enough to be its own chunk
+						if (currentClause.trim()) {
+							chunks.push(this.enhanceChunkWithContext(currentClause.trim(), clauseContext));
+						}
+						currentClause = precedingText;
+					}
+				}
+			}
+
+			// Extract clause content (from current boundary to next boundary)
+			const clauseEnd = nextBoundary ? nextBoundary.index : text.length;
+			const clauseContent = text.substring(boundary.index, clauseEnd).trim();
+			
+			// Enhanced context preservation: include section header in chunk
+			const contextualContent = boundary.priority === 1 ? 
+				`${boundary.text}\n\n${clauseContent}` : clauseContent;
+			
+			if (currentClause.length + contextualContent.length + 2 <= chunkSize) {
+				// Clause fits in current chunk
+				currentClause += (currentClause ? '\n\n' : '') + contextualContent;
+			} else {
+				// Clause doesn't fit, finalize current chunk and start new one
+				if (currentClause.trim()) {
+					chunks.push(this.enhanceChunkWithContext(currentClause.trim(), clauseContext));
+				}
+				
+				// Handle oversized clauses by splitting them semantically while preserving structure
+				if (contextualContent.length > chunkSize) {
+					const subChunks = this.splitOnSemanticBoundaries(contextualContent, chunkSize, chunkOverlap);
+					// Add context to each sub-chunk
+					for (let j = 0; j < subChunks.length - 1; j++) {
+						chunks.push(this.enhanceChunkWithContext(subChunks[j], clauseContext));
+					}
+					// Start next chunk with the last sub-chunk (provides overlap)
+					currentClause = subChunks[subChunks.length - 1] || '';
+				} else {
+					currentClause = contextualContent;
+				}
+			}
+
+			lastBoundaryIndex = clauseEnd;
+		}
+
+		// Add final clause if exists
+		if (currentClause.trim()) {
+			chunks.push(this.enhanceChunkWithContext(currentClause.trim(), clauseContext));
+		}
+
+		// Filter out chunks that are too small, but keep contextually important ones
+		const filteredChunks = chunks.filter(chunk => {
+			// Keep chunks that are large enough OR contain important keywords
+			return chunk.length >= this.chunkingConfig.minChunkSize || 
+				   /^(PARTIES|PROPERTY|SALES\s+PRICE|FINANCING|CLOSING|DEFAULT|TREC\s+NO\.?)/i.test(chunk);
+		});
+		
+		logger.info(`Enhanced TREC form split into ${filteredChunks.length} context-aware clause-based chunks`);
+		return filteredChunks.length > 0 ? filteredChunks : [text]; // Fallback to original text if no valid chunks
+	}
+
+	/**
+	 * Enhance chunk with contextual information for better retrieval
+	 */
+	private enhanceChunkWithContext(chunk: string, context: string): string {
+		if (!context || chunk.toLowerCase().includes(context.toLowerCase())) {
+			return chunk;
+		}
+		// Prepend context to chunk for better searchability, but keep it subtle
+		return `[${context}]\n\n${chunk}`;
 	}
 
 	/**
