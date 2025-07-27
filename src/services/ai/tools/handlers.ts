@@ -23,6 +23,12 @@ import {
 	handleRealtorGuidesTool,
 	handleTrecFormsClausesTool,
 } from '../rag/ragToolDefinition'; // Adjust path
+import {
+	handleTrecFormLookupTool,
+	handleComplianceCheckerTool,
+	handleLegalRequirementTool,
+	handlePropertyDisclosureTool,
+} from './lightningFastRealEstateHandlers';
 
 // Import Types and Definitions
 import {
@@ -38,6 +44,10 @@ import {
 	UI_CONTROL_TOOL,
 	TAVILY_SEARCH_TOOL,
 	THINK_TOOL,
+	TREC_FORM_LOOKUP_TOOL,
+	COMPLIANCE_CHECKER_TOOL,
+	LEGAL_REQUIREMENT_TOOL,
+	PROPERTY_DISCLOSURE_TOOL,
 } from './definitions'; // Adjust path
 import {
 	retrieveRealEstateKnowledgeTool,
@@ -69,6 +79,11 @@ const toolDefinitionsMap: Record<string, any> = {
 	[documentationInformationTool.function.name]: documentationInformationTool,
 	[realtorGuidesTool.function.name]: realtorGuidesTool,
 	[trecFormsClausesTool.function.name]: trecFormsClausesTool,
+	// Lightning-fast real estate tools
+	[TREC_FORM_LOOKUP_TOOL.function.name]: TREC_FORM_LOOKUP_TOOL,
+	[COMPLIANCE_CHECKER_TOOL.function.name]: COMPLIANCE_CHECKER_TOOL,
+	[LEGAL_REQUIREMENT_TOOL.function.name]: LEGAL_REQUIREMENT_TOOL,
+	[PROPERTY_DISCLOSURE_TOOL.function.name]: PROPERTY_DISCLOSURE_TOOL,
 	[THINK_TOOL.function.name]: THINK_TOOL,
 	// Add other tools here if needed
 };
@@ -501,6 +516,47 @@ async function handleToolCalls(
 								toolCall.id,
 								input,
 							)).output,
+						};
+						break;
+					}
+					// Lightning-fast real estate tools
+					case TREC_FORM_LOOKUP_TOOL.function.name: {
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: await handleTrecFormLookupTool(
+								toolCall.id,
+								input,
+							),
+						};
+						break;
+					}
+					case COMPLIANCE_CHECKER_TOOL.function.name: {
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: await handleComplianceCheckerTool(
+								toolCall.id,
+								input,
+							),
+						};
+						break;
+					}
+					case LEGAL_REQUIREMENT_TOOL.function.name: {
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: await handleLegalRequirementTool(
+								toolCall.id,
+								input,
+							),
+						};
+						break;
+					}
+					case PROPERTY_DISCLOSURE_TOOL.function.name: {
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: await handlePropertyDisclosureTool(
+								toolCall.id,
+								input,
+							),
 						};
 						break;
 					}

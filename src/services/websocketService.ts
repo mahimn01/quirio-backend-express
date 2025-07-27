@@ -601,23 +601,34 @@ class WebSocketService {
 		logger.error(`[SOCKET] AI Error in chat ${chatId}, message ${messageId}:`, error);
 
 		try {
-			// Classify the error using the AI error handler
-			const aiError = aiErrorHandler.classifyError(error, {
-				requestId: `ws_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-				userId: context?.userId,
-				operation: context?.operation || 'message_streaming',
-				attemptCount: context?.attemptCount || 1,
-				originalError: error
-			});
+			// Check if error is already a classified AIError to avoid double-classification
+			let aiError: any;
+			if (error && typeof error === 'object' && error.type && error.code && error.userMessage) {
+				// This is already a classified AIError, use it directly
+				aiError = error;
+				logger.debug(`[SOCKET] Using pre-classified AIError: ${aiError.type}/${aiError.code}`);
+			} else {
+				// Classify the error using the AI error handler
+				aiError = aiErrorHandler.classifyError(error, {
+					requestId: `ws_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+					userId: context?.userId,
+					operation: context?.operation || 'message_streaming',
+					attemptCount: context?.attemptCount || 1,
+					originalError: error
+				});
+				logger.debug(`[SOCKET] Classified error as: ${aiError.type}/${aiError.code}`);
+			}
 
-			// Handle the error with logging and context tracking
-			aiErrorHandler.handleError(aiError, {
-				userId: context?.userId,
-				operation: context?.operation || 'message_streaming',
-				attemptCount: context?.attemptCount || 1,
-				originalError: error,
-				additionalData: { chatId, messageId }
-			});
+			// Handle the error with logging and context tracking only if it wasn't already handled
+			if (!error.alreadyHandled) {
+				aiErrorHandler.handleError(aiError, {
+					userId: context?.userId,
+					operation: context?.operation || 'message_streaming',
+					attemptCount: context?.attemptCount || 1,
+					originalError: error,
+					additionalData: { chatId, messageId }
+				});
+			}
 
 			// Send structured error to frontend via WebSocket
 			this.errorManager.sendAIError(

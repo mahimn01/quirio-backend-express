@@ -178,6 +178,14 @@ export class assistantService {
 		// internalStreamingCallbacks are created later, *after* messageId exists.
 		// This avoids potential issues if message creation fails.
 
+		// Check for "continue" command to resume from max iterations
+		const trimmedText = text.trim().toLowerCase();
+		if (trimmedText === 'continue') {
+			logger.info(`[${requestId}] User requested to continue from previous max iterations state`);
+			// Add a note to the text to help the AI understand the context
+			text = text + '\n\n[SYSTEM: User requested to continue from where the previous response left off due to max iterations being reached. Resume processing from the last state.]';
+		}
+
 		logger.info(`[${requestId}] === ATTACHMENT DEBUG ===`, {
 			attachmentsReceived: !!attachments,
 			attachmentsLength: attachments?.length || 0,

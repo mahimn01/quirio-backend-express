@@ -36,6 +36,8 @@ export interface HomeGatheringResult {
 	properties: PropertyDetail[]; // Final list of validated properties found
 	toolResults: ToolResult[]; // List of all raw tool results (success or error) from each iteration
 	error?: string; // The first significant error encountered during the process, if any
+	maxIterationsReached?: boolean; // Flag to indicate if max iterations was reached
+	continueMessage?: string; // Message to show user about continuing
 }
 
 // --- Prompts for Iterative Home Gathering ---
@@ -143,6 +145,8 @@ class HomeGatheringService {
 		let currentIteration = 0;
 		let shouldContinueLoop = true;
 		let firstGenuineError: string | undefined = undefined; // Stores the *first* significant error encountered
+		let maxIterationsReached = false;
+		let continueMessage = '';
 
 		// Prepare context for prompts
 		const clientContextStr = this.formatClientContext(clientDetails);
@@ -467,9 +471,15 @@ class HomeGatheringService {
 			// 5. Check Loop Termination Conditions
 			if (currentIteration >= maxIterations) {
 				logger.warn(
-					`[${requestId}] Reached max home gathering iterations (${maxIterations}). Finalizing.`,
+					`[${requestId}] Reached max home gathering iterations (${maxIterations}). Stopping with continuation option.`,
 				);
 				shouldContinueLoop = false;
+				maxIterationsReached = true;
+				
+				// Set a message for the user about continuing
+				continueMessage = `I've reached the maximum number of search iterations (${maxIterations}) while looking for properties. I've found ${accumulatedProperties.length} properties so far, but there may be more that match your criteria.\n\n**To continue searching from where I left off, simply type "continue" in your next message.**`;
+				
+				logger.info(`[${requestId}] Max home gathering iterations reached - user can continue with "continue" command`);
 			}
 			if (!shouldContinueLoop) {
 				logger.info(
@@ -489,6 +499,8 @@ class HomeGatheringService {
 			properties: accumulatedProperties,
 			toolResults: accumulatedToolResults,
 			error: firstGenuineError,
+			maxIterationsReached,
+			continueMessage,
 		};
 	}
 

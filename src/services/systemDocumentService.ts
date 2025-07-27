@@ -385,8 +385,11 @@ Analyze the content and determine which single category this document belongs to
 			// Ensure directory exists
 			await this.ensureDirectoryExists();
 
-			// Load processed files record
+			// Load processed files record and sync with database
 			await this.loadProcessedFilesRecord();
+
+			// Skip cleanup during normal initialization to prevent deleting valid records
+			// Cleanup can be run manually using the diagnostic scripts if needed
 
 			// Start periodic saving during processing
 			this.startPeriodicSaving();
@@ -419,6 +422,91 @@ Analyze the content and determine which single category this document belongs to
 		} catch (error) {
 			logger.error('Error initializing system documents:', error);
 			throw error;
+		}
+	}
+
+	/**
+	 * Clean up orphaned database records that don't have corresponding files
+	 */
+	private async cleanupOrphanedDatabaseRecords(): Promise<void> {
+		try {
+			logger.info('Checking for orphaned database records...');
+			
+			const dbDocuments = await SystemDocument.findAll({
+				where: { isSystemDocument: true }
+			});
+
+			let orphanedCount = 0;
+			const orphanedDocuments: SystemDocument[] = [];
+
+			for (const dbDoc of dbDocuments) {
+				try {
+					// For system documents, construct the proper file path
+					let filePath: string;
+					
+					if (dbDoc.isSystemDocument) {
+						// System documents should be in the system documents directory
+						if (path.isAbsolute(dbDoc.fileReference)) {
+							filePath = dbDoc.fileReference;
+						} else {
+							// Relative path from system documents directory
+							filePath = path.join(this.documentsDirectory, dbDoc.fileReference);
+						}
+					} else {
+						// User uploads
+						filePath = await this.getDocumentFilePath(dbDoc);
+					}
+
+					// Check if the file still exists
+					await fs.access(filePath);
+					
+					// If we get here, file exists - check if content matches
+					const content = await fs.readFile(filePath);
+					const currentChecksum = crypto
+						.createHash('sha256')
+						.update(content)
+						.digest('hex');
+
+					if (dbDoc.metadata.checksum && dbDoc.metadata.checksum !== currentChecksum) {
+						logger.warn(`Document ${dbDoc.documentId} has changed on disk (checksum mismatch)`);
+						// Don't delete, but mark for reprocessing by removing from JSON cache
+						const relativePath = this.findRelativePathForDocument(dbDoc);
+						if (relativePath) {
+							this.processedFiles.delete(relativePath);
+						}
+					}
+
+				} catch (error) {
+					// Only consider it orphaned if the file truly doesn't exist
+					if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+						logger.warn(`Orphaned database record found: ${dbDoc.documentId} (file: ${dbDoc.fileReference})`);
+						orphanedDocuments.push(dbDoc);
+						orphanedCount++;
+					} else {
+						// Other errors (permissions, etc.) - don't delete the record
+						logger.warn(`Error accessing file for ${dbDoc.documentId}: ${error}`);
+					}
+				}
+			}
+
+			// Remove orphaned records only if we're confident they're truly orphaned
+			if (orphanedDocuments.length > 0) {
+				logger.info(`Removing ${orphanedDocuments.length} orphaned database records...`);
+				
+				for (const doc of orphanedDocuments) {
+					try {
+						await doc.destroy();
+						logger.debug(`Removed orphaned record: ${doc.documentId}`);
+					} catch (error) {
+						logger.error(`Error removing orphaned record ${doc.documentId}:`, error);
+					}
+				}
+			}
+
+			logger.info(`Orphaned records cleanup completed: ${orphanedCount} records removed`);
+
+		} catch (error) {
+			logger.error('Error cleaning up orphaned database records:', error);
 		}
 	}
 
@@ -745,6 +833,211 @@ Analyze the content and determine which single category this document belongs to
 	}
 
 	/**
+	 * Validate database consistency and provide repair options
+	 */
+	public async validateDatabaseConsistency(): Promise<{
+		isConsistent: boolean;
+		issues: string[];
+		repairActions: string[];
+		statistics: {
+			totalDbRecords: number;
+			totalJsonRecords: number;
+			matchingRecords: number;
+			orphanedDbRecords: number;
+			orphanedJsonRecords: number;
+		};
+	}> {
+		try {
+			const issues: string[] = [];
+			const repairActions: string[] = [];
+
+			// Get all database records
+			const dbDocuments = await SystemDocument.findAll({
+				where: { isSystemDocument: true }
+			});
+
+			// Get all JSON records
+			const jsonRecords = Array.from(this.processedFiles.values());
+
+			// Create maps for comparison
+			const dbByChecksum = new Map<string, SystemDocument>();
+			const jsonByChecksum = new Map<string, ProcessedFileRecord>();
+
+			dbDocuments.forEach(doc => {
+				if (doc.metadata.checksum) {
+					dbByChecksum.set(doc.metadata.checksum, doc);
+				}
+			});
+
+			jsonRecords.forEach(record => {
+				jsonByChecksum.set(record.checksum, record);
+			});
+
+			// Find matching records
+			const matchingChecksums = new Set<string>();
+			for (const checksum of dbByChecksum.keys()) {
+				if (jsonByChecksum.has(checksum)) {
+					matchingChecksums.add(checksum);
+				}
+			}
+
+			// Find orphaned records
+			const orphanedDbRecords = dbDocuments.filter(doc => 
+				doc.metadata.checksum && !jsonByChecksum.has(doc.metadata.checksum)
+			);
+
+			const orphanedJsonRecords = jsonRecords.filter(record => 
+				!dbByChecksum.has(record.checksum)
+			);
+
+			// Check for issues
+			if (orphanedDbRecords.length > 0) {
+				issues.push(`${orphanedDbRecords.length} database records have no corresponding JSON entries`);
+				repairActions.push('Run syncProcessedFilesWithDatabase() to add missing JSON entries');
+			}
+
+			if (orphanedJsonRecords.length > 0) {
+				issues.push(`${orphanedJsonRecords.length} JSON records have no corresponding database entries`);
+				repairActions.push('Run cleanupOrphanedDatabaseRecords() to remove stale JSON entries');
+			}
+
+			// Check file existence for database records
+			let missingFiles = 0;
+			for (const doc of dbDocuments) {
+				try {
+					const filePath = await this.getDocumentFilePath(doc);
+					await fs.access(filePath);
+				} catch {
+					missingFiles++;
+				}
+			}
+
+			if (missingFiles > 0) {
+				issues.push(`${missingFiles} database records point to missing files`);
+				repairActions.push('Run cleanupOrphanedDatabaseRecords() to remove records for missing files');
+			}
+
+			const statistics = {
+				totalDbRecords: dbDocuments.length,
+				totalJsonRecords: jsonRecords.length,
+				matchingRecords: matchingChecksums.size,
+				orphanedDbRecords: orphanedDbRecords.length,
+				orphanedJsonRecords: orphanedJsonRecords.length,
+			};
+
+			const isConsistent = issues.length === 0;
+
+			return {
+				isConsistent,
+				issues,
+				repairActions,
+				statistics
+			};
+
+		} catch (error) {
+			logger.error('Error validating database consistency:', error);
+			return {
+				isConsistent: false,
+				issues: [`Validation failed: ${error}`],
+				repairActions: ['Check logs and retry validation'],
+				statistics: {
+					totalDbRecords: 0,
+					totalJsonRecords: 0,
+					matchingRecords: 0,
+					orphanedDbRecords: 0,
+					orphanedJsonRecords: 0,
+				}
+			};
+		}
+	}
+
+	/**
+	 * Manually clean up orphaned database records (use with caution)
+	 */
+	public async manualCleanupOrphanedRecords(): Promise<{
+		orphanedCount: number;
+		removedCount: number;
+		errors: string[];
+	}> {
+		try {
+			logger.info('Manual cleanup of orphaned database records requested');
+			
+			const dbDocuments = await SystemDocument.findAll({
+				where: { isSystemDocument: true }
+			});
+
+			let orphanedCount = 0;
+			let removedCount = 0;
+			const errors: string[] = [];
+			const orphanedDocuments: SystemDocument[] = [];
+
+			for (const dbDoc of dbDocuments) {
+				try {
+					// For system documents, construct the proper file path
+					let filePath: string;
+					
+					if (dbDoc.isSystemDocument) {
+						// System documents should be in the system documents directory
+						if (path.isAbsolute(dbDoc.fileReference)) {
+							filePath = dbDoc.fileReference;
+						} else {
+							// Relative path from system documents directory
+							filePath = path.join(this.documentsDirectory, dbDoc.fileReference);
+						}
+					} else {
+						// User uploads
+						filePath = await this.getDocumentFilePath(dbDoc);
+					}
+
+					// Check if the file still exists
+					await fs.access(filePath);
+					
+				} catch (error) {
+					// Only consider it orphaned if the file truly doesn't exist
+					if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+						logger.warn(`Orphaned database record found: ${dbDoc.documentId} (file: ${dbDoc.fileReference})`);
+						orphanedDocuments.push(dbDoc);
+						orphanedCount++;
+					}
+				}
+			}
+
+			// Remove orphaned records
+			if (orphanedDocuments.length > 0) {
+				logger.info(`Removing ${orphanedDocuments.length} orphaned database records...`);
+				
+				for (const doc of orphanedDocuments) {
+					try {
+						await doc.destroy();
+						removedCount++;
+						logger.debug(`Removed orphaned record: ${doc.documentId}`);
+					} catch (error) {
+						const errorMsg = `Error removing orphaned record ${doc.documentId}: ${error}`;
+						logger.error(errorMsg);
+						errors.push(errorMsg);
+					}
+				}
+			}
+
+			logger.info(`Manual cleanup completed: ${removedCount} records removed`);
+
+			return {
+				orphanedCount,
+				removedCount,
+				errors
+			};
+
+		} catch (error) {
+			logger.error('Error in manual cleanup of orphaned database records:', error);
+			return {
+				orphanedCount: 0,
+				removedCount: 0,
+				errors: [`Cleanup failed: ${error}`]
+			};
+		}
+	}
+
+	/**
 	 * Get current processing status with detailed progress information
 	 */
 	public getProcessingStatus(): {
@@ -856,6 +1149,26 @@ Analyze the content and determine which single category this document belongs to
 		const memUsage = process.memoryUsage();
 		const heapUsagePercent = (memUsage.heapUsed / memUsage.heapTotal) * 100;
 		return heapUsagePercent > 85; // Run GC if heap usage > 85%
+	}
+
+	/**
+	 * Find existing document in database by checksum
+	 */
+	private async findExistingDocumentByChecksum(checksum: string): Promise<SystemDocument | null> {
+		try {
+			return await SystemDocument.findOne({
+				where: {
+					isSystemDocument: true,
+					// Use JSON query to find document with matching checksum
+					metadata: {
+						checksum: checksum
+					}
+				}
+			});
+		} catch (error) {
+			logger.warn(`Error finding document by checksum ${checksum}:`, error);
+			return null;
+		}
 	}
 
 	/**
@@ -975,16 +1288,41 @@ Analyze the content and determine which single category this document belongs to
 				.update(content)
 				.digest('hex');
 
+			// Check both JSON record AND database for existing document
 			const existingRecord = this.processedFiles.get(file);
+			const existingDbDocument = await this.findExistingDocumentByChecksum(checksum);
 
-			if (existingRecord && existingRecord.checksum === checksum) {
+			// Skip if document exists in database with same checksum
+			if (existingDbDocument && existingDbDocument.hasSameContentAs(checksum)) {
+				// Update JSON record to match database
+				this.processedFiles.set(file, {
+					filePath: file,
+					checksum,
+					processedAt: existingDbDocument.createdDate.toISOString(),
+					documentId: existingDbDocument.documentId,
+					systemDocumentId: existingDbDocument.id,
+					status: 'success',
+				});
+
+				results.skipped++;
+				results.details.push({
+					filePath: file,
+					documentId: existingDbDocument.documentId,
+					status: 'skipped',
+				});
+				logger.debug(`[${fileNumber}/${totalFiles}] Skipped ${file} (exists in database with same checksum)`);
+				return;
+			}
+
+			// Skip if JSON record exists with same checksum AND database document exists
+			if (existingRecord && existingRecord.checksum === checksum && existingDbDocument) {
 				results.skipped++;
 				results.details.push({
 					filePath: file,
 					documentId: existingRecord.documentId,
 					status: 'skipped',
 				});
-				logger.debug(`[${fileNumber}/${totalFiles}] Skipped ${file} (unchanged)`);
+				logger.debug(`[${fileNumber}/${totalFiles}] Skipped ${file} (unchanged and exists in database)`);
 				return;
 			}
 
@@ -1065,15 +1403,150 @@ Analyze the content and determine which single category this document belongs to
 				logger.info(
 					`Loaded ${this.processedFiles.size} processed file records`,
 				);
+
+				// Sync JSON records with database to ensure consistency
+				await this.syncProcessedFilesWithDatabase();
+
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
 					logger.info('No previous processed files record found');
+					// Initialize from database if JSON file doesn't exist
+					await this.initializeProcessedFilesFromDatabase();
 				} else {
 					logger.warn('Error reading processed files record:', error);
 				}
 			}
 		} catch (error) {
 			logger.error('Error loading processed files record:', error);
+		}
+	}
+
+	/**
+	 * Sync processed files JSON with database to ensure consistency
+	 */
+	private async syncProcessedFilesWithDatabase(): Promise<void> {
+		try {
+			logger.info('Syncing processed files record with database...');
+			
+			const dbDocuments = await SystemDocument.findAll({
+				where: { isSystemDocument: true }
+			});
+
+			let syncedCount = 0;
+			let removedCount = 0;
+
+			// Create a map of database documents by checksum for quick lookup
+			const dbDocsByChecksum = new Map<string, SystemDocument>();
+			dbDocuments.forEach(doc => {
+				if (doc.metadata.checksum) {
+					dbDocsByChecksum.set(doc.metadata.checksum, doc);
+				}
+			});
+
+			// Check each JSON record against database
+			for (const [filePath, record] of this.processedFiles.entries()) {
+				const dbDoc = dbDocsByChecksum.get(record.checksum);
+				
+				if (!dbDoc) {
+					// Document in JSON but not in database - remove from JSON
+					this.processedFiles.delete(filePath);
+					removedCount++;
+					logger.debug(`Removed stale record for ${filePath} (not in database)`);
+				} else {
+					// Update JSON record with current database info
+					record.systemDocumentId = dbDoc.id;
+					record.documentId = dbDoc.documentId;
+					syncedCount++;
+				}
+			}
+
+			// Add database documents that aren't in JSON
+			for (const dbDoc of dbDocuments) {
+				if (dbDoc.metadata.checksum && dbDoc.metadata.sourceFile) {
+					// Try to find the file path that would match this document
+					const possiblePaths = Array.from(this.processedFiles.keys()).filter(path => 
+						path.includes(dbDoc.metadata.sourceFile!)
+					);
+
+					if (possiblePaths.length === 0) {
+						// Add missing record to JSON
+						const relativePath = this.findRelativePathForDocument(dbDoc);
+						if (relativePath) {
+							this.processedFiles.set(relativePath, {
+								filePath: relativePath,
+								checksum: dbDoc.metadata.checksum,
+								processedAt: dbDoc.createdDate.toISOString(),
+								documentId: dbDoc.documentId,
+								systemDocumentId: dbDoc.id,
+								status: 'success',
+							});
+							syncedCount++;
+						}
+					}
+				}
+			}
+
+			logger.info(`Sync completed: ${syncedCount} records synced, ${removedCount} stale records removed`);
+
+		} catch (error) {
+			logger.error('Error syncing processed files with database:', error);
+		}
+	}
+
+	/**
+	 * Initialize processed files from database when JSON file doesn't exist
+	 */
+	private async initializeProcessedFilesFromDatabase(): Promise<void> {
+		try {
+			logger.info('Initializing processed files record from database...');
+			
+			const dbDocuments = await SystemDocument.findAll({
+				where: { isSystemDocument: true }
+			});
+
+			for (const dbDoc of dbDocuments) {
+				if (dbDoc.metadata.checksum && dbDoc.metadata.sourceFile) {
+					const relativePath = this.findRelativePathForDocument(dbDoc);
+					if (relativePath) {
+						this.processedFiles.set(relativePath, {
+							filePath: relativePath,
+							checksum: dbDoc.metadata.checksum,
+							processedAt: dbDoc.createdDate.toISOString(),
+							documentId: dbDoc.documentId,
+							systemDocumentId: dbDoc.id,
+							status: 'success',
+						});
+					}
+				}
+			}
+
+			logger.info(`Initialized ${this.processedFiles.size} processed file records from database`);
+
+		} catch (error) {
+			logger.error('Error initializing processed files from database:', error);
+		}
+	}
+
+	/**
+	 * Find the relative file path for a database document
+	 */
+	private findRelativePathForDocument(dbDoc: SystemDocument): string | null {
+		try {
+			// If fileReference is already a relative path, use it
+			if (dbDoc.fileReference && !path.isAbsolute(dbDoc.fileReference)) {
+				return dbDoc.fileReference;
+			}
+
+			// Try to construct from sourceFile metadata
+			if (dbDoc.metadata.sourceFile) {
+				// This is a simplified approach - in a real scenario you might need more sophisticated path resolution
+				return dbDoc.metadata.sourceFile;
+			}
+
+			return null;
+		} catch (error) {
+			logger.warn(`Error finding relative path for document ${dbDoc.documentId}:`, error);
+			return null;
 		}
 	}
 

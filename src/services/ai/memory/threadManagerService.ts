@@ -228,6 +228,14 @@ class ThreadManagerService {
 							role: 'assistant',
 							content: assistantContentBlocks,
 						});
+						
+						// Debug logging for tool_use blocks
+						const toolUseBlocks = assistantContentBlocks.filter(block => block.type === 'tool_use');
+						if (toolUseBlocks.length > 0) {
+							logger.debug(
+								`[ThreadManager:${threadId}] Added assistant message ${dbMessage.id} with ${toolUseBlocks.length} tool_use blocks: ${toolUseBlocks.map(b => (b as any).id).join(', ')}`,
+							);
+						}
 					} else {
 						logger.debug(
 							`[ThreadManager:${threadId}] Assistant message ${dbMessage.id} skipped (no text/valid tool_use).`,
@@ -263,38 +271,47 @@ class ThreadManagerService {
 							);
 						}
 
+						// Validate that we only add tool_result blocks for tool_use blocks that were actually added
+						const addedToolUseIds = new Set(parsedDbToolCalls.map(tc => tc.id));
+
 						parsedDbToolCalls.forEach((toolCall) => {
 							const matchingResult = parsedDbToolResults.find(
 								(res) => res.tool_call_id === toolCall.id,
 							);
 
 							if (matchingResult) {
-								// Ensure 'content' for tool_result is a string or array of specific content blocks (text, image)
-								// If matchingResult.output is already a stringified JSON or simple text, it's fine.
-								// If it needs to be a ContentBlock[], it requires more specific handling.
-								// For simplicity, assuming stringified JSON is acceptable for 'content'.
-								toolResultsContentBlocks.push({
-									type: 'tool_result',
-									tool_use_id: matchingResult.tool_call_id,
-									content: matchingResult.output,
-									is_error:
-										matchingResult.is_error === true,
-								});
+								// Only add tool_result if the corresponding tool_use was added
+								if (addedToolUseIds.has(toolCall.id)) {
+									toolResultsContentBlocks.push({
+										type: 'tool_result',
+										tool_use_id: toolCall.id, // Use the tool_use block's id, not the result's tool_call_id
+										content: matchingResult.output,
+										is_error:
+											matchingResult.is_error === true,
+									});
+								} else {
+									logger.warn(
+										`[ThreadManager:${threadId}] Skipping tool_result for ${toolCall.id} because corresponding tool_use was not added`,
+									);
+								}
 							} else {
 								logger.warn(
 									`[ThreadManager:${threadId}] Assistant message ${dbMessage.id}: Tool call '${toolCall.name}' (ID: ${toolCall.id}) has no matching toolResult. Generating error result for API compliance.`,
 								);
-								toolResultsContentBlocks.push({
-									type: 'tool_result',
-									tool_use_id: toolCall.id,
-									content: JSON.stringify({ // Content should be a string or specific blocks
-										success: false,
-										error: `Tool execution result for '${toolCall.name}' (ID: ${toolCall.id}) was not found or an error occurred during previous processing.`,
-										details:
-											'The system could not retrieve the outcome of this tool operation due to an earlier interruption or data inconsistency.',
-									}),
-									is_error: true,
-								});
+								// Only add error result if the corresponding tool_use was added
+								if (addedToolUseIds.has(toolCall.id)) {
+									toolResultsContentBlocks.push({
+										type: 'tool_result',
+										tool_use_id: toolCall.id,
+										content: JSON.stringify({ // Content should be a string or specific blocks
+											success: false,
+											error: `Tool execution result for '${toolCall.name}' (ID: ${toolCall.id}) was not found or an error occurred during previous processing.`,
+											details:
+												'The system could not retrieve the outcome of this tool operation due to an earlier interruption or data inconsistency.',
+										}),
+										is_error: true,
+									});
+								}
 							}
 						});
 
@@ -303,6 +320,11 @@ class ThreadManagerService {
 								role: 'user',
 								content: toolResultsContentBlocks,
 							});
+							
+							// Debug logging for tool_result blocks
+							logger.debug(
+								`[ThreadManager:${threadId}] Added user message with ${toolResultsContentBlocks.length} tool_result blocks: ${toolResultsContentBlocks.map(b => b.tool_use_id).join(', ')}`,
+							);
 						} else {
 							logger.error(
 								`[ThreadManager:${threadId}] CRITICAL: Assistant message ${dbMessage.id} had tool_calls but no tool_result blocks were generated. This indicates a logic flaw.`,
@@ -311,6 +333,9 @@ class ThreadManagerService {
 					}
 				}
 			}
+
+			// --- Validate tool_use/tool_result pairing before token counting ---
+			this.validateToolUsePairing(claudeMessages, threadId);
 
 			// --- Token Counting and Truncation ---
 			let finalHistory: Anthropic.Messages.MessageParam[] = [];
@@ -654,6 +679,43 @@ class ThreadManagerService {
 			count: usageInfo.count,
 			lastUsed: usageInfo.lastUsed,
 		};
+	}
+
+	/**
+	 * Validate that every tool_result has a corresponding tool_use in the previous message
+	 */
+	private validateToolUsePairing(messages: Anthropic.Messages.MessageParam[], threadId: string): void {
+		for (let i = 0; i < messages.length; i++) {
+			const message = messages[i];
+			
+			if (message.role === 'user' && Array.isArray(message.content)) {
+				const toolResultBlocks = message.content.filter(block => block.type === 'tool_result');
+				
+				if (toolResultBlocks.length > 0) {
+					// Check if previous message is assistant with tool_use blocks
+					const prevMessage = i > 0 ? messages[i - 1] : null;
+					
+					if (!prevMessage || prevMessage.role !== 'assistant' || !Array.isArray(prevMessage.content)) {
+						logger.error(
+							`[ThreadManager:${threadId}] VALIDATION ERROR: Found tool_result blocks without preceding assistant message at index ${i}`,
+						);
+						continue;
+					}
+					
+					const toolUseBlocks = prevMessage.content.filter(block => block.type === 'tool_use');
+					const toolUseIds = new Set(toolUseBlocks.map(block => (block as any).id));
+					
+					for (const toolResult of toolResultBlocks) {
+						const toolResultBlock = toolResult as any;
+						if (!toolUseIds.has(toolResultBlock.tool_use_id)) {
+							logger.error(
+								`[ThreadManager:${threadId}] VALIDATION ERROR: tool_result with tool_use_id '${toolResultBlock.tool_use_id}' has no corresponding tool_use block in previous message. Available tool_use IDs: ${Array.from(toolUseIds).join(', ')}`,
+							);
+						}
+					}
+				}
+			}
+		}
 	}
 }
 

@@ -127,6 +127,7 @@ export class KnowledgeGatheringService {
 		knowledgeSources: KnowledgeSource[]; // Structured sources derived from results
 		toolResults: ToolResult[]; // Raw tool results from all iterations
 		knowledgeSummary: string; // Summary extracted from synthesis
+		maxIterationsReached?: boolean; // Flag to indicate if max iterations was reached
 	}> {
 		const requestId = uuidv4().substring(0, 8);
 		const startTime = Date.now();
@@ -141,6 +142,7 @@ export class KnowledgeGatheringService {
 		let synthesizedKnowledge = ''; // Will hold the final synthesized text
 		let currentPhase = MessagePhase.KNOWLEDGE;
 		let knowledgeProgress = 0;
+		let maxIterationsReached = false; // Track if max iterations was reached
 		const MAX_TOOL_CHAIN_ITERATIONS = 10; // Adjusted max iterations for gathering
 
 		try {
@@ -469,9 +471,12 @@ export class KnowledgeGatheringService {
 							// Check iteration limit
 							if (toolChainIteration >= MAX_TOOL_CHAIN_ITERATIONS) {
 								logger.warn(
-									`[${requestId}] Reached max knowledge gathering iterations (${MAX_TOOL_CHAIN_ITERATIONS}). Proceeding to synthesis.`,
+									`[${requestId}] Reached max knowledge gathering iterations (${MAX_TOOL_CHAIN_ITERATIONS}). Stopping with continuation option.`,
 								);
 								shouldContinueToolChain = false;
+								maxIterationsReached = true; // Set the flag
+								
+								logger.info(`[${requestId}] Max iterations reached - user can continue with "continue" command`);
 							}
 						} // end if (shouldContinueToolChain)
 
@@ -658,11 +663,18 @@ export class KnowledgeGatheringService {
 				MessageStatus.FORMING, // Ready for response generation
 			);
 
+			// Add continuation message if max iterations reached
+			if (maxIterationsReached) {
+				const continueMessage = `\n\n---\n**Maximum research iterations reached (${MAX_TOOL_CHAIN_ITERATIONS})**\n\nI've reached the maximum number of research iterations while gathering information for your request. I've collected substantial information so far, but there may be more to explore.\n\n**To continue from where I left off, simply type "continue" in your next message.**`;
+				synthesizedKnowledge += continueMessage;
+			}
+
 			return {
 				gatheredKnowledge: synthesizedKnowledge,
 				knowledgeSources: allKnowledgeSources,
 				toolResults: allToolResults,
 				knowledgeSummary: knowledgeSummary,
+				maxIterationsReached, // Include this flag in the return
 			};
 		} catch (error: any) {
 			logger.error(

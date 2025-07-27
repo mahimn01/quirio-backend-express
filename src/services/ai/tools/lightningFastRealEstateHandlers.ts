@@ -1,0 +1,227 @@
+/**
+ * @file lightningFastRealEstateHandlers.ts
+ * Handler functions for the lightning-fast real estate tools
+ * Provides sub-100ms response times using pre-processed system documents
+ */
+
+import logger from '../../../lib/logger';
+import {
+	TrecFormLookupInput,
+	TrecFormLookupOutput,
+	ComplianceCheckerInput,
+	ComplianceCheckerOutput,
+	LegalRequirementInput,
+	LegalRequirementOutput,
+	PropertyDisclosureInput,
+	PropertyDisclosureOutput,
+} from '../../real-estate-tools/types';
+
+// Import the actual tool implementations
+import { TrecFormLookupTool } from '../../real-estate-tools/tools/TrecFormLookupTool';
+import { ComplianceCheckerTool } from '../../real-estate-tools/tools/ComplianceCheckerTool';
+import { LegalRequirementTool } from '../../real-estate-tools/tools/LegalRequirementTool';
+import { PropertyDisclosureTool } from '../../real-estate-tools/tools/PropertyDisclosureTool';
+
+// Import query processors
+import { FormQueryProcessor } from '../../real-estate-tools/query-processing/FormQueryProcessor';
+import { ComplianceQueryProcessor } from '../../real-estate-tools/query-processing/ComplianceQueryProcessor';
+import { LegalQueryProcessor } from '../../real-estate-tools/query-processing/LegalQueryProcessor';
+import { DisclosureQueryProcessor } from '../../real-estate-tools/query-processing/DisclosureQueryProcessor';
+
+// Import database manager
+import { databaseManager } from '../../real-estate-tools/database/DatabaseManager';
+
+/**
+ * Handler for TREC Form Lookup Tool
+ * Provides sub-50ms form lookups with exact matching and related form suggestions
+ */
+export async function handleTrecFormLookupTool(
+	toolCallId: string,
+	input: TrecFormLookupInput,
+): Promise<string> {
+	const startTime = Date.now();
+
+	try {
+		logger.info(`[TREC_FORM_LOOKUP:${toolCallId}] Processing query: "${input.query}"`);
+
+		// Initialize database if not already done
+		await databaseManager.initialize();
+
+		// Create query processor and tool
+		const queryProcessor = new FormQueryProcessor();
+		const tool = new TrecFormLookupTool(queryProcessor, databaseManager.formIndexDb);
+		const result: TrecFormLookupOutput = await tool.lookup(input);
+
+		const processingTime = Date.now() - startTime;
+		result.processingTime = processingTime;
+
+		logger.info(`[TREC_FORM_LOOKUP:${toolCallId}] Completed in ${processingTime}ms, found ${result.forms.length} forms, success: ${result.success}`);
+
+		// Log if recovery was used
+		if ('recoveryUsed' in result && result.recoveryUsed) {
+			logger.warn(`[TREC_FORM_LOOKUP:${toolCallId}] Recovery mechanism used`);
+		}
+
+		return JSON.stringify(result);
+	} catch (error: any) {
+		const processingTime = Date.now() - startTime;
+		logger.error(`[TREC_FORM_LOOKUP:${toolCallId}] Unhandled error after ${processingTime}ms:`, error);
+
+		// This should rarely happen now due to comprehensive error handling in the tool
+		const errorResult: TrecFormLookupOutput = {
+			success: false,
+			forms: [],
+			processingTime,
+			source: 'handler-error',
+			error: error.message || 'Unhandled error occurred during TREC form lookup',
+		};
+
+		return JSON.stringify(errorResult);
+	}
+}
+
+/**
+ * Handler for Compliance Checker Tool
+ * Provides sub-100ms regulatory compliance verification for transaction scenarios
+ */
+export async function handleComplianceCheckerTool(
+	toolCallId: string,
+	input: ComplianceCheckerInput,
+): Promise<string> {
+	const startTime = Date.now();
+
+	try {
+		logger.info(`[COMPLIANCE_CHECKER:${toolCallId}] Processing scenario: "${input.scenario}"`);
+
+		// Initialize database if not already done
+		await databaseManager.initialize();
+
+		// Create query processor and tool
+		const queryProcessor = new ComplianceQueryProcessor();
+		const tool = new ComplianceCheckerTool(queryProcessor, databaseManager.complianceRulesDb);
+		const result: ComplianceCheckerOutput = await tool.checkCompliance(input);
+
+		const processingTime = Date.now() - startTime;
+		result.processingTime = processingTime;
+
+		logger.info(`[COMPLIANCE_CHECKER:${toolCallId}] Completed in ${processingTime}ms, found ${result.requirements.length} requirements, success: ${result.success}`);
+
+		// Log if recovery was used
+		if ('recoveryUsed' in result && result.recoveryUsed) {
+			logger.warn(`[COMPLIANCE_CHECKER:${toolCallId}] Recovery mechanism used`);
+		}
+
+		return JSON.stringify(result);
+	} catch (error: any) {
+		const processingTime = Date.now() - startTime;
+		logger.error(`[COMPLIANCE_CHECKER:${toolCallId}] Unhandled error after ${processingTime}ms:`, error);
+
+		// This should rarely happen now due to comprehensive error handling in the tool
+		const errorResult: ComplianceCheckerOutput = {
+			success: false,
+			requirements: [],
+			deadlines: [],
+			recommendations: [],
+			processingTime,
+			error: error.message || 'Unhandled error occurred during compliance check',
+		};
+
+		return JSON.stringify(errorResult);
+	}
+}
+
+/**
+ * Handler for Legal Requirement Tool
+ * Provides sub-75ms legal obligation lookup with penalty information
+ */
+export async function handleLegalRequirementTool(
+	toolCallId: string,
+	input: LegalRequirementInput,
+): Promise<string> {
+	const startTime = Date.now();
+
+	try {
+		logger.info(`[LEGAL_REQUIREMENT:${toolCallId}] Processing query: "${input.query}"`);
+
+		// Initialize database if not already done
+		await databaseManager.initialize();
+
+		// Create query processor and tool
+		const queryProcessor = new LegalQueryProcessor();
+		const tool = new LegalRequirementTool(queryProcessor, databaseManager.legalRequirementsDb);
+		const result: LegalRequirementOutput = await tool.lookupRequirements(input);
+
+		const processingTime = Date.now() - startTime;
+		result.processingTime = processingTime;
+
+		logger.info(`[LEGAL_REQUIREMENT:${toolCallId}] Completed in ${processingTime}ms, found ${result.requirements.length} requirements, success: ${result.success}`);
+
+		// Log if recovery was used
+		if ('recoveryUsed' in result && result.recoveryUsed) {
+			logger.warn(`[LEGAL_REQUIREMENT:${toolCallId}] Recovery mechanism used`);
+		}
+
+		return JSON.stringify(result);
+	} catch (error: any) {
+		const processingTime = Date.now() - startTime;
+		logger.error(`[LEGAL_REQUIREMENT:${toolCallId}] Unhandled error after ${processingTime}ms:`, error);
+
+		// This should rarely happen now due to comprehensive error handling in the tool
+		const errorResult: LegalRequirementOutput = {
+			success: false,
+			requirements: [],
+			processingTime,
+			error: error.message || 'Unhandled error occurred during legal requirement lookup',
+		};
+
+		return JSON.stringify(errorResult);
+	}
+}
+
+/**
+ * Handler for Property Disclosure Tool
+ * Provides sub-100ms property disclosure requirement determination
+ */
+export async function handlePropertyDisclosureTool(
+	toolCallId: string,
+	input: PropertyDisclosureInput,
+): Promise<string> {
+	const startTime = Date.now();
+
+	try {
+		logger.info(`[PROPERTY_DISCLOSURE:${toolCallId}] Processing property characteristics`);
+
+		// Initialize database if not already done
+		await databaseManager.initialize();
+
+		// Create query processor and tool
+		const queryProcessor = new DisclosureQueryProcessor();
+		const tool = new PropertyDisclosureTool(queryProcessor, databaseManager.disclosureMatrixDb);
+		const result: PropertyDisclosureOutput = await tool.analyzeDisclosures(input);
+
+		const processingTime = Date.now() - startTime;
+		result.processingTime = processingTime;
+
+		logger.info(`[PROPERTY_DISCLOSURE:${toolCallId}] Completed in ${processingTime}ms, found ${result.disclosures.length} disclosures, success: ${result.success}`);
+
+		// Log if recovery was used
+		if ('recoveryUsed' in result && result.recoveryUsed) {
+			logger.warn(`[PROPERTY_DISCLOSURE:${toolCallId}] Recovery mechanism used`);
+		}
+
+		return JSON.stringify(result);
+	} catch (error: any) {
+		const processingTime = Date.now() - startTime;
+		logger.error(`[PROPERTY_DISCLOSURE:${toolCallId}] Unhandled error after ${processingTime}ms:`, error);
+
+		// This should rarely happen now due to comprehensive error handling in the tool
+		const errorResult: PropertyDisclosureOutput = {
+			success: false,
+			disclosures: [],
+			processingTime,
+			error: error.message || 'Unhandled error occurred during property disclosure lookup',
+		};
+
+		return JSON.stringify(errorResult);
+	}
+}

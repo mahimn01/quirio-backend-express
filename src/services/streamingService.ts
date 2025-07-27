@@ -3245,33 +3245,44 @@ class StreamingService extends EventEmitter {
 			logger.warn(`[STREAM ERROR] Could not retrieve user ID for message ${messageId}: ${userLookupError}`);
 		}
 
-		// Classify error using AI error handler for proper classification
-		const aiError = aiErrorHandler.classifyError(error, {
-			requestId: stream?.currentRequestId || `stream_${Date.now()}`,
-			userId: userId,
-			operation: `message_streaming_${phase?.toLowerCase() || 'unknown'}`,
-			attemptCount: 1,
-			originalError: error,
-			additionalData: {
-				messageId,
-				chatId,
-				phase: phase || 'Unknown',
-				streamingContext: {
-					hasPartialText: !!stream?.text,
-					hasThinkingContent: !!stream?.thinkingContent,
-					thinkingProgress: stream?.thinkingProgress
+		// Check if error already has a classified aiError (from claudeService)
+		let aiError: any;
+		if (error && typeof error === 'object' && error.aiError) {
+			// Use the pre-classified aiError from claudeService
+			aiError = error.aiError;
+			logger.debug(`[STREAM ERROR] Using pre-classified aiError from claudeService: ${aiError.type}/${aiError.code}`);
+		} else {
+			// Classify error using AI error handler for proper classification
+			aiError = aiErrorHandler.classifyError(error, {
+				requestId: stream?.currentRequestId || `stream_${Date.now()}`,
+				userId: userId,
+				operation: `message_streaming_${phase?.toLowerCase() || 'unknown'}`,
+				attemptCount: 1,
+				originalError: error,
+				additionalData: {
+					messageId,
+					chatId,
+					phase: phase || 'Unknown',
+					streamingContext: {
+						hasPartialText: !!stream?.text,
+						hasThinkingContent: !!stream?.thinkingContent,
+						thinkingProgress: stream?.thinkingProgress
+					}
 				}
-			}
-		});
+			});
+			logger.debug(`[STREAM ERROR] Classified error as: ${aiError.type}/${aiError.code}`);
+		}
 
-		// Handle the error with proper logging and context tracking
-		await aiErrorHandler.handleError(aiError, {
-			userId: userId,
-			operation: `message_streaming_${phase?.toLowerCase() || 'unknown'}`,
-			attemptCount: 1,
-			originalError: error,
-			additionalData: { messageId, chatId, phase }
-		});
+		// Handle the error with proper logging and context tracking (only if not already handled)
+		if (!error.aiError) {
+			await aiErrorHandler.handleError(aiError, {
+				userId: userId,
+				operation: `message_streaming_${phase?.toLowerCase() || 'unknown'}`,
+				attemptCount: 1,
+				originalError: error,
+				additionalData: { messageId, chatId, phase }
+			});
+		}
 
 		// Use AI error handler's user message
 		const userFriendlyMessage = aiError.userMessage;
@@ -3299,7 +3310,9 @@ class StreamingService extends EventEmitter {
 			const stream = this.activeStreams.get(messageId);
 
 			// Send structured AI error to WebSocket service for proper frontend handling
-			websocketService.handleAIError(chatId, messageId, aiError, {
+			// Mark as already handled to avoid double-classification
+			const errorForWebSocket = { ...aiError, alreadyHandled: true };
+			websocketService.handleAIError(chatId, messageId, errorForWebSocket, {
 				userId: userId,
 				operation: `message_streaming_${phase?.toLowerCase() || 'unknown'}`,
 				attemptCount: 1

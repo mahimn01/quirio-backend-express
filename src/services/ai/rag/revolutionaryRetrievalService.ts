@@ -102,11 +102,6 @@ class RevolutionaryRetrievalService {
 		componentPerformance: new Map<string, number[]>()
 	};
 
-	constructor() {
-		logger.info('🚀 Revolutionary Enhanced Retrieval Service initialized');
-		logger.info('🎯 System ready to deliver 100x RAG performance improvement');
-	}
-
 	/**
 	 * Main retrieval method - The revolutionary entry point
 	 * Orchestrates all advanced components for maximum performance and relevance

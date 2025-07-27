@@ -46,11 +46,14 @@ interface KnowledgeResult {
 	knowledgeSources: KnowledgeSource[];
 	toolResults: ToolResult[]; // Results from the KG phase
 	knowledgeSummary: string;
+	maxIterationsReached?: boolean; // Flag to indicate if max iterations was reached
 }
 interface HomeResult {
 	properties: PropertyDetail[];
 	toolResults: ToolResult[]; // Results from the HG phase
 	error?: string;
+	maxIterationsReached?: boolean; // Flag to indicate if max iterations was reached
+	continueMessage?: string; // Message to show user about continuing
 }
 
 interface StructuredResults {
@@ -932,9 +935,22 @@ export class responseGeneratorService {
 					// Check if we've hit the iteration limit
 					if (toolChainIteration >= MAX_TOOL_CHAIN_ITERATIONS) {
 						logger.warn(
-							`[${requestId}] Reached max tool iterations (${MAX_TOOL_CHAIN_ITERATIONS}). Finalizing.`,
+							`[${requestId}] Reached max tool iterations (${MAX_TOOL_CHAIN_ITERATIONS}). Stopping with continuation option.`,
 						);
 						shouldContinueToolChain = false;
+						
+						// Add continuation message to the response
+						const continueMessage = `\n\n---\n**Maximum iterations reached (${MAX_TOOL_CHAIN_ITERATIONS})**\n\nI've reached the maximum number of processing iterations while working on your request. I've made significant progress, but there may be more to explore.\n\n**To continue from where I left off, simply type "continue" in your next message.**`;
+						
+						// Append this message to the last response text
+						if (lastResponseText) {
+							lastResponseText += continueMessage;
+						} else {
+							// If no response text yet, create a standalone message
+							lastResponseText = `I've been working on your request and reached the maximum number of processing iterations (${MAX_TOOL_CHAIN_ITERATIONS}). I've made significant progress, but there may be more to explore.\n\n**To continue from where I left off, simply type "continue" in your next message.**`;
+						}
+						
+						logger.info(`[${requestId}] Max iterations reached - user can continue with "continue" command`);
 					}
 					// Otherwise, the loop continues naturally
 				} else {
@@ -947,6 +963,23 @@ export class responseGeneratorService {
 			} // End of while loop
 
 			// --- MODIFICATION END: Tool Chain Processing ---
+
+			// Add home gathering continue message if max iterations reached
+			if (homeResult?.maxIterationsReached && homeResult?.continueMessage) {
+				const homeIterationsMessage = `\n\n---\n**Property search iterations limit reached**\n\n${homeResult.continueMessage}`;
+				if (lastResponseText) {
+					lastResponseText += homeIterationsMessage;
+				} else {
+					lastResponseText = homeResult.continueMessage;
+				}
+				logger.info(`[${requestId}] Added home gathering max iterations message to response`);
+			}
+
+			// Add knowledge gathering continue message if max iterations reached
+			if (knowledgeResult?.maxIterationsReached) {
+				// The continue message is already included in gatheredKnowledge, so no need to add it again
+				logger.info(`[${requestId}] Knowledge gathering max iterations reached - message already included in response`);
+			}
 
 			// --- Finalization Step (AFTER the loop) ---
 			const totalDuration = Date.now() - startTime;

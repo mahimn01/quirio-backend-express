@@ -113,7 +113,7 @@ export class AIErrorHandler {
     if (this.isRateLimitError(normalizedError)) {
       return this.createAIError({
         type: AIErrorType.RATE_LIMIT,
-        code: normalizedError.status === 429 ? AIErrorCode.GLOBAL_RATE_LIMIT_EXCEEDED : AIErrorCode.USER_RATE_LIMIT_EXCEEDED,
+        code: normalizedError.status === 429 ? AIErrorCode.USER_RATE_LIMIT_EXCEEDED : AIErrorCode.GLOBAL_RATE_LIMIT_EXCEEDED,
         message: error.message || 'Rate limit exceeded',
         retryable: true,
         retryAfter: this.extractRetryAfter(error),
@@ -151,7 +151,7 @@ export class AIErrorHandler {
     }
 
     // Tool iteration errors
-    if (this.isServiceOverloadError(normalizedError)) {
+    if (this.isToolIterationError(normalizedError)) {
       return this.createAIError({
         type: AIErrorType.TOOL_ITERATIONS,
         code: AIErrorCode.MAX_TOOL_ITERATIONS,
@@ -164,7 +164,7 @@ export class AIErrorHandler {
     }
 
     // Network errors
-    if (this.isServiceOverloadError(normalizedError)) {
+    if (this.isNetworkError(normalizedError)) {
       return this.createAIError({
         type: AIErrorType.NETWORK_ERROR,
         code: this.getNetworkErrorCode(error),
@@ -178,7 +178,7 @@ export class AIErrorHandler {
     }
 
     // Authentication errors
-    if (this.isServiceOverloadError(normalizedError)) {
+    if (this.isAuthenticationError(normalizedError)) {
       return this.createAIError({
         type: AIErrorType.AUTHENTICATION,
         code: this.getAuthErrorCode(error),
@@ -348,7 +348,10 @@ export class AIErrorHandler {
   private isRateLimitError(normalizedError: ReturnType<typeof this.getNormalizedError>): boolean {
     return normalizedError.status === 429 ||
       normalizedError.type.includes('rate_limit') ||
-      normalizedError.message.includes('rate limit');
+      normalizedError.message.includes('rate limit') ||
+      normalizedError.message.includes('request limit') ||
+      normalizedError.message.includes('reached your request limit') ||
+      (normalizedError.details && normalizedError.details.name === 'RateLimitError');
   }
 
   private isContextLimitError(normalizedError: ReturnType<typeof this.getNormalizedError>): boolean {
@@ -417,6 +420,19 @@ export class AIErrorHandler {
     }
     if (error?.retryAfter) {
       return error.retryAfter;
+    }
+    // Check in cause for RateLimitError
+    if (error?.cause?.retryAfter) {
+      return error.cause.retryAfter;
+    }
+    // Check in nested error structures
+    if (error?.error?.retryAfter) {
+      return error.error.retryAfter;
+    }
+    // Try to parse from message (like "wait 52 seconds")
+    const retryMatch = error?.message?.match(/wait (\d+) seconds?/i);
+    if (retryMatch) {
+      return parseInt(retryMatch[1], 10);
     }
     return undefined;
   }
@@ -539,19 +555,33 @@ export class AIErrorHandler {
       return { type: 'unknown', message: 'An unknown error occurred', status: undefined, details: null };
     }
 
+    // Handle rate limit errors with cause structure (from your logs)
+    if (error.cause && error.cause.name === 'RateLimitError') {
+      normalizedType = 'rate_limit';
+      normalizedMessage = error.message || 'Rate limit exceeded';
+      normalizedStatus = 429;
+      normalizedDetails = error.cause;
+    }
     // Handle nested AI service errors (like the one in your log)
-    if (error.error && typeof error.error === 'object') {
+    else if (error.error && typeof error.error === 'object') {
       normalizedType = error.error.type || '';
       normalizedMessage = error.error.message || error.message || '';
       normalizedDetails = error.error.details || null;
-    } else {
+      normalizedStatus = error.status || error.error.status;
+    } 
+    // Handle direct rate limit errors
+    else if (error.name === 'RateLimitError' || error.type === 'rate_limit' || error.status === 429) {
+      normalizedType = 'rate_limit';
+      normalizedMessage = error.message || 'Rate limit exceeded';
+      normalizedStatus = 429;
+      normalizedDetails = error;
+    }
+    else {
       // Handle flatter error objects
       normalizedType = error.type || error.code || '';
       normalizedMessage = error.message || '';
+      normalizedStatus = error.status;
     }
-
-    // Extract status if available
-    normalizedStatus = error.status;
 
     return {
       type: normalizedType.toLowerCase(),

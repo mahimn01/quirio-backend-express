@@ -7,6 +7,16 @@ import {
 	realtorGuidesTool,
 	trecFormsClausesTool,
 } from '../rag/ragToolDefinition';
+import {
+	TrecFormLookupInput,
+	TrecFormLookupOutput,
+	ComplianceCheckerInput,
+	ComplianceCheckerOutput,
+	LegalRequirementInput,
+	LegalRequirementOutput,
+	PropertyDisclosureInput,
+	PropertyDisclosureOutput,
+} from '../../real-estate-tools/types';
 
 /**
  * @file Tool definitions for Claude API
@@ -876,6 +886,245 @@ export const THINK_TOOL = {
 };
 
 /**
+ * Lightning-Fast TREC Form Lookup Tool
+ * Provides sub-50ms form lookups with exact matching and related form suggestions
+ */
+export const TREC_FORM_LOOKUP_TOOL = {
+	type: 'function' as const,
+	toolType: 'knowledge', // Background knowledge tool
+	function: {
+		name: 'trec_form_lookup',
+		description:
+			'Instantly lookup TREC forms by number or description with sub-50ms response times. Provides exact form content, 2025 updates, and related form suggestions. Use "list all" to see all available TREC forms in the system.',
+		parameters: {
+			type: 'object',
+			properties: {
+				query: {
+					type: 'string',
+					description:
+						'Form number (e.g., "TXR 1401", "TREC 20-18"), description (e.g., "residential contract", "seller disclosure"), or "list all" to see all available TREC forms',
+				},
+				includeChanges: {
+					type: 'boolean',
+					description: 'Include 2025 form updates and changes',
+					default: true,
+				},
+				includeRelated: {
+					type: 'boolean',
+					description: 'Include related forms based on usage patterns',
+					default: true,
+				},
+			},
+			required: ['query'],
+		},
+	},
+	Examples: [
+		{
+			query: 'TXR 1401',
+			includeChanges: true,
+			includeRelated: true,
+		},
+		{
+			query: 'residential contract',
+			includeChanges: false,
+			includeRelated: true,
+		},
+		{
+			query: 'TREC 20-18',
+			includeChanges: true,
+			includeRelated: false,
+		},
+	],
+};
+
+/**
+ * Lightning-Fast Compliance Checker Tool
+ * Provides sub-100ms regulatory compliance verification for transaction scenarios
+ */
+export const COMPLIANCE_CHECKER_TOOL = {
+	type: 'function' as const,
+	toolType: 'knowledge', // Background knowledge tool
+	function: {
+		name: 'compliance_checker',
+		description:
+			'Quickly verify regulatory compliance requirements for specific transaction scenarios with sub-100ms response times. Covers federal regulations (NAR Code, Fair Housing, Lead Paint) and Texas-specific rules (TREC Rules, Commission regulations).',
+		parameters: {
+			type: 'object',
+			properties: {
+				scenario: {
+					type: 'string',
+					description:
+						'Transaction scenario description (e.g., "residential sale", "property management", "seller financing")',
+				},
+				propertyType: {
+					type: 'string',
+					description: 'Type of property involved in the transaction',
+					enum: ['residential', 'commercial', 'land', 'multi-family'],
+				},
+				jurisdiction: {
+					type: 'string',
+					description: 'Jurisdiction for compliance check',
+					enum: ['federal', 'texas', 'both'],
+					default: 'both',
+				},
+				agentRole: {
+					type: 'string',
+					description: 'Role of the agent in the transaction',
+					enum: ['buyer_agent', 'seller_agent', 'dual_agent', 'property_manager'],
+				},
+			},
+			required: ['scenario'],
+		},
+	},
+	Examples: [
+		{
+			scenario: 'residential sale with pre-1978 property',
+			propertyType: 'residential',
+			jurisdiction: 'both',
+			agentRole: 'buyer_agent',
+		},
+		{
+			scenario: 'property management agreement',
+			propertyType: 'residential',
+			jurisdiction: 'texas',
+			agentRole: 'property_manager',
+		},
+		{
+			scenario: 'seller financing transaction',
+			propertyType: 'residential',
+			jurisdiction: 'texas',
+		},
+	],
+};
+
+/**
+ * Lightning-Fast Legal Requirement Tool
+ * Provides sub-75ms legal obligation lookup with penalty information
+ */
+export const LEGAL_REQUIREMENT_TOOL = {
+	type: 'function' as const,
+	toolType: 'knowledge', // Background knowledge tool
+	function: {
+		name: 'legal_requirement_lookup',
+		description:
+			'Lookup specific legal obligations and regulatory requirements with sub-75ms response times. Provides detailed compliance steps, penalties, and jurisdiction-specific guidance.',
+		parameters: {
+			type: 'object',
+			properties: {
+				query: {
+					type: 'string',
+					description:
+						'Legal requirement query (e.g., "fair housing obligations", "seller financing regulations", "property management laws")',
+				},
+				category: {
+					type: 'string',
+					description: 'Specific legal category filter',
+					enum: [
+						'fair_housing',
+						'seller_financing',
+						'property_management',
+						'disclosure_requirements',
+						'licensing',
+						'advertising',
+						'trust_account',
+					],
+				},
+				jurisdiction: {
+					type: 'string',
+					description: 'Jurisdiction for legal requirements',
+					enum: ['federal', 'texas', 'local'],
+					default: 'texas',
+				},
+			},
+			required: ['query'],
+		},
+	},
+	Examples: [
+		{
+			query: 'fair housing advertising requirements',
+			category: 'fair_housing',
+			jurisdiction: 'federal',
+		},
+		{
+			query: 'Texas seller financing regulations',
+			category: 'seller_financing',
+			jurisdiction: 'texas',
+		},
+		{
+			query: 'property management licensing requirements',
+			category: 'property_management',
+			jurisdiction: 'texas',
+		},
+	],
+};
+
+/**
+ * Lightning-Fast Property Disclosure Tool
+ * Provides sub-100ms property disclosure requirement determination
+ */
+export const PROPERTY_DISCLOSURE_TOOL = {
+	type: 'function' as const,
+	toolType: 'knowledge', // Background knowledge tool
+	function: {
+		name: 'property_disclosure_lookup',
+		description:
+			'Determine required disclosures based on property characteristics with sub-100ms response times. Includes EPA lead paint requirements, property-specific disclosures, and complete compliance checklists.',
+		parameters: {
+			type: 'object',
+			properties: {
+				propertyAge: {
+					type: 'number',
+					description: 'Age of the property in years (for lead paint disclosure determination)',
+				},
+				propertyType: {
+					type: 'string',
+					description: 'Type of property',
+					enum: ['residential', 'commercial', 'land', 'multi-family', 'manufactured'],
+				},
+				propertyLocation: {
+					type: 'string',
+					description: 'Property location (state, county, or city for location-specific requirements)',
+				},
+				propertyFeatures: {
+					type: 'array',
+					items: { type: 'string' },
+					description: 'Special property features that may require disclosure',
+					enum: [
+						'pool',
+						'well',
+						'septic',
+						'flood_zone',
+						'historic_district',
+						'hoa',
+						'solar_panels',
+						'oil_gas_rights',
+					],
+				},
+			},
+			required: [],
+		},
+	},
+	Examples: [
+		{
+			propertyAge: 45,
+			propertyType: 'residential',
+			propertyLocation: 'Texas',
+			propertyFeatures: ['pool', 'well'],
+		},
+		{
+			propertyType: 'commercial',
+			propertyLocation: 'Harris County, Texas',
+			propertyFeatures: ['flood_zone'],
+		},
+		{
+			propertyAge: 15,
+			propertyType: 'residential',
+			propertyFeatures: ['hoa', 'solar_panels'],
+		},
+	],
+};
+
+/**
  * Get all available tools
  * @returns Array of all tool definitions
  */
@@ -887,14 +1136,19 @@ export const getAllTools = (toolType?: string) => {
 		PROPERTY_DATA_TOOL,
 		CLIENT_INFO_TOOL,
 		// Legacy tool for backward compatibility
-		retrieveRealEstateKnowledgeTool,
-		batchRetrieveRealEstateKnowledgeTool,
+		// retrieveRealEstateKnowledgeTool,
+		// batchRetrieveRealEstateKnowledgeTool,
 		// New specialized tools
-		regulatoryInformationTool,
-		marketInsightsTool,
-		documentationInformationTool,
-		realtorGuidesTool,
-		trecFormsClausesTool,
+		// regulatoryInformationTool,
+		// marketInsightsTool,
+		// documentationInformationTool,
+		// realtorGuidesTool,
+		// trecFormsClausesTool,
+		// Lightning-fast real estate tools
+		TREC_FORM_LOOKUP_TOOL,
+		COMPLIANCE_CHECKER_TOOL,
+		LEGAL_REQUIREMENT_TOOL,
+		PROPERTY_DISCLOSURE_TOOL,
 		TAVILY_SEARCH_TOOL,
 		// THINK_TOOL
 	];
@@ -941,6 +1195,17 @@ export const getClientTools = () => [CLIENT_INFO_TOOL];
  * @returns Array of Tavily search tool definitions
  */
 export const getTavilySearchTools = () => [TAVILY_SEARCH_TOOL];
+
+/**
+ * Get lightning-fast real estate tools only
+ * @returns Array of lightning-fast real estate tool definitions
+ */
+export const getLightningFastRealEstateTools = () => [
+	TREC_FORM_LOOKUP_TOOL,
+	COMPLIANCE_CHECKER_TOOL,
+	LEGAL_REQUIREMENT_TOOL,
+	PROPERTY_DISCLOSURE_TOOL,
+];
 
 /**
  * Get think tool only

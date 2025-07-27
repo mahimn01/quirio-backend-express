@@ -29,7 +29,7 @@ describe('AIErrorHandler', () => {
       const aiError = errorHandler.classifyError(rateLimitError, { userId: 'user123' });
 
       expect(aiError.type).toBe(AIErrorType.RATE_LIMIT);
-      expect(aiError.code).toBe(AIErrorCode.GLOBAL_RATE_LIMIT_EXCEEDED);
+      expect(aiError.code).toBe(AIErrorCode.USER_RATE_LIMIT_EXCEEDED);
       expect(aiError.retryable).toBe(true);
       expect(aiError.userId).toBe('user123');
     });
