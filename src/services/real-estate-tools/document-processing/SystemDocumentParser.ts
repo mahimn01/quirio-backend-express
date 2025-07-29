@@ -378,16 +378,33 @@ export class SystemDocumentParser {
 
   /**
    * Extract TREC forms from a document
+   * 
+   * FIXED: Now properly extracts actual form numbers (TXR 1401, TREC 20-18) 
+   * instead of generating generic DOC- prefixed IDs
    */
   private async extractTrecFormsFromDocument(doc: SystemDocument): Promise<FormIndex[]> {
     const forms: FormIndex[] = [];
     const content = doc.content;
+    const filename = doc.filename;
 
-    // Extract form numbers using regex patterns
+    // First, try to extract form number from filename (most reliable)
+    const filenameFormNumber = this.extractFormNumberFromFilename(filename);
+    if (filenameFormNumber) {
+      const formIndex = await this.createFormIndex(filenameFormNumber, doc, content);
+      if (formIndex) {
+        forms.push(formIndex);
+        return forms; // Return early if we found it in filename
+      }
+    }
+
+    // Extract form numbers using regex patterns from content
     const formNumberPatterns = [
-      /(?:TREC|TXR)\s*(?:No\.)?\s*(\d+-\d+)/gi,
-      /Form\s+(?:TREC|TXR)\s*(\d+-\d+)/gi,
-      /(?:TREC|TXR)\s+Form\s+(\d+-\d+)/gi
+      /(?:TREC|TXR)\s*(?:No\.?)?\s*(\d+-\d+)/gi,  // TREC 20-18, TXR 20-18
+      /(?:TREC|TXR)\s*(?:No\.?)?\s*(\d{4})/gi,    // TXR 1401, TREC 1401
+      /Form\s+(?:TREC|TXR)\s*(\d+-\d+)/gi,        // Form TREC 20-18
+      /Form\s+(?:TREC|TXR)\s*(\d{4})/gi,          // Form TXR 1401
+      /(?:TREC|TXR)\s+Form\s+(\d+-\d+)/gi,        // TREC Form 20-18
+      /(?:TREC|TXR)\s+Form\s+(\d{4})/gi           // TXR Form 1401
     ];
 
     const foundForms = new Set<string>();
@@ -419,6 +436,60 @@ export class SystemDocumentParser {
   }
 
   /**
+   * Extract form number from filename
+   */
+  private extractFormNumberFromFilename(filename: string): string | null {
+    // Handle TXR forms like "TXR 1401.pdf", "TXR1401.pdf"
+    const txrMatch = filename.match(/TXR\s*(\d{4})/i);
+    if (txrMatch) {
+      return txrMatch[1]; // Return just the number part
+    }
+
+    // Handle TREC forms like "TREC 20-18.pdf", "20-18 draft.pdf"
+    const trecMatch = filename.match(/(?:TREC\s*)?(\d+-\d+)/i);
+    if (trecMatch) {
+      return trecMatch[1]; // Return just the number part
+    }
+
+    // Handle other form patterns
+    const formMatch = filename.match(/Form\s*(?:No\.?\s*)?(\d+(?:-\d+)?)/i);
+    if (formMatch) {
+      return formMatch[1];
+    }
+
+    return null;
+  }
+
+  /**
+   * More flexible form number extraction for edge cases
+   */
+  private extractFormNumberFlexible(filename: string): string | null {
+    // Try to find any 4-digit number that could be a TXR form
+    const fourDigitMatch = filename.match(/(\d{4})/);
+    if (fourDigitMatch) {
+      const number = fourDigitMatch[1];
+      // Common TXR form number ranges
+      if (number >= '1100' && number <= '1999') {
+        return number;
+      }
+    }
+
+    // Try to find dash-separated numbers for TREC forms
+    const dashMatch = filename.match(/(\d{1,2}-\d{1,2})/);
+    if (dashMatch) {
+      return dashMatch[1];
+    }
+
+    // Look for "Form No" patterns
+    const formNoMatch = filename.match(/Form\s*No\.?\s*(\d+(?:-\d+)?)/i);
+    if (formNoMatch) {
+      return formNoMatch[1];
+    }
+
+    return null;
+  }
+
+  /**
    * Create a FormIndex from extracted form information
    */
   private async createFormIndex(formNumber: string, doc: SystemDocument, content: string): Promise<FormIndex | null> {
@@ -429,9 +500,17 @@ export class SystemDocumentParser {
       const usedFor = this.extractUsedFor(content, title);
       const relatedForms = this.extractRelatedForms(content, formNumber);
 
+      // Determine if this is a TXR or TREC form based on filename and content
+      const isTxrForm = doc.filename.toLowerCase().includes('txr') || 
+                       content.toLowerCase().includes('txr') ||
+                       /^\d{4}$/.test(formNumber); // 4-digit numbers are typically TXR
+      
+      const formPrefix = isTxrForm ? 'TXR' : 'TREC';
+      const fullFormNumber = `${formPrefix} ${formNumber}`;
+
       return {
-        formNumber: `TREC ${formNumber}`,
-        title: title || `TREC Form ${formNumber}`,
+        formNumber: fullFormNumber,
+        title: title || `${formPrefix} Form ${formNumber}`,
         purpose: purpose || 'Real estate form',
         usedFor,
         effectiveDate: doc.metadata.effectiveDate,
@@ -454,12 +533,18 @@ export class SystemDocumentParser {
    */
   private async createGenericFormIndex(doc: SystemDocument, content: string): Promise<FormIndex | null> {
     try {
+      // Try one more time to extract form number from filename with more flexible patterns
+      const flexibleFormNumber = this.extractFormNumberFlexible(doc.filename);
+      if (flexibleFormNumber) {
+        return this.createFormIndex(flexibleFormNumber, doc, content);
+      }
+
       const title = this.extractFormTitle(content) || doc.filename;
       const purpose = this.extractFormPurpose(content);
       const keywords = this.extractKeywords(content);
       const usedFor = this.extractUsedFor(content, title);
 
-      // Generate a form number based on document ID
+      // Only create generic DOC- forms as last resort
       const formNumber = `DOC-${doc.id.substring(0, 8)}`;
 
       return {

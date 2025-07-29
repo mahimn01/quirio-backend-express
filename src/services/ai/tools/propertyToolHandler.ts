@@ -9,6 +9,8 @@
 
 import logger from '../../../lib/logger';
 import propertySearchService from '../../property/propertySearchService';
+
+const LOCATION_ERROR_MESSAGE = 'Could not determine location. Please provide location by: 1) Including city and state parameters (e.g., city: "Austin", state: "TX"), 2) Referencing a property attachment with attachmentIndex, or 3) Including location in your query text (e.g., "Austin, TX" or "in Austin Texas").';
 import type { MessageAttachment } from '../../../models/message.model';
 import { isListingAttachment } from '../types';
 import type {
@@ -70,6 +72,8 @@ function extractLocation(
 ): Location | undefined {
 	let location: Location = { city: '', state: '' };
 
+	logger.info(`Attempting to extract location from args: ${JSON.stringify(args)}, attachments: ${attachments.length}, text: "${text.substring(0, 100)}..."`);
+
 	// First try to get location from attachments if specified
 	if (
 		args.attachmentIndex !== undefined &&
@@ -87,6 +91,8 @@ function extractLocation(
 				`Using location from attachment: ${location.city}, ${location.state}`,
 			);
 			return location;
+		} else {
+			logger.warn(`Attachment at index ${args.attachmentIndex} does not contain valid house data`);
 		}
 	}
 
@@ -106,20 +112,30 @@ function extractLocation(
 
 	// Try to extract from user query text
 	if (text) {
-		// Fallback to simple pattern matching
-		const cityStatePattern =
-			/\b([A-Z][a-z]+(?:[\s-][A-Z][a-z]+)*),\s*([A-Z]{2})\b/;
-		const match = text.match(cityStatePattern);
+		// Enhanced pattern matching - more flexible patterns
+		const patterns = [
+			// Standard "City, ST" format
+			/\b([A-Z][a-z]+(?:[\s-][A-Z][a-z]+)*),\s*([A-Z]{2})\b/,
+			// "City ST" format (without comma)
+			/\b([A-Z][a-z]+(?:[\s-][A-Z][a-z]+)*)\s+([A-Z]{2})\b/,
+			// "in City, State" format
+			/\bin\s+([A-Z][a-z]+(?:[\s-][A-Z][a-z]+)*),?\s*([A-Z]{2})\b/i,
+			// "City State" format (case insensitive)
+			/\b([A-Z][a-z]+(?:[\s-][A-Z][a-z]+)*)\s+([A-Z]{2})\b/i,
+		];
 
-		if (match) {
-			location = {
-				city: match[1],
-				state: match[2],
-			};
-			logger.info(
-				`Extracted location from pattern match: ${location.city}, ${location.state}`,
-			);
-			return location;
+		for (const pattern of patterns) {
+			const match = text.match(pattern);
+			if (match) {
+				location = {
+					city: match[1].trim(),
+					state: match[2].toUpperCase(),
+				};
+				logger.info(
+					`Extracted location from pattern match: ${location.city}, ${location.state}`,
+				);
+				return location;
+			}
 		}
 
 		// Try some common cities/states as fallback
@@ -155,6 +171,7 @@ function extractLocation(
 
 	// Return undefined if location is invalid
 	if (!location.city || !location.state) {
+		logger.warn(`Could not extract location: city="${location.city}", state="${location.state}"`);
 		return undefined;
 	}
 
@@ -459,7 +476,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_recently_sold': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				const months = args.options?.recentMonths || 6;
 				properties =
@@ -483,7 +500,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_active_listings': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				let priceRange: PriceRange | undefined;
 				if (
@@ -662,7 +679,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'search_by_owner_property_count': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				const minCount = args.minPropertyCount ?? 1;
 				const maxCount = args.maxPropertyCount ?? 100;
@@ -703,7 +720,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'search_by_mls': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				const mlsCriteria: any = {};
 				if (
@@ -765,7 +782,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_recent_listings': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				const maxDaysOnMarket = args.maxDaysOnMarket ?? 7;
 				properties = await propertySearchService.getRecentListings(
@@ -802,7 +819,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_pre_foreclosures': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				properties = await propertySearchService.getPreForeclosures(
 					location,
@@ -843,7 +860,7 @@ async function handlePropertyDataToolCall(
 					);
 				}
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				const startDate = new Date(args.startDate);
 				const endDate = new Date(args.endDate);
@@ -890,7 +907,7 @@ async function handlePropertyDataToolCall(
 					);
 				}
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				const startDate = new Date(args.startDate);
 				const endDate = new Date(args.endDate);
@@ -932,7 +949,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_vacant_properties': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				properties = await propertySearchService.getVacantProperties(
 					location,
@@ -968,7 +985,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_not_vacant_not_owner_occupied': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				properties =
 					await propertySearchService.getNotVacantNotOwnerOccupiedProperties(
@@ -1005,7 +1022,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_residential_vacant_land': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				properties =
 					await propertySearchService.getResidentialVacantLandProperties(
@@ -1052,7 +1069,7 @@ async function handlePropertyDataToolCall(
 					);
 				}
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				properties =
 					await propertySearchService.getPropertiesWithSpecificLoanTypes(
@@ -1099,7 +1116,7 @@ async function handlePropertyDataToolCall(
 					);
 				}
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				properties =
 					await propertySearchService.getOffMarketPropertiesWithSpecificLoanTypes(
@@ -1137,7 +1154,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_single_family_properties': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				properties =
 					await propertySearchService.getSingleFamilyProperties(
@@ -1174,7 +1191,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_multi_family_properties': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				properties =
 					await propertySearchService.getMultiFamilyProperties(
@@ -1211,7 +1228,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_off_market_subject_to_properties': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				const maxInterestRate = args.maxInterestRate || 3;
 				properties =
@@ -1250,7 +1267,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_on_market_long_listing_properties': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				const minDaysOnMarket = args.minDaysOnMarket || 90;
 				const maxInterestRate = args.maxInterestRate || 3;
@@ -1292,7 +1309,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_vacant_pre_foreclosures': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				properties =
 					await propertySearchService.getVacantPreForeclosures(
@@ -1329,7 +1346,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_older_pre_foreclosures': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				const maxYearBuilt = args.maxYearBuilt || 1990;
 				const maxRecordingDate = args.endDate
@@ -1373,7 +1390,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_small_vacant_properties': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				const maxYearBuilt = args.maxYearBuilt || 1990;
 				const maxSqFt = args.maxSquareFeet || 1200;
@@ -1422,7 +1439,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_mid_range_vacant_properties': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				const minBedrooms = args.minBedrooms || 3;
 				const minBathrooms = args.minBathrooms || 2;
@@ -1466,7 +1483,7 @@ async function handlePropertyDataToolCall(
 			}
 			case 'get_cash_buyer_properties': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				const ownerType = args.ownerType || 'Individual';
 				if (ownerType === 'Individual') {
@@ -1646,7 +1663,7 @@ async function handlePropertyDataToolCall(
 			// --- Market Statistics ---
 			case 'get_market_statistics': {
 				if (!location) {
-					throw new Error('Could not determine location.');
+					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				marketStats =
 					await propertySearchService.getMarketStatistics(location);

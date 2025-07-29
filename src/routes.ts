@@ -10,6 +10,8 @@ import homeController from './controllers/homeController';
 import userController from './controllers/userController';
 import settingsController from './controllers/settingsController';
 import rateLimitController from './controllers/rateLimitController';
+import emailTestController from './controllers/emailTestController';
+import assetController from './controllers/assetController';
 import { createHandler } from './utils/routeHandler';
 
 // Import middleware
@@ -1528,6 +1530,18 @@ export default function registerRoutes(): Router {
 		rateLimitRouter.get('/health', rateLimitController.getHealthStatus);
 
 		router.use('/v1/admin/rate-limits', rateLimitRouter);
+
+		// Email testing routes (development/testing only)
+		const emailTestRouter = Router();
+		emailTestRouter.get('/preview', emailTestController.previewEmail);
+		emailTestRouter.get('/list', emailTestController.listTemplates);
+		router.use('/api/test-emails', emailTestRouter);
+
+		// Asset serving routes
+		const assetRouter = Router();
+		assetRouter.get('/images/:filename', assetController.serveImage);
+		assetRouter.get('/fonts/:filename', assetController.serveFont);
+		router.use('/api/assets', assetRouter);
 
 		// NEW: API Information endpoint
 		router.get('/v1/info', (req: Request, res: Response) => {

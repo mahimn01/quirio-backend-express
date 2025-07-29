@@ -183,7 +183,9 @@ export class HomeSaveService {
 		// Transform property to home data
 		const homeData = this.transformPropertyToHomeData(property, messageId);
 		if (!homeData) {
-			throw new Error('Failed to transform property data');
+			// Return early instead of throwing error to allow batch processing to continue
+			logger.debug(`Skipping property ${property._id || 'unknown'} due to missing required data`);
+			return { created: false, updated: false };
 		}
 
 		// Remove id if it exists to let the database auto-generate it

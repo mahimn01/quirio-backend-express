@@ -1047,31 +1047,67 @@ export class responseGeneratorService {
 			// 	}
 			// }
 
-			// **NEW: SAVE AGGREGATED PROPERTIES TO HOME DATABASE**
-			// **NEW: SAVE AGGREGATED PROPERTIES TO HOME DATABASE**
+			// **SAVE AGGREGATED PROPERTIES TO HOME DATABASE (Only if not already saved during iterations)**
+			// Check if we have unsaved properties by comparing aggregated count vs saved count
+			const unsavedPropertiesCount = aggregatedProperties.length - allSavedHomeIds.length;
+			
+			// Initialize saveResult for logging consistency
+			let saveResult: any = {
+				totalProperties: 0,
+				newHomesCreated: 0,
+				existingHomesUpdated: 0,
+				duplicatesSkipped: 0,
+				errors: [],
+				savedHomeIds: []
+			};
+			
 			if (
 				aggregatedProperties &&
 				aggregatedProperties.length > 0 &&
 				messageId
 			) {
 				try {
-					logger.info(
-						`[${requestId}] Saving ${aggregatedProperties.length} properties to Home database...`,
-					);
-
-					const saveResult =
-						await homeSaveService.savePropertiesToDatabase(
-							aggregatedProperties,
-							messageId,
-							chatId,
-							(streamingCallbacks as any)?.userId ||
-								messageId.split('-')[0],
+					if (unsavedPropertiesCount > 0) {
+						logger.info(
+							`[${requestId}] ${unsavedPropertiesCount} properties not yet saved during iterations. Attempting final save of ${aggregatedProperties.length} total properties...`,
 						);
+						
+						// Filter out properties that were already saved during iterations
+						// Keep only properties that haven't been converted to database format
+						const unsavedProperties = aggregatedProperties.filter(prop => 
+							prop.address && // Original PropertyDetail format has address object
+							!allSavedHomeIds.some(savedId => 
+								prop._id === savedId || prop.apiId === savedId || prop.id === savedId
+							)
+						);
+						
+						if (unsavedProperties.length > 0) {
+							logger.info(
+								`[${requestId}] Saving ${unsavedProperties.length} unsaved properties to Home database...`,
+							);
 
-					// Add any final save IDs to our accumulated list
-					if (saveResult.savedHomeIds.length > 0) {
-						allSavedHomeIds.push(...saveResult.savedHomeIds);
-						allSavedHomeIds = [...new Set(allSavedHomeIds)]; // Remove duplicates
+							saveResult = await homeSaveService.savePropertiesToDatabase(
+								unsavedProperties,
+								messageId,
+								chatId,
+								(streamingCallbacks as any)?.userId ||
+									messageId.split('-')[0],
+							);
+
+							// Add any final save IDs to our accumulated list
+							if (saveResult.savedHomeIds.length > 0) {
+								allSavedHomeIds.push(...saveResult.savedHomeIds);
+								allSavedHomeIds = [...new Set(allSavedHomeIds)]; // Remove duplicates
+							}
+						} else {
+							logger.info(
+								`[${requestId}] No valid unsaved properties found after filtering. All properties may have been saved during iterations.`,
+							);
+						}
+					} else {
+						logger.info(
+							`[${requestId}] All ${aggregatedProperties.length} properties were already saved during iterations. Skipping final save.`,
+						);
 					}
 
 					logger.info(

@@ -1,5 +1,6 @@
 import nodemailer, { Transporter } from 'nodemailer';
 import environment from '../config/environment';
+import { MJMLEmailTemplates } from '../templates/mjmlEmailTemplates';
 
 interface User {
 	fullName: string;
@@ -46,9 +47,12 @@ class EmailService {
 	}
 
 	async sendWelcomeEmail(user: User): Promise<nodemailer.SentMessageInfo> {
-		const subject = 'Welcome to Quirio!';
+		const subject = 'Welcome to Quirio! 🎉';
 		const text = `Hello ${user.fullName}, welcome to Quirio! We're excited to have you on board.`;
-		const html = `<h1>Welcome to Quirio!</h1><p>Hello ${user.fullName}, we're excited to have you on board.</p>`;
+		const html = MJMLEmailTemplates.welcomeEmail({
+			fullName: user.fullName,
+			email: user.email
+		});
 
 		return this.sendEmail(user.email, subject, text, html);
 	}
@@ -57,10 +61,14 @@ class EmailService {
 		user: User,
 		resetToken: string,
 	): Promise<nodemailer.SentMessageInfo> {
-		const subject = 'Password Reset Request';
+		const subject = 'Password Reset Request 🔐';
 		const resetLink = `${environment.APP_URL}/reset-password/${resetToken}`;
 		const text = `Hello ${user.fullName}, you requested a password reset. Please use this link to reset your password: ${resetLink}`;
-		const html = `<h1>Password Reset Request</h1><p>Hello ${user.fullName}, you requested a password reset. Please click <a href="${resetLink}">here</a> to reset your password.</p>`;
+		const html = MJMLEmailTemplates.passwordResetEmail({
+			fullName: user.fullName,
+			email: user.email,
+			resetLink
+		});
 
 		return this.sendEmail(user.email, subject, text, html);
 	}
@@ -69,10 +77,14 @@ class EmailService {
 		user: User,
 		verificationToken: string,
 	): Promise<nodemailer.SentMessageInfo> {
-		const subject = 'Verify Your Email Address';
+		const subject = 'Verify Your Email Address ✉️';
 		const verificationLink = `${environment.APP_URL}/api/users/verify-email/${verificationToken}`;
 		const text = `Hello ${user.fullName}, please verify your email address by clicking on this link: ${verificationLink}`;
-		const html = `<h1>Verify Your Email Address</h1><p>Hello ${user.fullName}, please verify your email address by clicking <a href="${verificationLink}">here</a>.</p>`;
+		const html = MJMLEmailTemplates.emailVerificationEmail({
+			fullName: user.fullName,
+			email: user.email,
+			verificationLink
+		});
 
 		return this.sendEmail(user.email, subject, text, html);
 	}
@@ -82,15 +94,14 @@ class EmailService {
 		twoFASecret: string,
 		qrCodeUrl: string,
 	): Promise<nodemailer.SentMessageInfo> {
-		const subject = 'Two-Factor Authentication Setup';
+		const subject = 'Two-Factor Authentication Setup 🔒';
 		const text = `Hello ${user.fullName}, please set up two-factor authentication using the QR code or secret provided in the email.`;
-		const html = `
-		  <h1>Two-Factor Authentication Setup</h1>
-		  <p>Hello ${user.fullName}, please set up two-factor authentication using the QR code below or the secret key provided.</p>
-		  <img src="${qrCodeUrl}" alt="2FA QR Code" />
-		  <p>Secret Key: ${twoFASecret}</p>
-		  <p>Please use an authenticator app like Google Authenticator or Authy to scan the QR code or enter the secret key manually.</p>
-		`;
+		const html = MJMLEmailTemplates.twoFASetupEmail({
+			fullName: user.fullName,
+			email: user.email,
+			twoFASecret,
+			qrCodeUrl
+		});
 
 		return this.sendEmail(user.email, subject, text, html);
 	}

@@ -157,26 +157,26 @@ export const TAVILY_SEARCH_TOOL = {
 	function: {
 		name: 'tavily_web_search',
 		description:
-			"Search the web using Tavily's API to find information relevant to user queries. This tool can perform both general searches and targeted information extraction.",
+			"Advanced web search tool powered by Tavily's AI-enhanced search API for finding current, accurate information across the internet. This tool excels at retrieving up-to-date information, market data, news, research, and specific facts that may not be in the AI's training data. USAGE GUIDELINES: 1) Use for current events, recent data, market trends, news, and factual information that requires web verification. 2) Choose 'basic' search_depth for quick factual queries, 'advanced' for comprehensive research requiring multiple sources. 3) Use 'search' type for general information gathering, 'extract' for structured data extraction, 'structured_extract' for complex multi-field data extraction. 4) Include domain filters when targeting specific authoritative sources or excluding unreliable domains. The tool returns AI-generated summaries plus source links for verification, making it ideal for research, fact-checking, and gathering current information to supplement responses.",
 		parameters: {
 			type: 'object',
 			properties: {
 				query: {
 					type: 'string',
 					description:
-						"The search query to be executed. Should be clear, concise, and relevant to the user's request.",
+						"The search query to execute on the web. QUERY OPTIMIZATION TIPS: 1) Use specific, focused keywords rather than natural language questions (e.g., 'Austin Texas home prices 2024' rather than 'What are home prices like in Austin?'). 2) Include relevant modifiers like year, location, or category for more precise results (e.g., 'Tesla Model 3 safety rating 2024', 'remote work statistics 2024'). 3) For technical topics, include industry-specific terms. 4) For news queries, include recent time indicators. EXAMPLES: 'Bitcoin price today', 'climate change research 2024', 'best restaurants downtown Seattle', 'mortgage rates January 2024'. The query will be processed by Tavily's AI to find the most relevant and current information across indexed web sources.",
 				},
 				search_depth: {
 					type: 'string',
 					enum: ['basic', 'advanced'],
 					description:
-						"The depth of the search to perform. 'basic' for faster, less detailed results, 'advanced' for more thorough but slower searches.",
+						"Search comprehensiveness level that determines quality vs speed tradeoff. BASIC SEARCH: Fast results (2-3 seconds), fewer sources crawled (~5-10 pages), good for simple factual queries, current events, quick lookups, price checks, or basic information verification. Best for: 'What is...', news headlines, stock prices, weather, simple definitions. ADVANCED SEARCH: Comprehensive results (5-8 seconds), more sources crawled (~15-25 pages), better analysis and cross-referencing, ideal for research topics, complex comparisons, market analysis, or when accuracy is critical. Best for: market research, competitor analysis, detailed product reviews, academic information, legal/regulatory topics, comprehensive overviews. Default is 'basic' for most queries unless depth and accuracy are more important than speed.",
 					default: 'basic',
 				},
 				max_results: {
 					type: 'integer',
 					description:
-						'Maximum number of search results to return (1-20).',
+						'Maximum number of search result sources to return (1-20). RESULT OPTIMIZATION: Use fewer results (3-5) for focused queries needing quick answers, specific facts, or current events. Use more results (10-20) for comprehensive research, market analysis, comparison shopping, or when multiple perspectives are valuable. Note that Tavily processes all available sources but returns only the most relevant ones up to this limit. Default 10 provides good balance of comprehensiveness and processing speed. Higher values increase response time but provide broader coverage.',
 					default: 10,
 					minimum: 1,
 					maximum: 20,
@@ -185,47 +185,57 @@ export const TAVILY_SEARCH_TOOL = {
 					type: 'array',
 					items: { type: 'string' },
 					description:
-						'Optional list of domains to specifically include in the search results.',
+						'Optional list of specific domains to prioritize and include in search results. Use when seeking information from authoritative or trusted sources. DOMAIN EXAMPLES: ["cnn.com", "reuters.com"] for news, ["pubmed.ncbi.nlm.nih.gov"] for medical research, ["sec.gov"] for financial filings, ["census.gov"] for demographic data, ["realtor.com", "zillow.com"] for real estate, ["github.com"] for code/technical info. Provide domain names without protocol (no https://). When specified, search will prioritize these domains but may still include other relevant sources if insufficient content is found.',
 					default: [],
 				},
 				exclude_domains: {
 					type: 'array',
 					items: { type: 'string' },
 					description:
-						'Optional list of domains to exclude from search results.',
+						'Optional list of domains to exclude from search results. Useful for filtering out unreliable sources, competitors, or irrelevant content types. COMMON EXCLUSIONS: ["reddit.com"] to avoid forum discussions, ["pinterest.com"] to skip image galleries, ["quora.com"] to avoid Q&A sites, ["facebook.com", "twitter.com"] to skip social media, specific competitor domains for market research. Provide domain names without protocol. Use sparingly as over-filtering may limit result quality.',
 					default: [],
 				},
 				include_answer: {
 					type: 'boolean',
 					description:
-						"Whether to include Tavily's AI-generated answer in the response.",
+						"Whether to include Tavily's AI-generated summary answer synthesized from all search sources. RECOMMENDED: Set to true (default) for most use cases as this provides a coherent, fact-checked summary combining information from multiple sources. The AI answer is optimized for accuracy and relevance, citing key sources and providing structured information. Set to false only when you want raw source materials without interpretation, or when you need to perform your own analysis of individual sources. The AI answer significantly improves response quality by consolidating scattered information into actionable insights.",
 					default: true,
 				},
 				include_raw_content: {
 					type: 'boolean',
 					description:
-						'Whether to include the raw content/text from the search results.',
+						'Whether to include raw HTML/text content from each search source in addition to summaries. USAGE: Set to false (default) for most queries to get clean, processed summaries. Set to true when you need full source content for detailed analysis, content extraction, quote verification, or when processing specific document formats. Raw content includes full page text but significantly increases response size and processing time. Best used with lower max_results (3-5) to avoid overwhelming response length.',
 					default: false,
 				},
 				search_type: {
 					type: 'string',
-					enum: ['search', 'extract', 'structured_extract'], // UPDATED
+					enum: ['search', 'extract', 'structured_extract'],
 					description:
-						"Type of search to perform. 'search' for general web search, 'extract' for targeted information extraction.",
+						"Search mode that determines how results are processed and returned. SEARCH: General web search mode for open-ended information gathering, news, research, comparisons, and broad topic exploration. Returns diverse sources with AI summary. Best for: 'What is...', 'How to...', news queries, general research, market overviews. EXTRACT: Targeted data extraction mode for specific facts, statistics, or structured information from websites. Focuses on finding and extracting particular data points defined in extract_properties. Best for: prices, dates, statistics, contact info, specific product details, numerical data. STRUCTURED_EXTRACT: Advanced extraction mode for complex, multi-field data extraction with detailed property definitions. Ideal for comprehensive data collection requiring multiple specific data points with validation. Best for: detailed product comparisons, complete business profiles, comprehensive market data, complex research datasets. Use 'search' for most queries unless you need specific data points extracted.",
 					default: 'search',
 				},
 				extract_properties: {
 					type: 'object',
 					description:
-						"Properties to extract when search_type is 'extract'. Each property should have a name and description.",
+						"Data extraction schema used only when search_type is 'extract' or 'structured_extract'. Define specific data fields to extract from web sources. Each property key becomes an extraction target with a detailed description of what to find. SCHEMA FORMAT: {property_name: {description: 'detailed extraction instruction'}}. EXAMPLE: {price: {description: 'Current price in USD'}, availability: {description: 'Whether item is in stock'}, rating: {description: 'Average customer rating out of 5 stars'}}. EXTRACTION TIPS: 1) Use clear, specific property names. 2) Provide detailed descriptions including units, formats, or expected value types. 3) Be specific about data source preferences (e.g., 'official company price, not reseller'). 4) Include validation criteria (e.g., 'numeric value only', 'date in YYYY-MM-DD format'). Only required when using extract modes, ignored for 'search' type.",
 					additionalProperties: {
 						type: 'object',
 						properties: {
 							description: {
 								type: 'string',
 								description:
-									'Description of what to extract for this property.',
+									'Detailed instruction describing exactly what data to extract for this property, including expected format, units, sources, or validation criteria. Be specific about what constitutes a valid result.'
 							},
+							type: {
+								type: 'string',
+								description: 'Expected data type: string, number, boolean, date, array. Optional but helps with extraction accuracy.',
+								enum: ['string', 'number', 'boolean', 'date', 'array']
+							},
+							required: {
+								type: 'boolean',
+								description: 'Whether this field is required to be found. If true, search will prioritize sources containing this information.',
+								default: false
+							}
 						},
 						required: ['description'],
 					},
@@ -234,64 +244,83 @@ export const TAVILY_SEARCH_TOOL = {
 			required: ['query'],
 		},
 	},
-	Examples: [
+	// Usage examples demonstrating different search patterns and configurations
+	examples: [
 		{
-			query: 'average home prices in San Francisco 2024',
-			search_depth: 'advanced',
-			max_results: 5,
-			include_answer: true,
-			include_raw_content: false,
-			search_type: 'search',
-			extract_properties: null,
+			description: "Basic news/current events search",
+			parameters: {
+				query: "Bitcoin price today current USD",
+				search_depth: "basic",
+				max_results: 3,
+				include_answer: true,
+				search_type: "search"
+			}
 		},
 		{
-			query: 'recent home sales in Miami',
-			search_type: 'extract',
-			extract_properties: {
-				average_sale_price: {
-					description:
-						'The average sale price of homes recently sold in Miami.',
-				},
-				number_of_sales: {
-					description:
-						'The number of homes sold in Miami in the past month.',
-				},
-				median_days_on_market: {
-					description:
-						'The median number of days homes spent on the market before being sold.',
-				},
-			},
+			description: "Comprehensive market research with domain filtering",
+			parameters: {
+				query: "AI software market trends 2024 revenue growth",
+				search_depth: "advanced", 
+				max_results: 15,
+				include_answer: true,
+				include_domains: ["gartner.com", "forrester.com", "mckinsey.com"],
+				search_type: "search"
+			}
 		},
 		{
-			query: 'best neighborhoods in Austin for families',
-			search_depth: 'advanced',
-			max_results: 5,
-			include_answer: true,
-			include_raw_content: false,
-			search_type: 'search',
-			extract_properties: null,
+			description: "Structured data extraction for specific metrics",
+			parameters: {
+				query: "Tesla Model 3 pricing and specifications 2024",
+				search_type: "extract",
+				search_depth: "basic",
+				max_results: 5,
+				extract_properties: {
+					base_price: {
+						description: "Starting MSRP price in USD for base Model 3",
+						type: "number",
+						required: true
+					},
+					range_miles: {
+						description: "EPA estimated driving range in miles",
+						type: "number"
+					},
+					acceleration: {
+						description: "0-60 mph acceleration time in seconds",
+						type: "number"
+					}
+				}
+			}
 		},
 		{
-			query: 'First-time homebuyer programs and assistance options',
-			search_type: 'structured_extract', // Change from "extract" to "structured_extract"
-			extract_properties: {
-				program_types: {
-					description:
-						'Different types of first-time homebuyer programs available',
-				},
-				eligibility_requirements: {
-					description:
-						'Common eligibility requirements for first-time homebuyer programs',
-				},
-				down_payment_assistance: {
-					description:
-						'Types of down payment assistance available to first-time homebuyers',
-				},
-			},
-			search_depth: 'advanced',
-			max_results: 5,
-		},
-	],
+			description: "Complex multi-field extraction with validation",
+			parameters: {
+				query: "top startups in Austin Texas funding 2024",
+				search_type: "structured_extract",
+				search_depth: "advanced",
+				max_results: 10,
+				exclude_domains: ["reddit.com", "twitter.com"],
+				extract_properties: {
+					company_names: {
+						description: "List of startup company names that received funding in 2024",
+						type: "array",
+						required: true
+					},
+					funding_amounts: {
+						description: "Funding amounts in USD millions for each company",
+						type: "array"
+					},
+					funding_stages: {
+						description: "Investment stage (seed, series A, series B, etc.) for each company",
+						type: "array"
+					},
+					investors: {
+						description: "Names of lead investors or venture capital firms",
+						type: "array"
+					}
+				}
+			}
+		}
+	]
 };
 
 /**
@@ -327,164 +356,222 @@ export const PROPERTY_DATA_TOOL = {
 	function: {
 		name: 'lookup_property_data',
 		description:
-			"Look up data for properties with comprehensive search capabilities. Use hyphens instead of underscores in all quicklist names (e.g., 'not-vacant' not 'not_vacant'). Make sure to choose an option (REQUIRED)",
+			"Comprehensive property data lookup tool for real estate analysis and investment opportunities. This tool provides access to property information, market statistics, comparable sales, and specialized searches for investment properties. IMPORTANT USAGE GUIDELINES: 1) Location is required for most actions - provide city/state parameters, reference attachments with attachmentIndex, or include location in user query. 2) Use hyphens (not underscores) in quicklist names (e.g., 'not-vacant' not 'not_vacant'). 3) Choose the most specific action for the user's needs - basic property lookups for general information, market analysis actions for statistics, or specialized searches for investment opportunities. 4) For complex searches requiring multiple criteria, use build_complex_search. The tool integrates with BatchData API and returns structured property data including address, ownership, valuation, and market information.",
 		parameters: {
 			type: 'object',
 			properties: {
 				action: {
 					type: 'string',
 					description:
-						'Type of property data operation to perform (REQUIRED)',
+						'Specific property data operation to perform. BASIC PROPERTY LOOKUPS: lookup_by_address (find specific property by address), analyze_attached_property (analyze property from attachment), get_comparable_properties (find similar properties for valuation). MARKET ANALYSIS: get_market_statistics (area market trends), get_recently_sold (recent sales in area), get_active_listings (current listings), get_recent_listings (newly listed properties). INVESTMENT SEARCHES: get_vacant_properties (vacant properties), get_pre_foreclosures (pre-foreclosure opportunities), search_by_quicklist (properties matching specific criteria), search_by_multiple_quicklists (properties matching multiple criteria). SPECIALIZED SEARCHES: get_properties_with_loan_types (properties with specific loan types), get_cash_buyer_properties (cash-purchased properties), search_by_radius (properties within geographic radius), build_complex_search (custom multi-criteria search).',
 					enum: [
-						// Basic property lookups
+						// Basic property lookups - require specific address or attachment
 						'lookup_by_address',
-						'get_comparable_properties',
-						'get_market_statistics',
-						'get_recently_sold',
-						'get_active_listings',
+						'get_comparable_properties', 
 						'analyze_attached_property',
 
-						// Enhanced search capabilities
-						'search_by_quicklist',
-						'search_by_multiple_quicklists',
-						'search_by_radius',
-						'search_by_owner_property_count',
-						'search_by_mls',
+						// Market analysis - require location (city/state)
+						'get_market_statistics',
+						'get_recently_sold',
+						'get_active_listings', 
 						'get_recent_listings',
+
+						// Investment property searches - require location
+						'get_vacant_properties',
 						'get_pre_foreclosures',
 						'get_notice_of_default_properties',
 						'get_properties_with_auction_dates',
-						'get_vacant_properties',
 						'get_not_vacant_not_owner_occupied',
 						'get_residential_vacant_land',
-						'get_properties_with_loan_types',
-						'get_off_market_properties_with_loan_types',
 						'get_single_family_properties',
 						'get_multi_family_properties',
-						'get_off_market_subject_to_properties',
-						'get_on_market_long_listing_properties',
 						'get_vacant_pre_foreclosures',
 						'get_older_pre_foreclosures',
 						'get_small_vacant_properties',
 						'get_mid_range_vacant_properties',
 						'get_cash_buyer_properties',
+
+						// Loan and financing searches - require location and loan criteria
+						'get_properties_with_loan_types',
+						'get_off_market_properties_with_loan_types',
+						'get_off_market_subject_to_properties',
+						'get_on_market_long_listing_properties',
+
+						// Quicklist-based searches - require location and quicklist criteria
+						'search_by_quicklist',
+						'search_by_multiple_quicklists',
+
+						// Geographic and custom searches
+						'search_by_radius',
+						'search_by_owner_property_count',
+						'search_by_mls',
 						'build_complex_search',
 					],
 				},
 
-				// Common parameters - keeping the same as the OpenAI version
+				// Location parameters - at least city and state required for most actions
 				street: {
 					type: 'string',
 					description:
-						'Street address for property lookup (required for lookup_by_address)',
+						'Street address including house number and street name (e.g., "123 Main St"). Required for lookup_by_address and get_comparable_properties actions. Provide complete address without city/state for best results.',
 				},
 				city: {
 					type: 'string',
 					description:
-						'City for property lookup (required for lookup_by_address)',
+						'City name for property search location (e.g., "Austin", "Los Angeles"). Required for most actions unless using attachmentIndex. Must be provided with state parameter for location-based searches.',
 				},
 				state: {
 					type: 'string',
 					description:
-						'State code (2 letters) for property lookup (required for lookup_by_address)',
+						'Two-letter state code (e.g., "TX", "CA", "NY"). Required for most actions unless using attachmentIndex. Must be provided with city parameter for location-based searches.',
 				},
 				zip: {
 					type: 'string',
-					description: 'ZIP code for property lookup',
+					description: 'ZIP code for more precise location filtering (e.g., "78701", "90210"). Optional but helps narrow search results when provided.',
 				},
 				county: {
 					type: 'string',
-					description: 'County for property lookup',
+					description: 'County name for regional property searches (e.g., "Travis County", "Los Angeles County"). Optional but useful for large metropolitan areas.',
 				},
 				attachmentIndex: {
 					type: 'number',
 					description:
-						'Index of property attachment to analyze (starting from 0)',
+						'Zero-based index of property attachment to analyze (0 for first attachment, 1 for second, etc.). Use this when user has uploaded property documents or MLS listings. Required for analyze_attached_property action.',
 				},
 
-				// Remaining parameters kept the same as in the OpenAI version
+				// Investment criteria parameters - for filtering properties by specific characteristics
 				quicklist: {
 					type: 'string',
 					description:
-						"Name of the quicklist to search for. IMPORTANT: Use hyphens not underscores (e.g., 'not-vacant' not 'not_vacant'). Must be one of: absentee-owner, in-state-absentee-owner, out-of-state-absentee-owner, for-sale-by-owner, active-auction, active-listing, canceled-listing, cash-buyer, corporate-owned, expired-listing, failed-listing, fix-and-flip, free-and-clear, has-hoa, has-hoa-fees, high-equity, inherited, listed-below-market-price, low-equity, mailing-address-vacant, notice-of-default, notice-of-lis-pendens, notice-of-sale, on-market, out-of-state-owner, owner-occupied, pending-listing, preforeclosure, recently-sold, same-property-and-mailing-address, tax-default, tired-landlord, unknown-equity, vacant, vacant-lot, senior-owner, not-vacant, not-owner-occupied, not-on-market",
+						"Single property characteristic to search for. CRITICAL: Always use hyphens, never underscores (e.g., 'not-vacant' not 'not_vacant'). Required for search_by_quicklist action. INVESTMENT QUICKLISTS: vacant (properties with no occupant), absentee-owner (owner doesn't live there), high-equity (properties with significant equity), cash-buyer (purchased with cash), preforeclosure (facing foreclosure), expired-listing (failed to sell), fix-and-flip (renovation opportunities). MARKET STATUS: active-listing (currently for sale), pending-listing (sale pending), recently-sold (sold recently), on-market (actively listed). OWNERSHIP: owner-occupied (owner lives there), out-of-state-owner (owner in different state), corporate-owned (owned by company). Complete list: absentee-owner, in-state-absentee-owner, out-of-state-absentee-owner, for-sale-by-owner, active-auction, active-listing, canceled-listing, cash-buyer, corporate-owned, expired-listing, failed-listing, fix-and-flip, free-and-clear, has-hoa, has-hoa-fees, high-equity, inherited, listed-below-market-price, low-equity, mailing-address-vacant, notice-of-default, notice-of-lis-pendens, notice-of-sale, on-market, out-of-state-owner, owner-occupied, pending-listing, preforeclosure, recently-sold, same-property-and-mailing-address, tax-default, tired-landlord, unknown-equity, vacant, vacant-lot, senior-owner, not-vacant, not-owner-occupied, not-on-market",
+					enum: [
+						"absentee-owner", "in-state-absentee-owner", "out-of-state-absentee-owner", 
+						"for-sale-by-owner", "active-auction", "active-listing", "canceled-listing", 
+						"cash-buyer", "corporate-owned", "expired-listing", "failed-listing", 
+						"fix-and-flip", "free-and-clear", "has-hoa", "has-hoa-fees", "high-equity", 
+						"inherited", "listed-below-market-price", "low-equity", "mailing-address-vacant", 
+						"notice-of-default", "notice-of-lis-pendens", "notice-of-sale", "on-market", 
+						"out-of-state-owner", "owner-occupied", "pending-listing", "preforeclosure", 
+						"recently-sold", "same-property-and-mailing-address", "tax-default", 
+						"tired-landlord", "unknown-equity", "vacant", "vacant-lot", "senior-owner", 
+						"not-vacant", "not-owner-occupied", "not-on-market"
+					],
 				},
 				quicklists: {
 					type: 'array',
 					description:
-						'Array of quicklist names to search for (AND logic - properties matching ALL quicklists). Must be one of: absentee-owner, in-state-absentee-owner, out-of-state-absentee-owner, for-sale-by-owner, active-auction, active-listing, canceled-listing, cash-buyer, corporate-owned, expired-listing, failed-listing, fix-and-flip, free-and-clear, has-hoa, has-hoa-fees, high-equity, inherited, listed-below-market-price, low-equity, mailing-address-vacant, notice-of-default, notice-of-lis-pendens, notice-of-sale, on-market, out-of-state-owner, owner-occupied, pending-listing, preforeclosure, recently-sold, same-property-and-mailing-address, tax-default, tired-landlord, unknown-equity, vacant, vacant-lot, senior-owner, not-vacant, not-owner-occupied, not-on-market',
-					items: { type: 'string' },
+						'Array of quicklist names for properties matching ALL criteria (AND logic). Use for narrow, specific searches (e.g., ["vacant", "high-equity"] finds properties that are both vacant AND have high equity). Required for search_by_multiple_quicklists action. Each item must use hyphens not underscores.',
+					items: { 
+						type: 'string',
+						enum: [
+							"absentee-owner", "in-state-absentee-owner", "out-of-state-absentee-owner", 
+							"for-sale-by-owner", "active-auction", "active-listing", "canceled-listing", 
+							"cash-buyer", "corporate-owned", "expired-listing", "failed-listing", 
+							"fix-and-flip", "free-and-clear", "has-hoa", "has-hoa-fees", "high-equity", 
+							"inherited", "listed-below-market-price", "low-equity", "mailing-address-vacant", 
+							"notice-of-default", "notice-of-lis-pendens", "notice-of-sale", "on-market", 
+							"out-of-state-owner", "owner-occupied", "pending-listing", "preforeclosure", 
+							"recently-sold", "same-property-and-mailing-address", "tax-default", 
+							"tired-landlord", "unknown-equity", "vacant", "vacant-lot", "senior-owner", 
+							"not-vacant", "not-owner-occupied", "not-on-market"
+						]
+					},
 				},
 				orQuicklists: {
 					type: 'array',
 					description:
-						'Array of quicklist names to search for (OR logic - properties matching ANY quicklist). Must be one of: absentee-owner, in-state-absentee-owner, out-of-state-absentee-owner, for-sale-by-owner, active-auction, active-listing, canceled-listing, cash-buyer, corporate-owned, expired-listing, failed-listing, fix-and-flip, free-and-clear, has-hoa, has-hoa-fees, high-equity, inherited, listed-below-market-price, low-equity, mailing-address-vacant, notice-of-default, notice-of-lis-pendens, notice-of-sale, on-market, out-of-state-owner, owner-occupied, pending-listing, preforeclosure, recently-sold, same-property-and-mailing-address, tax-default, tired-landlord, unknown-equity, vacant, vacant-lot, senior-owner, not-vacant, not-owner-occupied, not-on-market',
-					items: { type: 'string' },
+						'Array of quicklist names for properties matching ANY criteria (OR logic). Use for broader searches (e.g., ["vacant", "preforeclosure"] finds properties that are either vacant OR facing foreclosure). Each item must use hyphens not underscores.',
+					items: { 
+						type: 'string',
+						enum: [
+							"absentee-owner", "in-state-absentee-owner", "out-of-state-absentee-owner", 
+							"for-sale-by-owner", "active-auction", "active-listing", "canceled-listing", 
+							"cash-buyer", "corporate-owned", "expired-listing", "failed-listing", 
+							"fix-and-flip", "free-and-clear", "has-hoa", "has-hoa-fees", "high-equity", 
+							"inherited", "listed-below-market-price", "low-equity", "mailing-address-vacant", 
+							"notice-of-default", "notice-of-lis-pendens", "notice-of-sale", "on-market", 
+							"out-of-state-owner", "owner-occupied", "pending-listing", "preforeclosure", 
+							"recently-sold", "same-property-and-mailing-address", "tax-default", 
+							"tired-landlord", "unknown-equity", "vacant", "vacant-lot", "senior-owner", 
+							"not-vacant", "not-owner-occupied", "not-on-market"
+						]
+					},
 				},
 
-				// Additional parameters kept the same
+				// Geographic search parameters - for search_by_radius action
 				latitude: {
 					type: 'number',
-					description: 'Latitude coordinate for radius search',
+					description: 'Latitude coordinate for center point of radius search (e.g., 30.2672 for Austin, TX). Required for search_by_radius action. Use decimal degrees format, not degrees/minutes/seconds.',
 				},
 				longitude: {
 					type: 'number',
-					description: 'Longitude coordinate for radius search',
+					description: 'Longitude coordinate for center point of radius search (e.g., -97.7431 for Austin, TX). Required for search_by_radius action. Use decimal degrees format, negative values for western longitude.',
 				},
 				radiusMiles: {
 					type: 'number',
-					description: 'Radius in miles for geographic search',
+					description: 'Search radius distance in miles from the center point (e.g., 1 for 1-mile radius, 5 for 5-mile radius). Used with search_by_radius action. Default is 1 mile if not specified.',
 					default: 1,
 				},
 
-				// Remaining parameters
+				// Owner portfolio filtering parameters - for search_by_owner_property_count action
 				minPropertyCount: {
 					type: 'number',
-					description: 'Minimum number of properties owned',
+					description: 'Minimum number of properties owned by the same owner (e.g., 2 for owners with at least 2 properties, 10 for large landlords). Used to find properties owned by investors with multiple holdings.',
 				},
 				maxPropertyCount: {
 					type: 'number',
-					description: 'Maximum number of properties owned',
+					description: 'Maximum number of properties owned by the same owner (e.g., 5 to exclude large portfolio owners). Used to focus on smaller investors or limit to specific owner size.',
 				},
 				ownerType: {
 					type: 'string',
 					description:
-						"Type of owner (e.g., 'Individual' or 'Company Owned')",
+						"Type of property ownership to filter by. 'Individual' for personal ownership, 'Company Owned' for corporate/business ownership. Useful for targeting different investor types or avoiding corporate-owned properties.",
 					enum: ['Individual', 'Company Owned'],
 				},
+
+				// Date range parameters - for time-based searches  
 				startDate: {
 					type: 'string',
 					format: 'date',
 					description:
-						'Start date for date range searches (ISO format: YYYY-MM-DD)',
+						'Start date for date range searches in ISO format YYYY-MM-DD (e.g., "2023-01-01"). Required for get_notice_of_default_properties and get_properties_with_auction_dates actions. Use to find properties with events after this date.',
 				},
 				endDate: {
 					type: 'string',
 					format: 'date',
 					description:
-						'End date for date range searches (ISO format: YYYY-MM-DD)',
+						'End date for date range searches in ISO format YYYY-MM-DD (e.g., "2023-12-31"). Required for get_notice_of_default_properties and get_properties_with_auction_dates actions. Use to find properties with events before this date.',
 				},
+
+				// Market timing parameters - for MLS and listing analysis
 				maxDaysOnMarket: {
 					type: 'number',
-					description: 'Maximum days on market for MLS listings',
+					description: 'Maximum number of days property has been listed (e.g., 30 for recently listed, 7 for very new listings). Used with get_recent_listings action to find newly listed properties.',
 				},
 				minDaysOnMarket: {
 					type: 'number',
-					description: 'Minimum days on market for MLS listings',
+					description: 'Minimum number of days property has been listed (e.g., 90 for stale listings, 180 for very stale). Used with get_on_market_long_listing_properties to find properties having difficulty selling.',
 				},
 				mlsStatus: {
 					type: 'string',
 					description:
-						"MLS status to filter by (e.g., 'Active', 'Pending', 'Closed')",
+						"MLS listing status to filter properties by current market state. 'Active' for currently for sale, 'Pending' for sale pending/under contract, 'Closed' for recently sold, 'Expired' for listings that expired without selling. Used with search_by_mls action.",
+					enum: ['Active', 'Pending', 'Closed', 'Expired', 'Withdrawn'],
 				},
+
+				// Financing and loan parameters - for loan-based searches
 				loanTypes: {
 					type: 'array',
 					description:
-						"Array of loan types to search for (e.g., ['VA', 'USDA', 'FHA'])",
-					items: { type: 'string' },
+						"Array of loan types to search for financing-based opportunities. Required for get_properties_with_loan_types and get_off_market_properties_with_loan_types actions. Common types: 'VA' (Veterans Affairs loans), 'FHA' (Federal Housing Administration), 'USDA' (rural development), 'Conventional' (traditional mortgages). Example: ['VA', 'FHA'] finds properties with either VA or FHA loans.",
+					items: { 
+						type: 'string',
+						enum: ['VA', 'FHA', 'USDA', 'Conventional', 'Cash', 'Other']
+					},
 				},
 				maxInterestRate: {
 					type: 'number',
-					description: 'Maximum loan interest rate',
+					description: 'Maximum loan interest rate percentage for financing searches (e.g., 3.5 for rates up to 3.5%, 6.0 for rates up to 6%). Used with loan-type searches and subject-to opportunities to find favorable financing terms.',
 				},
 				propertyTypeCategory: {
 					type: 'string',
@@ -552,46 +639,73 @@ export const PROPERTY_DATA_TOOL = {
 					description: 'Maximum number of bathrooms',
 				},
 
-				// Complex search components - keeping the same
+				// Complex search criteria objects - for build_complex_search action only
 				buildingCriteria: {
 					type: 'object',
 					description:
-						'Building characteristics criteria for complex search',
+						'Building characteristics for advanced filtering in build_complex_search action. Include property-specific attributes like square footage ranges, year built, property type, bed/bath counts. Not used with other actions.',
+					additionalProperties: true,
 				},
 				saleCriteria: {
 					type: 'object',
-					description: 'Sale history criteria for complex search',
+					description: 'Sale history and transaction criteria for build_complex_search action. Include price ranges, sale dates, days on market, previous sales information. Not used with other actions.',
+					additionalProperties: true,
 				},
 				ownerCriteria: {
 					type: 'object',
 					description:
-						'Owner information criteria for complex search',
+						'Property ownership criteria for build_complex_search action. Include owner type, ownership duration, absentee status, number of properties owned. Not used with other actions.',
+					additionalProperties: true,
 				},
 				foreclosureCriteria: {
 					type: 'object',
-					description: 'Foreclosure criteria for complex search',
+					description: 'Foreclosure and distressed property criteria for build_complex_search action. Include foreclosure stages, notice dates, auction information. Not used with other actions.',
+					additionalProperties: true,
 				},
 				mlsCriteria: {
 					type: 'object',
-					description: 'MLS criteria for complex search',
+					description: 'MLS listing criteria for build_complex_search action. Include listing status, days on market, price changes, listing agent information. Not used with other actions.',
+					additionalProperties: true,
 				},
 				openLienCriteria: {
 					type: 'object',
-					description: 'Open lien criteria for complex search',
+					description: 'Outstanding lien and debt criteria for build_complex_search action. Include tax liens, HOA liens, mechanic liens, judgment amounts. Not used with other actions.',
+					additionalProperties: true,
 				},
 				valuationCriteria: {
 					type: 'object',
-					description: 'Valuation criteria for complex search',
+					description: 'Property valuation and equity criteria for build_complex_search action. Include assessed values, market values, equity percentages, value ranges. Not used with other actions.',
+					additionalProperties: true,
 				},
 				lotCriteria: {
 					type: 'object',
-					description: 'Lot criteria for complex search',
+					description: 'Land and lot characteristics for build_complex_search action. Include lot size, acreage, zoning, lot type, frontage. Not used with other actions.',
+					additionalProperties: true,
 				},
 
-				// Options
+				// Search options and configurations
 				options: {
 					type: 'object',
-					description: 'Additional options for the property lookup',
+					description: 'Additional search configuration options. May include result limits (e.g., {limit: 50}), sorting preferences (e.g., {sortBy: "price"}), or time ranges (e.g., {recentMonths: 6}). Most actions have sensible defaults if not specified.',
+					properties: {
+						limit: {
+							type: 'number',
+							description: 'Maximum number of results to return (default varies by action, typically 50-100)'
+						},
+						recentMonths: {
+							type: 'number', 
+							description: 'Number of recent months for time-based searches (default 6)'
+						},
+						minPrice: {
+							type: 'number',
+							description: 'Minimum property price filter'
+						},
+						maxPrice: {
+							type: 'number', 
+							description: 'Maximum property price filter'
+						}
+					},
+					additionalProperties: true,
 				},
 			},
 			required: ['action'],
