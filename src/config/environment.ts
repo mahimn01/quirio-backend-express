@@ -42,6 +42,13 @@ interface Environment {
 	REDIS_HOST: string;
 	REDIS_PORT: number;
 	REDIS_PASSWORD: string;
+	BACKUP_ENABLED: string;
+	BACKUP_SCHEDULE: string;
+	BACKUP_RETENTION_DAYS: string;
+	BACKUP_PATH: string;
+	BACKUP_ENCRYPTION: string;
+	BACKUP_COMPRESSION: string;
+	BACKUP_ENCRYPTION_KEY: string;
 }
 
 const environment: Environment = {
@@ -78,6 +85,13 @@ const environment: Environment = {
 	REDIS_HOST: process.env.REDIS_HOST || 'localhost',
 	REDIS_PORT: Number(process.env.REDIS_PORT) || 6379,
 	REDIS_PASSWORD: process.env.REDIS_PASSWORD || '',
+	BACKUP_ENABLED: process.env.BACKUP_ENABLED || 'false',
+	BACKUP_SCHEDULE: process.env.BACKUP_SCHEDULE || '0 2 * * *',
+	BACKUP_RETENTION_DAYS: process.env.BACKUP_RETENTION_DAYS || '30',
+	BACKUP_PATH: process.env.BACKUP_PATH || '',
+	BACKUP_ENCRYPTION: process.env.BACKUP_ENCRYPTION || 'false',
+	BACKUP_COMPRESSION: process.env.BACKUP_COMPRESSION || 'true',
+	BACKUP_ENCRYPTION_KEY: process.env.BACKUP_ENCRYPTION_KEY || '',
 };
 
 export default environment;

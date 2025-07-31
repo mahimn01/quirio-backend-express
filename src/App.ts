@@ -3,12 +3,13 @@ import cors from 'cors';
 import express from 'express';
 import http from 'http';
 import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
 import 'dotenv/config';
 import swaggerUi from 'swagger-ui-express';
 import swaggerDocument from '../swagger.json';
 import registerRoutes from './routes';
 import addErrorHandler from './middleware/error-handler';
-import { connectDB } from './config/database';
+import { connectDB, closeDatabase } from './config/database';
 import { apiLimiter } from './middleware/rateLimiter';
 import db, { DbType } from './models';
 import { Model } from 'sequelize-typescript';
@@ -19,6 +20,8 @@ import logger from './config/logger';
 import websocketService from './services/websocketService';
 import SystemDocumentsService from './services/systemDocumentService';
 import SystemDocumentStatusChecker from './services/systemDocumentStatusChecker';
+import { csrfSkip } from './middleware/csrfProtection';
+import backupService from './services/backupService';
 
 export default class App {
 	public express!: express.Application;
@@ -67,6 +70,9 @@ export default class App {
 
 			// Start automatic services
 			await this.startAutomaticServices();
+
+			// Initialize backup service
+			await backupService.initialize();
 
 			// Setup graceful shutdown
 			this.setupGracefulShutdown();
@@ -288,7 +294,7 @@ export default class App {
 	 * Setup graceful shutdown handlers
 	 */
 	private setupGracefulShutdown(): void {
-		const gracefulShutdown = (signal: string) => {
+		const gracefulShutdown = async (signal: string) => {
 			logger.info(`${signal} received. Starting graceful shutdown...`);
 
 			// Stop automatic services
@@ -299,9 +305,17 @@ export default class App {
 				logger.error('Error stopping status checker:', error);
 			}
 
+			// Stop backup service
+			try {
+				backupService.stop();
+				logger.info('✓ Backup service stopped');
+			} catch (error) {
+				logger.error('Error stopping backup service:', error);
+			}
+
 			// Close database connections
 			try {
-				db.sequelize.close();
+				await closeDatabase();
 				logger.info('✓ Database connections closed');
 			} catch (error) {
 				logger.error('Error closing database:', error);
@@ -351,10 +365,13 @@ export default class App {
 	 */
 	private middleware(): void {
 		this.express.use(helmet({ contentSecurityPolicy: false }));
-		this.express.use(express.json({ limit: '100mb' }));
+		this.express.use(express.json({ limit: '10mb' }));
 		this.express.use(
-			express.urlencoded({ limit: '100mb', extended: true }),
+			express.urlencoded({ limit: '10mb', extended: true }),
 		);
+
+		// Add cookie parser for CSRF protection
+		this.express.use(cookieParser());
 
 		const corsOptions = {
 			origin: [
@@ -363,8 +380,29 @@ export default class App {
 				'http://example.com/',
 				'http://127.0.0.1:8080',
 			],
+			credentials: true, // Allow cookies for CSRF protection
 		};
 		this.express.use(cors(corsOptions));
+
+		// Add CSRF protection with skip routes for health checks and docs
+		const skipRoutes = [
+			'/health',
+			'/api/health',
+			'/docs',
+			'/system/*',
+			'/api/v1/csrf-token',
+			// Authentication endpoints that don't need CSRF (public or pre-auth)
+			'/v1/users/register',                    // User registration (no session yet)
+			'/v1/users/initiate-login',             // Login initiation (no session yet)
+			'/v1/users/password-login',             // Password login (no session yet)
+			'/v1/users/2fa-login',                  // 2FA login (no session yet)
+			'/v1/users/request-password-reset',     // Password reset request (public)
+			'/v1/users/reset-password',             // Password reset completion (from email)
+			'/v1/users/verify-email/*',             // Email verification (from email links)
+			'/v1/users/recover-2fa',                // 2FA recovery (emergency access)
+			'/v1/users/refresh-token'               // Token refresh (uses existing tokens)
+		];
+		this.express.use(csrfSkip(skipRoutes));
 	}
 
 	private parseRequestHeader(

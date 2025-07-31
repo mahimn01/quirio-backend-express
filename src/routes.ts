@@ -18,7 +18,9 @@ import { createHandler } from './utils/routeHandler';
 import auth from './middleware/auth';
 import validate from './middleware/validator';
 // import rateLimit from './middleware/rateLimiter';
-import upload from './middleware/uploadMiddleware';
+import upload, { handleUploadError } from './middleware/uploadMiddleware';
+import { csrfToken } from './middleware/csrfProtection';
+import backupService from './services/backupService';
 
 // Import validators
 import clientValidators from './validators/clientValidators';
@@ -341,6 +343,7 @@ export default function registerRoutes(): Router {
 		documentRouter.post(
 			'/',
 			upload.single('document'),
+			handleUploadError,
 			validate(documentValidators.uploadDocumentSchema),
 			documentController.uploadDocument,
 		);
@@ -489,6 +492,7 @@ export default function registerRoutes(): Router {
 			auth,
 			adminOnly,
 			upload.single('file'),
+			handleUploadError,
 			systemDocumentsController.uploadSystemDocument,
 		);
 
@@ -1561,6 +1565,63 @@ export default function registerRoutes(): Router {
 				},
 			});
 		});
+
+		// CSRF token endpoint (publicly accessible)
+		router.get('/v1/csrf-token', csrfToken);
+
+		// Backup management endpoints (admin only)
+		const backupRouter = Router();
+		
+		// Get backup status and statistics
+		backupRouter.get('/status', auth, adminOnly, (req: Request, res: Response) => {
+			try {
+				const stats = backupService.getBackupStats();
+				res.json({
+					backupService: stats,
+					timestamp: new Date().toISOString()
+				});
+			} catch (error) {
+				logger.error('Error getting backup stats:', error);
+				res.status(500).json({ 
+					error: 'Failed to get backup statistics',
+					details: error instanceof Error ? error.message : String(error)
+				});
+			}
+		});
+
+		// Trigger manual backup
+		backupRouter.post('/trigger', auth, adminOnly, async (req: Request, res: Response) => {
+			try {
+				logger.info('Manual backup triggered by admin');
+				const result = await backupService.triggerManualBackup();
+				
+				if (result.success) {
+					res.json({
+						message: 'Backup completed successfully',
+						result: {
+							filePath: result.filePath,
+							size: result.size,
+							duration: result.duration,
+							timestamp: result.timestamp
+						}
+					});
+				} else {
+					res.status(500).json({
+						error: 'Backup failed',
+						details: result.error,
+						timestamp: result.timestamp
+					});
+				}
+			} catch (error) {
+				logger.error('Manual backup failed:', error);
+				res.status(500).json({ 
+					error: 'Failed to trigger backup',
+					details: error instanceof Error ? error.message : String(error)
+				});
+			}
+		});
+
+		router.use('/api/v1/backup', backupRouter);
 
 		return router;
 	} catch (error) {

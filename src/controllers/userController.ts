@@ -1,7 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import userValidators from '../validators/userValidators';
 import { User, UserCreationAttributes } from '../models/user.model';
-import { encrypt, decrypt } from '../lib/crypto';
 import emailService from '../lib/emailService';
 import jwt, { SignOptions, Secret } from 'jsonwebtoken';
 import environment from '../config/environment';
@@ -63,16 +62,14 @@ const userController = {
 			}
 			logger.info('No existing user found, proceeding with creation');
 
-			// Encrypt password
-			let encryptedPassword;
+			// Hash password with bcrypt
+			let hashedPassword;
 			try {
-				encryptedPassword = encrypt(
-					password,
-					environment.ENCRYPTION_SECRET,
-				);
-				logger.info('Password encrypted successfully');
-			} catch (encryptError) {
-				logger.error('Error encrypting password:', encryptError);
+				const saltRounds = 12; // High security salt rounds for production
+				hashedPassword = await bcrypt.hash(password, saltRounds);
+				logger.info('Password hashed successfully');
+			} catch (hashError) {
+				logger.error('Error hashing password:', hashError);
 				res.status(500).json({
 					error: 'Error during user registration',
 				});
@@ -83,7 +80,7 @@ const userController = {
 			const userCreationData: UserCreationAttributes = {
 				fullName,
 				email,
-				password: encryptedPassword,
+				password: hashedPassword,
 				phoneNumber,
 				licenseNumber,
 				agencyAffiliation,
@@ -216,12 +213,9 @@ const userController = {
 				return;
 			}
 
-			// Check password
-			const decryptedPassword = decrypt(
-				user.password,
-				environment.ENCRYPTION_SECRET,
-			);
-			if (password !== decryptedPassword) {
+			// Verify password with bcrypt
+			const isPasswordValid = await bcrypt.compare(password, user.password);
+			if (!isPasswordValid) {
 				res.status(401).json({ error: 'Invalid password' });
 				return;
 			}
@@ -472,14 +466,12 @@ const userController = {
 				return;
 			}
 
-			// Encrypt new password
-			const encryptedPassword = encrypt(
-				newPassword,
-				environment.ENCRYPTION_SECRET,
-			);
+			// Hash new password with bcrypt
+			const saltRounds = 12; // High security salt rounds for production
+			const hashedPassword = await bcrypt.hash(newPassword, saltRounds);
 
 			// Update password
-			await user.update({ password: encryptedPassword });
+			await user.update({ password: hashedPassword });
 
 			res.json({ message: 'Password reset successful' });
 		} catch (error) {
@@ -648,24 +640,19 @@ const userController = {
 				return;
 			}
 
-			// Verify current password
-			const decryptedPassword = decrypt(
-				user.password,
-				environment.ENCRYPTION_SECRET,
-			);
-			if (currentPassword !== decryptedPassword) {
+			// Verify current password with bcrypt
+			const isCurrentPasswordValid = await bcrypt.compare(currentPassword, user.password);
+			if (!isCurrentPasswordValid) {
 				res.status(400).json({
 					error: 'Current password is incorrect',
 				});
 				return;
 			}
 
-			// Encrypt and update new password
-			const encryptedNewPassword = encrypt(
-				newPassword,
-				environment.ENCRYPTION_SECRET,
-			);
-			await user.update({ password: encryptedNewPassword });
+			// Hash and update new password
+			const saltRounds = 12; // High security salt rounds for production
+			const hashedNewPassword = await bcrypt.hash(newPassword, saltRounds);
+			await user.update({ password: hashedNewPassword });
 
 			res.json({ message: 'Password changed successfully' });
 		} catch (error) {

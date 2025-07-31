@@ -6,7 +6,7 @@
 import fs from 'fs';
 import path from 'path';
 import { Op } from 'sequelize';
-import * as XLSX from 'xlsx';
+import * as ExcelJS from 'exceljs';
 import Papa from 'papaparse';
 import fileStorage from '../../lib/fileStorage';
 import db from '../../models';
@@ -183,32 +183,60 @@ async extractExcelContent(
    */
   private async processExcelFile(filePath: string, fileName: string, fileSize: number): Promise<ExcelContent> {
     try {
+      // Create a new workbook instance
+      const workbook = new ExcelJS.Workbook();
+      
       // Read the Excel file
-      const workbook = XLSX.readFile(filePath, {
-        cellDates: true,
-        cellStyles: true,
-        cellNF: true
+      await workbook.xlsx.readFile(filePath);
+      
+      // Extract data from all sheets
+      const sheets: string[] = [];
+      const data: Record<string, Record<string, any>[]> = {};
+      
+      // Process each worksheet
+      workbook.eachSheet((worksheet, sheetId) => {
+        const sheetName = worksheet.name;
+        sheets.push(sheetName);
+        
+        const sheetData: Record<string, any>[] = [];
+        let headers: string[] = [];
+        
+        // Get headers from first row
+        const firstRow = worksheet.getRow(1);
+        firstRow.eachCell((cell, colNumber) => {
+          headers[colNumber - 1] = cell.value?.toString() || `Column${colNumber}`;
+        });
+        
+        // Process data rows (skip header row)
+        worksheet.eachRow((row, rowNumber) => {
+          if (rowNumber === 1) return; // Skip header row
+          
+          const rowData: Record<string, any> = {};
+          row.eachCell((cell, colNumber) => {
+            const header = headers[colNumber - 1] || `Column${colNumber}`;
+            let cellValue = cell.value;
+            
+            // Handle different cell types safely
+            if (cellValue && typeof cellValue === 'object' && 'result' in cellValue) {
+              cellValue = cellValue.result;
+            }
+            
+            rowData[header] = cellValue;
+          });
+          
+          // Only add rows with data
+          if (Object.values(rowData).some(val => val !== null && val !== undefined && val !== '')) {
+            sheetData.push(rowData);
+          }
+        });
+        
+        data[sheetName] = sheetData;
       });
       
       // Extract metadata
-      const props = workbook.Props || {};
-      
-      // Extract data from all sheets
-      const sheets = workbook.SheetNames;
-      const data: Record<string, Record<string, any>[]> = {};
-      
-      // Process each sheet
-      for (const sheetName of sheets) {
-        // Convert sheet to JSON with proper typing
-        const worksheet = workbook.Sheets[sheetName];
-        const jsonData = XLSX.utils.sheet_to_json(worksheet, { 
-          defval: null,
-          raw: false
-        });
-        
-        // Add type assertion to handle the unknown type
-        data[sheetName] = jsonData as Record<string, any>[];
-      }
+      const creator = workbook.creator || undefined;
+      const created = workbook.created;
+      const modified = workbook.modified;
       
       return {
         sheets,
@@ -217,9 +245,9 @@ async extractExcelContent(
           fileName,
           fileSize,
           sheetCount: sheets.length,
-          author: props.Author,
-          createdDate: props.CreatedDate ? new Date(props.CreatedDate) : undefined,
-          modifiedDate: props.ModifiedDate ? new Date(props.ModifiedDate) : undefined
+          author: creator,
+          createdDate: created ? new Date(created) : undefined,
+          modifiedDate: modified ? new Date(modified) : undefined
         }
       };
     } catch (error) {
