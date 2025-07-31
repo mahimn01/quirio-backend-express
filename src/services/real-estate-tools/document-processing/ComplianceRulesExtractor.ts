@@ -277,8 +277,8 @@ export class ComplianceRulesExtractor {
   /**
    * Get regulatory patterns for specific regulation types
    */
-  private getRegulatoryPatterns(regulation: string): Array<{regex: RegExp, type: string}> {
-    const patterns: Record<string, Array<{regex: RegExp, type: string}>> = {
+  private getRegulatoryPatterns(regulation: string): {regex: RegExp, type: string}[] {
+    const patterns: Record<string, {regex: RegExp, type: string}[]> = {
       'NAR Code': [
         { regex: /Article\s+\d+[:\.]?\s*(.+?)(?=Article|\n\n|$)/gis, type: 'article' },
         { regex: /Standard\s+of\s+Practice\s+\d+-\d+[:\.]?\s*(.+?)(?=Standard|\n\n|$)/gis, type: 'standard' },

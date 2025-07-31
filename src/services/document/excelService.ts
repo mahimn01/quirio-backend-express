@@ -199,7 +199,7 @@ async extractExcelContent(
         sheets.push(sheetName);
         
         const sheetData: Record<string, any>[] = [];
-        let headers: string[] = [];
+        const headers: string[] = [];
         
         // Get headers from first row
         const firstRow = worksheet.getRow(1);

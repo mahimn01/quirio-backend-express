@@ -55,10 +55,10 @@ export interface MetadataRelationship {
  */
 class SmartMetadataEngine {
 	private openai: OpenAI;
-	private metadataRelationships: Map<string, MetadataRelationship[]> = new Map();
-	private fieldImportanceCache: Map<string, Record<string, number>> = new Map();
-	private semanticFieldMappings: Map<string, string[]> = new Map();
-	private metadataEvolutionHistory: Map<string, any[]> = new Map();
+	private metadataRelationships = new Map<string, MetadataRelationship[]>();
+	private fieldImportanceCache = new Map<string, Record<string, number>>();
+	private semanticFieldMappings = new Map<string, string[]>();
+	private metadataEvolutionHistory = new Map<string, any[]>();
 
 	// Pre-computed metadata field relationships for real estate domain
 	private readonly domainKnowledge = {
@@ -223,7 +223,7 @@ class SmartMetadataEngine {
 		priorities: Record<string, number>
 	): MetadataScore {
 		let relevanceScore = 0;
-		let confidenceScore = 0.7; // Base confidence
+		const confidenceScore = 0.7; // Base confidence
 		const reasoning: string[] = [];
 
 		// Base priority from domain knowledge

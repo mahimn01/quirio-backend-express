@@ -393,8 +393,8 @@ export class LegalRequirementsProcessor {
   /**
    * Get category-specific parsing patterns
    */
-  private getCategoryPatterns(category: string): Array<{regex: RegExp, type: string}> {
-    const patterns: Record<string, Array<{regex: RegExp, type: string}>> = {
+  private getCategoryPatterns(category: string): {regex: RegExp, type: string}[] {
+    const patterns: Record<string, {regex: RegExp, type: string}[]> = {
       'fair housing': [
         { regex: /discrimination\s+based\s+on\s+(.+?)(?=\.|$)/gi, type: 'discrimination' },
         { regex: /prohibited\s+practices?\s*[:\.]?\s*(.+?)(?=\n\n|$)/gis, type: 'prohibition' },
@@ -428,8 +428,8 @@ export class LegalRequirementsProcessor {
   /**
    * Extract matches using pattern
    */
-  private extractMatches(content: string, pattern: {regex: RegExp, type: string}): Array<{text: string, type: string}> {
-    const matches: Array<{text: string, type: string}> = [];
+  private extractMatches(content: string, pattern: {regex: RegExp, type: string}): {text: string, type: string}[] {
+    const matches: {text: string, type: string}[] = [];
     let match;
     
     while ((match = pattern.regex.exec(content)) !== null) {

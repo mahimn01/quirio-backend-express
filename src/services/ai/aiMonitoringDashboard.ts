@@ -57,13 +57,13 @@ export interface AlertSummary {
     high: number;
     medium: number;
     low: number;
-    recent: Array<{
+    recent: {
         id: string;
         type: string;
         message: string;
         severity: 'low' | 'medium' | 'high' | 'critical';
         timestamp: Date;
-    }>;
+    }[];
 }
 
 /**
@@ -71,10 +71,10 @@ export interface AlertSummary {
  */
 export interface PerformanceTrends {
     timeRange: { start: Date; end: Date };
-    responseTimeTrend: Array<{ timestamp: Date; value: number }>;
-    errorRateTrend: Array<{ timestamp: Date; value: number }>;
-    throughputTrend: Array<{ timestamp: Date; value: number }>;
-    userActivityTrend: Array<{ timestamp: Date; value: number }>;
+    responseTimeTrend: { timestamp: Date; value: number }[];
+    errorRateTrend: { timestamp: Date; value: number }[];
+    throughputTrend: { timestamp: Date; value: number }[];
+    userActivityTrend: { timestamp: Date; value: number }[];
 }
 
 /**
@@ -82,9 +82,9 @@ export interface PerformanceTrends {
  */
 export class AIMonitoringDashboard {
     private static instance: AIMonitoringDashboard;
-    private widgets: Map<string, DashboardWidget> = new Map();
+    private widgets = new Map<string, DashboardWidget>();
     private realTimeMetrics: RealTimeMetrics[] = [];
-    private serviceHealthStatuses: Map<string, ServiceHealthStatus> = new Map();
+    private serviceHealthStatuses = new Map<string, ServiceHealthStatus>();
     private alertSummary: AlertSummary = {
         total: 0,
         critical: 0,
@@ -193,9 +193,9 @@ export class AIMonitoringDashboard {
      */
     public getErrorAnalysisDashboard(): {
         errorPatterns: ErrorPattern[];
-        topErrors: Array<{ type: AIErrorType; count: number; trend: 'up' | 'down' | 'stable' }>;
-        errorDistribution: Array<{ type: AIErrorType; percentage: number }>;
-        recentErrors: Array<{ timestamp: Date; type: AIErrorType; message: string; userId?: string }>;
+        topErrors: { type: AIErrorType; count: number; trend: 'up' | 'down' | 'stable' }[];
+        errorDistribution: { type: AIErrorType; percentage: number }[];
+        recentErrors: { timestamp: Date; type: AIErrorType; message: string; userId?: string }[];
         resolutionMetrics: {
             averageResolutionTime: number;
             resolvedPatterns: number;
@@ -514,7 +514,7 @@ export class AIMonitoringDashboard {
         return (healthyMetrics / recentMetrics.length) * 100;
     }
 
-    private calculateTopErrors(patterns: ErrorPattern[]): Array<{ type: AIErrorType; count: number; trend: 'up' | 'down' | 'stable' }> {
+    private calculateTopErrors(patterns: ErrorPattern[]): { type: AIErrorType; count: number; trend: 'up' | 'down' | 'stable' }[] {
         const errorCounts = new Map<AIErrorType, number>();
 
         patterns.forEach(pattern => {
@@ -530,7 +530,7 @@ export class AIMonitoringDashboard {
             .sort((a, b) => b.count - a.count);
     }
 
-    private calculateErrorDistribution(patterns: ErrorPattern[]): Array<{ type: AIErrorType; percentage: number }> {
+    private calculateErrorDistribution(patterns: ErrorPattern[]): { type: AIErrorType; percentage: number }[] {
         const totalErrors = patterns.reduce((sum, p) => sum + p.frequency, 0);
         const errorCounts = new Map<AIErrorType, number>();
 
@@ -546,7 +546,7 @@ export class AIMonitoringDashboard {
             .sort((a, b) => b.percentage - a.percentage);
     }
 
-    private getRecentErrors(): Array<{ timestamp: Date; type: AIErrorType; message: string; userId?: string }> {
+    private getRecentErrors(): { timestamp: Date; type: AIErrorType; message: string; userId?: string }[] {
         // This would typically query recent error logs
         // For now, return a simplified structure
         return [];
@@ -657,13 +657,13 @@ export class AIMonitoringDashboard {
         };
     }
 
-    private getRecentAlerts(): Array<{
+    private getRecentAlerts(): {
         id: string;
         type: string;
         message: string;
         severity: 'low' | 'medium' | 'high' | 'critical';
         timestamp: Date;
-    }> {
+    }[] {
         // This would typically query recent alerts from the error aggregator
         // For now, return a simplified structure
         return [];

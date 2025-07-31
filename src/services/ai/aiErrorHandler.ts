@@ -85,7 +85,7 @@ export interface ErrorContext {
  */
 export class AIErrorHandler {
   private static instance: AIErrorHandler;
-  private errorHistory: Map<string, AIError[]> = new Map();
+  private errorHistory = new Map<string, AIError[]>();
   private maxHistorySize = 100;
 
   /**

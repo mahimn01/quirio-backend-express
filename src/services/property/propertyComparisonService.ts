@@ -141,7 +141,7 @@ class PropertyComparisonService {
 	compareProperties(
 		referenceProperty: House | PropertyDetail,
 		propertiesToCompare: PropertyDetail[]
-	): Array<{ property: PropertyDetail; similarityScore: number; differences: Record<string, any> }> {
+	): { property: PropertyDetail; similarityScore: number; differences: Record<string, any> }[] {
 		const results = [];
 
 		for (const property of propertiesToCompare) {

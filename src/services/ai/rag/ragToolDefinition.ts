@@ -708,7 +708,7 @@ async function handleSpecializedRagTool(
 		logger.info(`Handling ${toolIntent} RAG call for query: "${query}" (Max Results: ${effectiveMaxResults})`);
 
 		// STRICT document type filtering - ensures NO OVERLAP between tools
-		let enhancedTopicFilters = [...topicFilters];
+		const enhancedTopicFilters = [...topicFilters];
 		let documentTypes: string[] = [];
 		switch (toolIntent) {
 			case 'regulatory':
@@ -1039,7 +1039,7 @@ export async function handleRetrieveRealEstateKnowledgeTool(
 		} // Add more basic intent detection if needed
 
 		// Minimum score based on precisenessLevel
-		let minScore = 0.55; // Use the NEW lowered defaults from previous step
+		const minScore = 0.55; // Use the NEW lowered defaults from previous step
 		// switch (precisenessLevel) {
 		// 	case 'high': minScore = 0.75; break;
 		// 	case 'medium': minScore = 0.65; break;

@@ -43,7 +43,7 @@ export interface NetworkConditionConfig {
 
 export class ErrorSimulator {
   private static instance: ErrorSimulator;
-  private activeSimulations: Map<string, any> = new Map();
+  private activeSimulations = new Map<string, any>();
 
   static getInstance(): ErrorSimulator {
     if (!ErrorSimulator.instance) {
@@ -219,12 +219,12 @@ export class ErrorSimulator {
     duration: number;
   }): {
     users: string[];
-    requests: Array<{
+    requests: {
       userId: string;
       operation: string;
       timestamp: Date;
       shouldError: boolean;
-    }>;
+    }[];
   } {
     const users = Array.from({ length: config.userCount }, (_, i) => `load-user-${i}`);
     const requests: any[] = [];

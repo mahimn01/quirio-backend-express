@@ -178,12 +178,12 @@ export class responseGeneratorService {
 			let gatheredKnowledge = knowledgeResult?.gatheredKnowledge || '';
 			let knowledgeSources: KnowledgeSource[] =
 				knowledgeResult?.knowledgeSources || [];
-			let thinkingTokens = 0;
+			const thinkingTokens = 0;
 
 			// Initialize response tracking for the multi-turn loop
-			let finalText = '';
-			let currentMessages = [...messages]; // Copy initial messages array
-			let toolCallsIterations = 0;
+			const finalText = '';
+			const currentMessages = [...messages]; // Copy initial messages array
+			const toolCallsIterations = 0;
 			const MAX_TOOL_ITERATIONS = 5; // Safety limit to prevent infinite loops
 
 			// PHASE 1: Check if knowledge gathering has been completed
@@ -295,7 +295,7 @@ export class responseGeneratorService {
 			// 	intentData,
 			// );
 
-			let currentMessagesCopy = [...messages]; // Work on a copy
+			const currentMessagesCopy = [...messages]; // Work on a copy
 
 			// INJECT LONG-TERM MEMORY CONTEXT ---
 			if (retrievedMemories.length > 0) {
@@ -429,7 +429,7 @@ export class responseGeneratorService {
 				`[${requestId}] Starting iterative response generation with ${claudeTools.length} tools, ${thinkingUsed ? 'with' : 'without'} thinking, knowledge: ${gatheredKnowledge.length > 0}`,
 			);
 
-			let currentMessagesForTools = [...messages]; // Use a mutable copy for the loop
+			const currentMessagesForTools = [...messages]; // Use a mutable copy for the loop
 			let toolChainIteration = 0;
 			const MAX_TOOL_CHAIN_ITERATIONS = 10; // Safety limit
 			let shouldContinueToolChain = true;
@@ -438,8 +438,8 @@ export class responseGeneratorService {
 			let finalUiControlCommands: any[] | null = null;
 
 			let allSavedHomeIds: string[] = [];
-			let aggregatedProperties: PropertyDetail[] = [];
-			let aggregatedWebSearches: WebSearchBatchResult[] = [];
+			const aggregatedProperties: PropertyDetail[] = [];
+			const aggregatedWebSearches: WebSearchBatchResult[] = [];
 			// Add others if needed
 
 			while (

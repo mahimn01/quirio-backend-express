@@ -49,9 +49,9 @@ export interface PrecomputeTask {
  */
 class AdvancedCachingEngine {
 	private redis: Redis | null = null;
-	private memoryCache: Map<string, CacheEntry<any>> = new Map();
-	private queryPatterns: Map<string, number> = new Map();
-	private precomputeTasks: Map<string, PrecomputeTask> = new Map();
+	private memoryCache = new Map<string, CacheEntry<any>>();
+	private queryPatterns = new Map<string, number>();
+	private precomputeTasks = new Map<string, PrecomputeTask>();
 	private cacheStats = {
 		hits: 0,
 		misses: 0,
@@ -616,7 +616,7 @@ class AdvancedCachingEngine {
 	/**
 	 * Get query pattern insights
 	 */
-	getQueryPatternInsights(): Array<{ pattern: string; frequency: number }> {
+	getQueryPatternInsights(): { pattern: string; frequency: number }[] {
 		return Array.from(this.queryPatterns.entries())
 			.map(([pattern, frequency]) => ({ pattern, frequency }))
 			.sort((a, b) => b.frequency - a.frequency);

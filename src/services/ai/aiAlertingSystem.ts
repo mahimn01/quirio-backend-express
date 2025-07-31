@@ -88,12 +88,12 @@ export interface AlertRule {
   };
   escalation: {
     enabled: boolean;
-    levels: Array<{
+    levels: {
       level: number;
       delayMinutes: number;
       recipients: string[];
       actions: string[];
-    }>;
+    }[];
   };
   suppressionRules: {
     enabled: boolean;
@@ -122,11 +122,11 @@ export interface NotificationChannel {
  */
 export class AIAlertingSystem {
   private static instance: AIAlertingSystem;
-  private alerts: Map<string, Alert> = new Map();
-  private alertRules: Map<string, AlertRule> = new Map();
-  private notificationChannels: Map<string, NotificationChannel> = new Map();
-  private suppressionCache: Map<string, Date[]> = new Map();
-  private escalationTimers: Map<string, NodeJS.Timeout> = new Map();
+  private alerts = new Map<string, Alert>();
+  private alertRules = new Map<string, AlertRule>();
+  private notificationChannels = new Map<string, NotificationChannel>();
+  private suppressionCache = new Map<string, Date[]>();
+  private escalationTimers = new Map<string, NodeJS.Timeout>();
 
   private readonly maxAlertsHistory = 10000;
   private readonly evaluationInterval = 30000; // 30 seconds
@@ -659,9 +659,10 @@ export class AIAlertingSystem {
         return aiMetricsCollector.getErrorRate(60);
       case 'rate_limit_hit_rate':
         return aiMetricsCollector.getRateLimitHitRate(60);
-      case 'critical_error_frequency':
+      case 'critical_error_frequency': {
         const criticalPatterns = aiErrorAggregator.getErrorPatterns({ severity: 'critical' });
         return criticalPatterns.reduce((sum, p) => sum + p.frequency, 0);
+      }
       default:
         return 0;
     }

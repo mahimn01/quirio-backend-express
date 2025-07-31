@@ -88,9 +88,9 @@ export async function handleStreamingError(
  * Example: Batch error handling for multiple AI operations
  */
 export async function handleBatchOperationErrors(
-  errors: Array<{ operation: string; error: any; userId: string }>,
+  errors: { operation: string; error: any; userId: string }[],
   batchId: string
-): Promise<Array<{ operation: string; aiError: AIError; shouldRetry: boolean }>> {
+): Promise<{ operation: string; aiError: AIError; shouldRetry: boolean }[]> {
   const results = [];
   
   for (const { operation, error, userId } of errors) {

@@ -1,4 +1,6 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
+import path from 'path';
+import fs from 'fs';
 import SystemStatusController from './components/system-status/SystemStatusController';
 import { RouteDefinition } from './types/RouteDefinition';
 import logger from './lib/logger';
@@ -121,7 +123,7 @@ async function isUserAdmin(userId: string): Promise<boolean> {
 const requireAdmin = async (
 	req: AuthenticatedRequest,
 	res: Response,
-	next: Function,
+	next: NextFunction,
 ) => {
 	try {
 		if (!req.user) {
@@ -430,7 +432,7 @@ export default function registerRoutes(): Router {
 					}
 
 					const uploadDir = await fileStorage.getUploadDirectory();
-					const filePath = require('path').join(uploadDir, filename);
+					const filePath = path.join(uploadDir, filename);
 
 					// Check if file exists
 					const fileExists = await fileStorage.fileExists(filename);
@@ -457,7 +459,6 @@ export default function registerRoutes(): Router {
 					);
 
 					// Stream the file
-					const fs = require('fs');
 					const fileStream = fs.createReadStream(filePath);
 					fileStream.pipe(res);
 				} catch (error) {

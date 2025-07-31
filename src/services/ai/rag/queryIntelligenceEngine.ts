@@ -88,9 +88,9 @@ export interface ParallelizationHint {
  */
 class QueryIntelligenceEngine {
 	private openai: OpenAI;
-	private queryPatternCache: Map<string, QueryAnalysis> = new Map();
-	private performanceMetrics: Map<string, number> = new Map();
-	private learningData: Map<string, any> = new Map();
+	private queryPatternCache = new Map<string, QueryAnalysis>();
+	private performanceMetrics = new Map<string, number>();
+	private learningData = new Map<string, any>();
 
 	constructor() {
 		const apiKey = process.env.OPENAI_API_KEY;

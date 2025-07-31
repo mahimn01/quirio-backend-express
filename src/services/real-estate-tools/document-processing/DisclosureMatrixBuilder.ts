@@ -661,7 +661,7 @@ export class DisclosureMatrixBuilder {
   /**
    * Get property characteristic patterns
    */
-  private getPropertyCharacteristicPatterns(): Array<{regex: RegExp, type: string}> {
+  private getPropertyCharacteristicPatterns(): {regex: RegExp, type: string}[] {
     return [
       { regex: /age.*(\d{4})/gi, type: 'age' },
       { regex: /(residential|commercial)/gi, type: 'type' },
@@ -673,8 +673,8 @@ export class DisclosureMatrixBuilder {
   /**
    * Extract characteristic matches
    */
-  private extractCharacteristicMatches(content: string, pattern: {regex: RegExp, type: string}): Array<{text: string, type: string}> {
-    const matches: Array<{text: string, type: string}> = [];
+  private extractCharacteristicMatches(content: string, pattern: {regex: RegExp, type: string}): {text: string, type: string}[] {
+    const matches: {text: string, type: string}[] = [];
     let match;
     
     while ((match = pattern.regex.exec(content)) !== null) {

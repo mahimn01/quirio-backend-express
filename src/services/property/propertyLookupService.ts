@@ -105,12 +105,12 @@ class PropertyLookupService {
 	 * @returns Array of property details
 	 */
 	async batchLookupProperties(
-		addresses: Array<{
+		addresses: {
 			street: string;
 			city: string;
 			state: string;
 			zip?: string;
-		}>,
+		}[],
 		options: Partial<LookupOptions> = {}
 	): Promise<PropertyDetail[]> {
 		if (!propertyApiService.checkConfiguration()) {

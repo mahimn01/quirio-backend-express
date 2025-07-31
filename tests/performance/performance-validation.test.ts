@@ -453,7 +453,7 @@ describe('Performance Validation Tests', () => {
       const failureRate = 0.3; // 30% failure rate
       
       let redisFailures = 0;
-      let operationsCompleted = 0;
+      const operationsCompleted = 0;
 
       // Simulate intermittent Redis failures
       mockRedis.get.mockImplementation(() => {

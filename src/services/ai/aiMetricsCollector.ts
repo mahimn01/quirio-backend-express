@@ -75,10 +75,10 @@ export interface AggregatedMetrics {
   errorRate: number;
   averageResponseTime: number;
   rateLimitHitRate: number;
-  topErrors: Array<{ type: AIErrorType; count: number; percentage: number }>;
+  topErrors: { type: AIErrorType; count: number; percentage: number }[];
   userTierBreakdown: Record<string, number>;
   operationBreakdown: Record<string, number>;
-  hourlyTrends: Array<{ hour: number; operations: number; errors: number }>;
+  hourlyTrends: { hour: number; operations: number; errors: number }[];
 }
 
 /**
@@ -469,8 +469,8 @@ export class AIMetricsCollector {
     activity: UserActivityMetrics[],
     errors: ErrorRateMetrics[],
     timeRange: { start: Date; end: Date }
-  ): Array<{ hour: number; operations: number; errors: number }> {
-    const trends: Array<{ hour: number; operations: number; errors: number }> = [];
+  ): { hour: number; operations: number; errors: number }[] {
+    const trends: { hour: number; operations: number; errors: number }[] = [];
     
     const startHour = timeRange.start.getHours();
     const endHour = timeRange.end.getHours();

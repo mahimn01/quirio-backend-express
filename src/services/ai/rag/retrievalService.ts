@@ -193,7 +193,7 @@ class RetrievalService {
 			const isTrecFormQuery = this.detectTrecFormQuery(query);
 			
 			// Enhanced prompt for reranking with TREC form awareness
-			let prompt = `You are a specialized real estate information retrieval expert with deep knowledge of TREC forms and Texas real estate practices. Your task is to rank the relevance of passages to the given query.
+			const prompt = `You are a specialized real estate information retrieval expert with deep knowledge of TREC forms and Texas real estate practices. Your task is to rank the relevance of passages to the given query.
 
 Query: ${query}
 ${searchContext ? `\nSearch Context: ${searchContext}` : ''}

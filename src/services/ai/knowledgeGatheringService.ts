@@ -136,7 +136,7 @@ export class KnowledgeGatheringService {
 		);
 
 		// --- State Initialization ---
-		let allToolResults: ToolResult[] = [];
+		const allToolResults: ToolResult[] = [];
 		let allKnowledgeSources: KnowledgeSource[] = [];
 		let knowledgeSummary = '';
 		let synthesizedKnowledge = ''; // Will hold the final synthesized text
@@ -221,7 +221,7 @@ export class KnowledgeGatheringService {
 
 
 			// --- Prepare for Iterative Loop ---
-			let currentMessagesForLoop: ChatCompletionMessageParam[] = initialMessages;
+			const currentMessagesForLoop: ChatCompletionMessageParam[] = initialMessages;
 			let toolChainIteration = 0;
 			let shouldContinueToolChain = true;
 
@@ -371,7 +371,7 @@ export class KnowledgeGatheringService {
 						);
 
 						// **ENHANCED: Check for critical tool errors before proceeding**
-						let criticalErrorOccurred = false;
+						const criticalErrorOccurred = false;
 						let feedbackForClaude = ''; // Message to guide Claude in the next turn
 
 						executedToolResults.forEach(tr => {
@@ -437,7 +437,7 @@ export class KnowledgeGatheringService {
 							}
 
 							// 2. User message with tool results AND next instructions + feedback
-							const toolResultsMessageContent: Array<{
+							const toolResultsMessageContent: ({
 								type: 'tool_result';
 								tool_use_id: string;
 								content: string | object; // Should be the JSON string from the handler
@@ -445,7 +445,7 @@ export class KnowledgeGatheringService {
 							} | {
 								type: 'text';
 								text: string;
-							}> = executedToolResults.map((tr) => ({
+							})[] = executedToolResults.map((tr) => ({
 								type: 'tool_result',
 								tool_use_id: tr.tool_call_id,
 								content: tr.output, // Pass the raw output string (JSON) back
@@ -779,7 +779,7 @@ export class KnowledgeGatheringService {
 					timestamp: now.toISOString(),
 					isError: result.is_error ?? false,
 				};
-				let confidence = result.is_error ? 0.3 : 0.85; // Lower confidence for errors
+				const confidence = result.is_error ? 0.3 : 0.85; // Lower confidence for errors
 
 				let parsedOutput: any;
 				let isJson = false;

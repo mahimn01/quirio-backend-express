@@ -44,8 +44,8 @@ interface ErrorRecoveryResult {
  */
 class ErrorRecoverySystem {
 	private recoveryOptions: ErrorRecoveryOptions;
-	private degradationHistory: Map<string, number> = new Map();
-	private fallbackResponses: Map<string, string> = new Map();
+	private degradationHistory = new Map<string, number>();
+	private fallbackResponses = new Map<string, string>();
 
 	constructor(options: Partial<ErrorRecoveryOptions> = {}) {
 		this.recoveryOptions = {
@@ -410,7 +410,7 @@ class ConnectionPoolManager {
 	private config: ConnectionPoolConfig;
 	private monitor!: ConnectionPoolMonitor;
 	private monitoringInterval: NodeJS.Timeout | null = null;
-	private connectionMetrics: Map<string, { created: number; requests: number }> = new Map();
+	private connectionMetrics = new Map<string, { created: number; requests: number }>();
 
 	constructor(config: Partial<ConnectionPoolConfig> = {}) {
 		this.config = {
@@ -795,7 +795,7 @@ export class ClaudeService {
 		market: [
 			/market trend|forecast|prediction|projected growth|historical performance|comparison|analyze the market/i,
 			/property values|price trends|market conditions|housing market|inventory level/i,
-			/days on market|months of inventory|absorption rate|seller\'s market|buyer\'s market/i,
+			/days on market|months of inventory|absorption rate|seller's market|buyer's market/i,
 		],
 		analysis: [
 			/compare|evaluation|assess|analyze|calculate|estimate|quantify|determine|measure|evaluate/i,
@@ -1317,7 +1317,7 @@ export class ClaudeService {
 					
 					// Use Claude 4's stop message API endpoint
 					// Note: This API may not be available in all SDK versions
-					// @ts-ignore - Claude 4 stop API may not be in current SDK types
+					// @ts-expect-error - Claude 4 stop API may not be in current SDK types
 					await this.anthropic.messages.stop(streamData.claudeMessageId);
 					
 					const apiStopDuration = Date.now() - apiStopStartTime;
@@ -2228,11 +2228,11 @@ export class ClaudeService {
 			onThinkingProgress = () => { }, // Callback for thinking progress
 			onThinkingChunk = (chunk, fullThinking, signature) => {
 				logger.debug(`[${requestId}] Received thinking chunk${signature ? ' with signature' : ''}. Chunk length: ${chunk.length}`);
-				let thinkingContentBuffer = fullThinking; // Keep track of full thinking content
+				const thinkingContentBuffer = fullThinking; // Keep track of full thinking content
 
 				// CRITICAL: Store the signature if provided
 				if (typeof signature === 'string' && signature.trim().length > 0) {
-					let thinkingSignatureBuffer = signature;
+					const thinkingSignatureBuffer = signature;
 					logger.debug(`[${requestId}] Updated thinkingSignatureBuffer with value: ${signature.substring(0, 20)}...`);
 				} else if (signature !== undefined) {
 					logger.warn(`[${requestId}] Received non-string signature: ${typeof signature}`);

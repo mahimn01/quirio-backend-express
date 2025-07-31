@@ -79,6 +79,7 @@ function getFileSizeLimit(mimeType: string): number {
  */
 function validateFileName(filename: string): boolean {
   // Check for dangerous characters
+  // eslint-disable-next-line no-control-regex
   const dangerousChars = /[<>:"/\\|?*\x00-\x1f]/;
   if (dangerousChars.test(filename)) {
     return false;
@@ -207,7 +208,7 @@ function handleUploadError(
 ): void {
   if (error instanceof multer.MulterError) {
     let message = 'File upload error';
-    let statusCode = 400;
+    const statusCode = 400;
     
     switch (error.code) {
       case 'LIMIT_FILE_SIZE':

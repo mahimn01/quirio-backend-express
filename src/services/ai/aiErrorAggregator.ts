@@ -37,15 +37,15 @@ export interface ErrorReport {
     uniqueErrors: number;
     affectedUsers: number;
     errorRate: number;
-    topErrorTypes: Array<{ type: AIErrorType; count: number; percentage: number }>;
+    topErrorTypes: { type: AIErrorType; count: number; percentage: number }[];
     criticalPatterns: number;
   };
   patterns: ErrorPattern[];
   recommendations: string[];
   trends: {
-    hourlyErrorCounts: Array<{ hour: number; count: number }>;
-    dailyErrorCounts: Array<{ date: string; count: number }>;
-    errorTypeEvolution: Array<{ type: AIErrorType; trend: 'increasing' | 'decreasing' | 'stable' }>;
+    hourlyErrorCounts: { hour: number; count: number }[];
+    dailyErrorCounts: { date: string; count: number }[];
+    errorTypeEvolution: { type: AIErrorType; trend: 'increasing' | 'decreasing' | 'stable' }[];
   };
   systemImpact: {
     performanceImpact: number; // percentage
@@ -83,10 +83,10 @@ export interface AlertConfig {
  */
 export class AIErrorAggregator {
   private static instance: AIErrorAggregator;
-  private errorPatterns: Map<string, ErrorPattern> = new Map();
+  private errorPatterns = new Map<string, ErrorPattern>();
   private errorReports: ErrorReport[] = [];
-  private alertConfigs: Map<string, AlertConfig> = new Map();
-  private alertHistory: Map<string, Date> = new Map();
+  private alertConfigs = new Map<string, AlertConfig>();
+  private alertHistory = new Map<string, Date>();
 
   private readonly maxReportsHistory = 100;
   private readonly patternDetectionWindow = 60; // minutes
@@ -562,7 +562,7 @@ export class AIErrorAggregator {
 
   private calculateErrorTrends(patterns: ErrorPattern[], timeRange: { start: Date; end: Date }): ErrorReport['trends'] {
     // Calculate hourly error counts
-    const hourlyErrorCounts: Array<{ hour: number; count: number }> = [];
+    const hourlyErrorCounts: { hour: number; count: number }[] = [];
     for (let hour = 0; hour < 24; hour++) {
       const count = patterns.reduce((sum, pattern) => {
         return sum + (pattern.lastOccurrence.getHours() === hour ? pattern.frequency : 0);
@@ -571,7 +571,7 @@ export class AIErrorAggregator {
     }
 
     // Calculate daily error counts (simplified for last 7 days)
-    const dailyErrorCounts: Array<{ date: string; count: number }> = [];
+    const dailyErrorCounts: { date: string; count: number }[] = [];
     for (let i = 6; i >= 0; i--) {
       const date = new Date(Date.now() - i * 24 * 60 * 60 * 1000);
       const dateStr = date.toISOString().split('T')[0];
@@ -583,7 +583,7 @@ export class AIErrorAggregator {
     }
 
     // Calculate error type evolution (simplified)
-    const errorTypeEvolution: Array<{ type: AIErrorType; trend: 'increasing' | 'decreasing' | 'stable' }> = [];
+    const errorTypeEvolution: { type: AIErrorType; trend: 'increasing' | 'decreasing' | 'stable' }[] = [];
     const errorTypes = Array.from(new Set(patterns.map(p => p.type)));
 
     errorTypes.forEach(type => {

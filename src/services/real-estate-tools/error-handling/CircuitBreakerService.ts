@@ -222,7 +222,7 @@ export class ToolCircuitBreaker {
  * Circuit breaker service managing all tool circuit breakers
  */
 export class CircuitBreakerService {
-  private circuitBreakers: Map<string, ToolCircuitBreaker> = new Map();
+  private circuitBreakers = new Map<string, ToolCircuitBreaker>();
   private defaultConfig: CircuitBreakerConfig = {
     failureThreshold: 5,      // 5 failures
     recoveryTimeout: 30000,   // 30 seconds

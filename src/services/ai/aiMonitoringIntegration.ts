@@ -82,7 +82,7 @@ export interface MonitoringConfig {
  */
 export class AIMonitoringIntegration {
   private static instance: AIMonitoringIntegration;
-  private activeRequests: Map<string, AIRequestContext> = new Map();
+  private activeRequests = new Map<string, AIRequestContext>();
   private eventQueue: MonitoringEvent[] = [];
   private config: MonitoringConfig;
   
@@ -453,11 +453,11 @@ export class AIMonitoringIntegration {
    */
   public generateHealthReport(): {
     overall: 'healthy' | 'warning' | 'critical';
-    components: Array<{
+    components: {
       name: string;
       status: 'healthy' | 'warning' | 'critical';
       details: string;
-    }>;
+    }[];
     recommendations: string[];
     summary: {
       errorRate: number;

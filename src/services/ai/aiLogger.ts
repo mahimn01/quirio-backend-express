@@ -402,7 +402,7 @@ export class AILogger {
     totalErrors: number;
     errorsByType: Record<AIErrorType, number>;
     errorsByCode: Record<AIErrorCode, number>;
-    topErrorMessages: Array<{ message: string; count: number }>;
+    topErrorMessages: { message: string; count: number }[];
     affectedUsers: number;
   }> {
     // This would typically query a database or log aggregation service

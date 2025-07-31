@@ -47,9 +47,9 @@ export interface EnsembleStrategy {
  */
 class MultiVectorRetrievalEngine {
 	private openai: OpenAI;
-	private embeddingCache: Map<string, number[]> = new Map();
-	private resultCache: Map<string, MultiVectorResult[]> = new Map();
-	private performanceTracker: Map<string, number[]> = new Map();
+	private embeddingCache = new Map<string, number[]>();
+	private resultCache = new Map<string, MultiVectorResult[]>();
+	private performanceTracker = new Map<string, number[]>();
 
 	// Multiple embedding models for different content types
 	private embeddingModels = {

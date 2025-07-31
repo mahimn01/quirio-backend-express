@@ -74,10 +74,10 @@ export type RetryStrategy = 'immediate' | 'exponential_backoff' | 'linear_backof
  * Core component delivering 10x speed improvement through intelligent concurrency
  */
 class ParallelProcessingEngine {
-	private taskQueue: Map<TaskType, ProcessingTask<any>[]> = new Map();
-	private activeTasks: Map<string, ProcessingTask<any>> = new Map();
-	private completedTasks: Map<string, TaskResult<any>> = new Map();
-	private workerPool: Map<string, Worker> = new Map();
+	private taskQueue = new Map<TaskType, ProcessingTask<any>[]>();
+	private activeTasks = new Map<string, ProcessingTask<any>>();
+	private completedTasks = new Map<string, TaskResult<any>>();
+	private workerPool = new Map<string, Worker>();
 	
 	private readonly systemCapacity = {
 		maxConcurrentTasks: Math.max(4, os.cpus().length * 2),
@@ -115,7 +115,7 @@ class ParallelProcessingEngine {
 	 */
 	async processRetrievalRequest(
 		queryAnalysis: QueryAnalysis,
-		retrievalOperations: Array<() => Promise<any>>,
+		retrievalOperations: (() => Promise<any>)[],
 		options: {
 			maxConcurrency?: number;
 			timeoutMs?: number;
@@ -154,7 +154,7 @@ class ParallelProcessingEngine {
 	 */
 	private createOptimalPipeline(
 		queryAnalysis: QueryAnalysis,
-		operations: Array<() => Promise<any>>,
+		operations: (() => Promise<any>)[],
 		options: any
 	): ProcessingPipeline {
 		const pipelineId = this.generateRequestId();
@@ -679,7 +679,7 @@ class ParallelProcessingEngine {
 	/**
 	 * Get active task information
 	 */
-	getActiveTaskInfo(): Array<{ id: string; type: TaskType; duration: number }> {
+	getActiveTaskInfo(): { id: string; type: TaskType; duration: number }[] {
 		const now = Date.now();
 		return Array.from(this.activeTasks.values()).map(task => ({
 			id: task.id,

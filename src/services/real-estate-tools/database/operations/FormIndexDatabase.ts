@@ -156,7 +156,7 @@ export class FormIndexDatabase {
   public async comprehensiveSearch(query: FormQuery): Promise<FormIndex[]> {
     const startTime = Date.now();
     
-    let results: FormIndex[] = [];
+    const results: FormIndex[] = [];
     
     // 1. Try exact form number match first (highest priority)
     if (query.formNumbers.length > 0) {

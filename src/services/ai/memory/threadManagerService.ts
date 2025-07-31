@@ -37,20 +37,20 @@ function formatAttachmentPlaceholder(attachment: MessageAttachment): string {
 class ThreadManagerService {
 	// ... (other class properties and methods as before) ...
 
-	private clientContextCache: Map<
+	private clientContextCache = new Map<
 		string,
 		{ context: string; timestamp: number; clientId: string }
-	> = new Map();
+	>();
 	private readonly CONTEXT_CACHE_TTL = 5 * 60 * 1000;
 
-	private extendedThinkingUsage: Map<
+	private extendedThinkingUsage = new Map<
 		string,
 		{
 			count: number;
 			lastUsed: number;
 			queriesUsedFor: string[];
 		}
-	> = new Map();
+	>();
 
 	async createThread(chatId: string): Promise<string> {
 		try {
@@ -338,7 +338,7 @@ class ThreadManagerService {
 			this.validateToolUsePairing(claudeMessages, threadId);
 
 			// --- Token Counting and Truncation ---
-			let finalHistory: Anthropic.Messages.MessageParam[] = [];
+			const finalHistory: Anthropic.Messages.MessageParam[] = [];
 			let currentTokenCount = 0;
 
 			for (let i = claudeMessages.length - 1; i >= 0; i--) {

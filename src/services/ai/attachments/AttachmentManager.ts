@@ -29,15 +29,22 @@ import * as crypto from 'crypto';
 import logger from '../../../lib/logger';
 import { MessageAttachment } from '../types';
 
+// Dynamic imports for database models
+let dbModels: any = null;
+let documentModel: any = null;
+let documentManagerModule: any = null;
+
 // Import database models with error handling
 let db: any = null;
 let Document: any = null;
 
 try {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
   const dbModule = require('../../../models');
   db = dbModule.default || dbModule;
   
   try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
     const docModule = require('../../../models/document.model');
     Document = docModule.Document || docModule.default;
   } catch (docError) {
@@ -67,6 +74,7 @@ let mammoth: any = null;
 let puppeteer: any = null;
 
 try {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
   sharp = require('sharp');
   logger.debug('Sharp image processing library loaded successfully');
 } catch (error) {
@@ -590,9 +598,10 @@ export class AttachmentManager {
         throw new Error(`File not found or could not be resolved: ${originalFileName}`);
       }
       
-      let { filePath, fileName, fileSize, mimeType, fileReference } = fileDetails;
+      let { filePath, fileName, fileSize, mimeType } = fileDetails;
+      const { fileReference } = fileDetails;
       let conversionApplied = '';
-      let originalFormat = path.extname(fileName).toLowerCase();
+      const originalFormat = path.extname(fileName).toLowerCase();
       let compressionRatio = 1;
       let imageAnalysis: any = undefined;
       
@@ -978,7 +987,7 @@ export class AttachmentManager {
         selectedSheets = [...allSheetNames];
         break;
         
-      case 'named':
+      case 'named': {
         // Look for sheets with meaningful names (not generic Sheet1, Sheet2, etc.)
         const meaningfulSheets = allSheetNames.filter(name => {
           const lowerName = name.toLowerCase();
@@ -1003,6 +1012,7 @@ export class AttachmentManager {
           selectedSheets = allSheetNames.slice(0, Math.min(3, allSheetNames.length));
         }
         break;
+      }
         
       default:
         // Default to all sheets
@@ -1310,7 +1320,7 @@ export class AttachmentManager {
 
   private detectMimeType(filePath: string): string {
     const ext = path.extname(filePath).toLowerCase();
-    const mimeTypes: { [key: string]: string } = {
+    const mimeTypes: Record<string, string> = {
       '.pdf': 'application/pdf',
       '.jpg': 'image/jpeg',
       '.jpeg': 'image/jpeg',

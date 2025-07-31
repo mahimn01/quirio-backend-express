@@ -140,8 +140,8 @@ class HomeGatheringService {
 		);
 
 		// --- State Initialization ---
-		let accumulatedProperties: PropertyDetail[] = []; // Stores validated properties across iterations
-		let accumulatedToolResults: ToolResult[] = []; // Stores raw results (success/error) of each tool call
+		const accumulatedProperties: PropertyDetail[] = []; // Stores validated properties across iterations
+		const accumulatedToolResults: ToolResult[] = []; // Stores raw results (success/error) of each tool call
 		let currentIteration = 0;
 		let shouldContinueLoop = true;
 		let firstGenuineError: string | undefined = undefined; // Stores the *first* significant error encountered
@@ -159,7 +159,7 @@ class HomeGatheringService {
 			.replace('{clientContext}', clientContextStr);
 
 		// Initial message history for the planning AI
-		let currentMessagesForLoop: ChatCompletionMessageParam[] = [
+		const currentMessagesForLoop: ChatCompletionMessageParam[] = [
 			{ role: 'user', content: initialPromptText },
 		];
 

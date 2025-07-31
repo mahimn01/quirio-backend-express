@@ -49,7 +49,7 @@ describe('End-to-End Error Recovery Tests', () => {
       const messageId = 'msg-rate-limit-recovery';
       const chatId = 'chat-recovery-test';
       
-      let phases = {
+      const phases = {
         errorReceived: false,
         warningReceived: false,
         recoveryReceived: false,
@@ -147,7 +147,7 @@ describe('End-to-End Error Recovery Tests', () => {
       const messageId = 'msg-context-recovery';
       const chatId = 'chat-context-recovery';
       
-      let phases = {
+      const phases = {
         errorReceived: false,
         suggestionProvided: false,
         userActionTaken: false,
@@ -245,7 +245,7 @@ describe('End-to-End Error Recovery Tests', () => {
       
       let retryAttempts = 0;
       const maxRetries = 3;
-      let phases = {
+      const phases = {
         errorReceived: false,
         firstRetryFailed: false,
         secondRetryFailed: false,
@@ -357,7 +357,7 @@ describe('End-to-End Error Recovery Tests', () => {
       const messageId = 'msg-tool-limit';
       const chatId = 'chat-tool-recovery';
       
-      let phases = {
+      const phases = {
         errorReceived: false,
         simplificationSuggested: false,
         userSimplified: false,
@@ -442,7 +442,7 @@ describe('End-to-End Error Recovery Tests', () => {
       const userId = 'test-user-coordination';
       const chatId = 'chat-coordination-test';
       
-      let phases = {
+      const phases = {
         apiRateLimited: false,
         websocketWarningReceived: false,
         websocketErrorReceived: false,
@@ -531,7 +531,7 @@ describe('End-to-End Error Recovery Tests', () => {
       const chatId = 'chat-multi-recovery';
       const messageId = 'msg-multi-recovery';
       
-      let phases = {
+      const phases = {
         websocketErrorReceived: false,
         httpRetryAttempted: false,
         websocketRecoveryReceived: false,
@@ -612,7 +612,7 @@ describe('End-to-End Error Recovery Tests', () => {
       const messageId = 'msg-state-consistency';
       const chatId = 'chat-state-test';
       
-      let phases = {
+      const phases = {
         initialErrorReceived: false,
         disconnected: false,
         reconnected: false,

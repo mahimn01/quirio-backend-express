@@ -480,8 +480,8 @@ class RAGContextManager {
 
 			// Enhance query with client context if available
 			// Enhance query - BE MORE SELECTIVE about context added
-			let enhancedQuery = query;
-			let contextAdded = false; // Flag to track if context was added
+			const enhancedQuery = query;
+			const contextAdded = false; // Flag to track if context was added
 
 			if (clientDetails) {
 				const clientContextParts = [];
