@@ -79,11 +79,32 @@ class DocumentRagIntegrationService {
 	private isProcessing = false;
 	private readonly maxRetries = 3;
 	private readonly processingInterval = 5000; // 5 seconds
+	private readonly systemDocumentsDirectory: string;
 
 	constructor() {
+		this.systemDocumentsDirectory =
+			process.env.SYSTEM_DOCUMENTS_DIR ||
+			path.join(process.cwd(), 'assets', 'system-documents');
 		// Start processing queue
 		this.startQueueProcessor();
 		logger.info('DocumentRagIntegrationService initialized');
+	}
+
+	/**
+	 * Get the correct file path for a document (handles both system docs and regular uploads)
+	 */
+	private async getDocumentFilePath(document: Document | SystemDocument): Promise<string> {
+		// Check if this is a system document
+		const isSystemDocument = 'isSystemDocument' in document ? document.isSystemDocument : false;
+		
+		if (isSystemDocument && !document.fileReference.includes('/')) {
+			// System document with relative path
+			return path.join(this.systemDocumentsDirectory, document.fileReference);
+		} else {
+			// User upload with UUID filename or absolute path
+			const uploadDir = await fileStorage.getUploadDirectory();
+			return path.join(uploadDir, document.fileReference);
+		}
 	}
 
 	/**
@@ -249,9 +270,8 @@ class DocumentRagIntegrationService {
 		try {
 			logger.info(`Processing system document ${document.id} for RAG`);
 
-			// Get file path using the correct FileStorage method
-			const uploadDir = await fileStorage.getUploadDirectory();
-			const filePath = path.join(uploadDir, document.fileReference);
+			// Get file path using the correct path resolution method
+			const filePath = await this.getDocumentFilePath(document);
 
 			// Create metadata for RAG
 			const metadata: DocumentMetadata = {
@@ -540,9 +560,8 @@ class DocumentRagIntegrationService {
 				`Updated document ${document.id} with RAG processing status: processing`,
 			);
 
-			// Get the file path
-			const uploadDir = await fileStorage.getUploadDirectory();
-			const filePath = path.join(uploadDir, document.fileReference);
+			// Get the file path using the correct path resolution method
+			const filePath = await this.getDocumentFilePath(document);
 
 			// Check if file exists
 			try {
@@ -822,9 +841,8 @@ class DocumentRagIntegrationService {
 				ragMetadata: inProgressMetadata,
 			});
 
-			// Get the file path
-			const uploadDir = await fileStorage.getUploadDirectory();
-			const filePath = path.join(uploadDir, document.fileReference);
+			// Get the file path using the correct path resolution method
+			const filePath = await this.getDocumentFilePath(document);
 
 			// Check if file exists
 			try {

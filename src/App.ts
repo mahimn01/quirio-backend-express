@@ -4,6 +4,15 @@ import express from 'express';
 import http from 'http';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
+import {
+	getHelmetConfig,
+	getCORSConfig,
+	additionalSecurityHeaders,
+	rateLimitHeaders,
+	developmentSecurityWarnings,
+	apiVersionHeaders,
+	requestIdHeader
+} from './middleware/securityHeaders';
 import 'dotenv/config';
 import swaggerUi from 'swagger-ui-express';
 import swaggerDocument from '../swagger.json';
@@ -11,6 +20,7 @@ import registerRoutes from './routes';
 import addErrorHandler from './middleware/error-handler';
 import { connectDB, closeDatabase } from './config/database';
 import { apiLimiter } from './middleware/rateLimiter';
+import { initializeSSL } from './config/ssl';
 import db, { DbType } from './models';
 import { Model } from 'sequelize-typescript';
 import { QueryTypes } from 'sequelize';
@@ -37,6 +47,9 @@ export default class App {
 		const { NODE_ENV } = process.env;
 
 		try {
+			// Initialize SSL configuration
+			initializeSSL();
+
 			// Connect to postgres database
 			await connectDB();
 
@@ -364,25 +377,43 @@ export default class App {
 	 * Apply middleware
 	 */
 	private middleware(): void {
-		this.express.use(helmet({ contentSecurityPolicy: false }));
-		this.express.use(express.json({ limit: '10mb' }));
+		// Request ID for tracing
+		this.express.use(requestIdHeader);
+		
+		// Development warnings
+		this.express.use(developmentSecurityWarnings);
+		
+		// Enhanced security headers with helmet
+		this.express.use(helmet(getHelmetConfig()));
+		
+		// Additional custom security headers
+		this.express.use(additionalSecurityHeaders);
+		
+		// API versioning headers
+		this.express.use(apiVersionHeaders);
+		
+		// Rate limiting headers
+		this.express.use(rateLimitHeaders);
+
+		// Body parsing with security limits
+		this.express.use(express.json({ 
+			limit: '10mb',
+			strict: true,
+			type: 'application/json'
+		}));
 		this.express.use(
-			express.urlencoded({ limit: '10mb', extended: true }),
+			express.urlencoded({ 
+				limit: '10mb', 
+				extended: true,
+				parameterLimit: 100 // Prevent parameter pollution
+			}),
 		);
 
 		// Add cookie parser for CSRF protection
 		this.express.use(cookieParser());
 
-		const corsOptions = {
-			origin: [
-				'http://localhost:3000',
-				'http://localhost:8080/',
-				'http://example.com/',
-				'http://127.0.0.1:8080',
-			],
-			credentials: true, // Allow cookies for CSRF protection
-		};
-		this.express.use(cors(corsOptions));
+		// Enhanced CORS configuration
+		this.express.use(cors(getCORSConfig()));
 
 		// Add CSRF protection with skip routes for health checks and docs
 		const skipRoutes = [

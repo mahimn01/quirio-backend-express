@@ -6,7 +6,7 @@ export const DEFAULT_CHAT_TITLE = 'New Chat';
 
 export class Chat extends Model {
 	public id!: string;
-	public userId!: string;
+	public userId!: string; // UUID string
 	public title!: string; // Ensure this uses the default below
 	public summary?: string; // Optional: Add a summary field
 	public lastMessage?: string;
@@ -33,9 +33,8 @@ export function initChatModel(sequelize: Sequelize): void {
 				field: 'id'
 			},
 			userId: {
-				type: DataTypes.STRING,
+				type: DataTypes.UUID,
 				allowNull: false,
-				defaultValue: 'system', // Add a default value
 				field: 'user_id'
 			},
 			title: {

@@ -3,6 +3,8 @@ import axios, { AxiosInstance, AxiosRequestConfig } from 'axios';
 import logger from '../../lib/logger';
 import { CONFIG } from '../../config';
 import { handleApiError } from './utils';
+import { circuitBreakerManager, CIRCUIT_BREAKER_CONFIGS } from '../circuitBreaker';
+import { createSecureHTTPSAgent } from '../../config/ssl';
 
 /**
  * Core service for handling property data API requests
@@ -10,15 +12,21 @@ import { handleApiError } from './utils';
 export class PropertyApiService {
 	private apiClient: AxiosInstance;
 	private isConfigured: boolean;
+	private circuitBreaker;
 
 	constructor() {
 		const apiBaseUrl = process.env.PROPERTY_API_BASE_URL;
 		const apiToken = process.env.PROPERTY_API_TOKEN;
 		
 		this.isConfigured = !!apiBaseUrl && !!apiToken;
+		this.circuitBreaker = circuitBreakerManager.getBreaker('PROPERTY_API', CIRCUIT_BREAKER_CONFIGS.PROPERTY_API);
+		
+		const httpsAgent = createSecureHTTPSAgent('PROPERTY_API');
 		
 		this.apiClient = axios.create({
 			baseURL: apiBaseUrl,
+			httpsAgent: httpsAgent,
+			timeout: 30000,
 			headers: {
 				Authorization: `Bearer ${apiToken}`,
 				'Content-Type': 'application/json',
@@ -71,15 +79,24 @@ export class PropertyApiService {
 		}
 
 		try {
-			const response = await this.apiClient.request<T>({
-				method,
-				url: endpoint,
-				data,
-				...config,
-			});
+			return await this.circuitBreaker.execute(async () => {
+				const response = await this.apiClient.request<T>({
+					method,
+					url: endpoint,
+					data,
+					...config,
+				});
 
-			return response.data;
+				return response.data;
+			});
 		} catch (error) {
+			// Handle circuit breaker open state
+			const errorMessage = error instanceof Error ? error.message : String(error);
+			if (errorMessage?.includes('Circuit breaker') && errorMessage?.includes('OPEN')) {
+				logger.warn('Property API service unavailable due to circuit breaker');
+				throw new Error('Property API service is temporarily unavailable. Please try again later.');
+			}
+			
 			handleApiError(error, `Error in ${method.toUpperCase()} request to ${endpoint}`);
 			throw error;
 		}

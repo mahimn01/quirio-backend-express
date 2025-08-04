@@ -1,6 +1,7 @@
 // config/database.ts - FIXED VERSION
 import { Sequelize } from 'sequelize';
 import environment from './environment';
+import { getDatabaseSSLConfig } from './ssl';
 
 console.log('Current NODE_ENV:', environment.NODE_ENV);
 console.log('Database connection details:', {
@@ -40,10 +41,7 @@ const sequelize = new Sequelize(
 		
 		// SSL and security settings
 		dialectOptions: {
-			ssl: environment.NODE_ENV === 'production' ? {
-				require: true,
-				rejectUnauthorized: false // For managed databases like AWS RDS
-			} : false,
+			ssl: getDatabaseSSLConfig(),
 			
 			// Connection timeouts
 			connectTimeout: 60000,       // Connection timeout (60 seconds)

@@ -201,6 +201,14 @@ const chatController = {
 					MessageStatus.RESPONDING,
                 ];
 
+				// Define terminal statuses that should allow new messages
+				const terminalStatuses = [
+					MessageStatus.COMPLETED,
+					MessageStatus.ERROR,
+					MessageStatus.CANCELLED,
+					MessageStatus.SENT
+				];
+
 				if (activeMessage && nonInterruptibleStatuses.includes(activeMessage.status)) {
 					logger.error(
 						`[${requestId}] Conflict: Message ${chat.activeStreamingId} is still in progress (Status: ${activeMessage.status}). Rejecting new message.`,
@@ -211,13 +219,31 @@ const chatController = {
 						status: activeMessage.status,
 					});
 					return;
-				} else {
-					// Status is terminal (SENT, ERROR, COMPLETED) or message not found, clear the stale ID
+				} else if (!activeMessage) {
+					// Message not found, clear the stale ID
 					logger.warn(
-						`[${requestId}] Clearing stale activeStreamingId ${chat.activeStreamingId} (Status: ${activeMessage?.status ?? 'Not Found'}).`,
+						`[${requestId}] Clearing stale activeStreamingId ${chat.activeStreamingId} (Message not found).`,
 					);
 					await Chat.update(
-						{ activeStreamingId: undefined },
+						{ activeStreamingId: null },
+						{ where: { id: chatId } },
+					);
+				} else if (terminalStatuses.includes(activeMessage.status)) {
+					// Status is terminal (CANCELLED, ERROR, COMPLETED, SENT), clear the activeStreamingId
+					logger.info(
+						`[${requestId}] Clearing activeStreamingId ${chat.activeStreamingId} with terminal status: ${activeMessage.status}.`,
+					);
+					await Chat.update(
+						{ activeStreamingId: null },
+						{ where: { id: chatId } },
+					);
+				} else {
+					// Unknown status, log and clear anyway to prevent blocking
+					logger.warn(
+						`[${requestId}] Unknown message status ${activeMessage.status} for ${chat.activeStreamingId}, clearing activeStreamingId to prevent blocking.`,
+					);
+					await Chat.update(
+						{ activeStreamingId: null },
 						{ where: { id: chatId } },
 					);
 				}

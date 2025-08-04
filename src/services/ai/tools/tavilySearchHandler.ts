@@ -11,6 +11,8 @@ import axios, { AxiosError, AxiosRequestConfig, AxiosResponse } from 'axios';
 import { v4 as uuidv4 } from 'uuid';
 import logger from '../../../lib/logger'; // Adjust path as needed
 import { rateLimit_2 } from '../../../middleware/rateLimiter'; // Rate limiter utility
+import { circuitBreakerManager, CIRCUIT_BREAKER_CONFIGS } from '../../circuitBreaker';
+import { createSecureHTTPSAgent } from '../../../config/ssl';
 import {
 	sanitizeInput,
 	validateExtractProperties,
@@ -58,15 +60,22 @@ if (!TAVILY_API_KEY) {
 	// We don't throw here to prevent app crash, but handlers will return errors
 }
 
+// Initialize circuit breaker for Tavily API
+const tavilyCircuitBreaker = circuitBreakerManager.getBreaker('TAVILY_SEARCH', CIRCUIT_BREAKER_CONFIGS.TAVILY_SEARCH);
+
+// Initialize secure HTTPS agent for Tavily API
+const tavilyHTTPSAgent = createSecureHTTPSAgent('TAVILY');
+
 /**
  * Rate-limited Axios instance for Tavily API with preconfigured settings
  */
 const tavilyAxios = axios.create({
 	timeout: 30000, // 30 seconds timeout
+	httpsAgent: tavilyHTTPSAgent,
 	headers: {
 		'Content-Type': 'application/json',
 		Accept: 'application/json',
-		'User-Agent': 'YourAppName/1.0', // Customize with your app name
+		'User-Agent': 'Quirio-Backend/1.0',
 	},
 });
 
@@ -179,16 +188,18 @@ async function performTavilySearch(
 
 	while (attempts <= MAX_RETRIES) {
 		try {
-			const response = await rateLimit_2(
-				() => {
-					return tavilyAxios.post<TavilySearchResponse>(
-						TAVILY_SEARCH_ENDPOINT,
-						searchParams,
-					);
-				},
-				'tavily_search',
-				10,
-			); // Limit to 10 requests per minute
+			const response = await tavilyCircuitBreaker.execute(async () => {
+				return await rateLimit_2(
+					() => {
+						return tavilyAxios.post<TavilySearchResponse>(
+							TAVILY_SEARCH_ENDPOINT,
+							searchParams,
+						);
+					},
+					'tavily_search',
+					10,
+				); // Limit to 10 requests per minute
+			});
 
 			const searchResults = response.data;
 			const resultCount = searchResults.results?.length || 0;
@@ -297,16 +308,18 @@ async function performTavilyExtraction(
 
 		while (attempts <= MAX_RETRIES) {
 			try {
-				const response = await rateLimit_2(
-					() => {
-						return tavilyAxios.post<TavilyExtractResponse>(
-							TAVILY_EXTRACT_ENDPOINT,
-							extractParams,
-						);
-					},
-					'tavily_extract',
-					5,
-				); // More restrictive limit for extractions
+				const response = await tavilyCircuitBreaker.execute(async () => {
+					return await rateLimit_2(
+						() => {
+							return tavilyAxios.post<TavilyExtractResponse>(
+								TAVILY_EXTRACT_ENDPOINT,
+								extractParams,
+							);
+						},
+						'tavily_extract',
+						5,
+					); // More restrictive limit for extractions
+				});
 
 				const extractionResults = response.data;
 				const propertyCount = Object.keys(
@@ -613,18 +626,20 @@ async function performTavilyStructuredExtraction(
 		};
 
 		// Set proper headers with Bearer token authentication
-		const response = await axios.post(
-			TAVILY_SEARCH_ENDPOINT,
-			searchParams,
-			{
-				headers: {
-					'Content-Type': 'application/json',
-					Authorization: `Bearer ${TAVILY_API_KEY}`,
-					'X-Request-ID': requestId,
+		const response = await tavilyCircuitBreaker.execute(async () => {
+			return await axios.post(
+				TAVILY_SEARCH_ENDPOINT,
+				searchParams,
+				{
+					headers: {
+						'Content-Type': 'application/json',
+						Authorization: `Bearer ${TAVILY_API_KEY}`,
+						'X-Request-ID': requestId,
+					},
+					timeout: 30000,
 				},
-				timeout: 30000,
-			},
-		);
+			);
+		});
 
 		logger.info(
 			`[TAVILY HANDLER:${requestId}] Structured extraction completed successfully.`,

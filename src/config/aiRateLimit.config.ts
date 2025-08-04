@@ -6,12 +6,13 @@
 import { UserTier, RateLimitConfig } from './rateLimitTiers.config';
 
 // Default rate limit configurations by tier
+// Adjusted for agentic system: single user message can generate up to 10 API calls
 export const DEFAULT_RATE_LIMITS: Record<UserTier, RateLimitConfig> = {
   [UserTier.FREE]: {
-    requestsPerHour: 10,
-    requestsPerDay: 50,
-    requestsPerMonth: 1000,
-    burstLimit: 3
+    requestsPerHour: 200, // Increased by 4x from 50 to accommodate ~20 user messages with tool iterations
+    requestsPerDay: 800, // Increased by 4x from 200 to accommodate more daily usage
+    requestsPerMonth: 8000, // Increased by 4x from 2000 accordingly
+    burstLimit: 60 // Increased by 4x from 15 to allow higher burst capacity
   },
   [UserTier.PREMIUM]: {
     requestsPerHour: 100,

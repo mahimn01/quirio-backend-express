@@ -1,5 +1,8 @@
 import axios from 'axios';
 import environment from '../config/environment';
+import { circuitBreakerManager, CIRCUIT_BREAKER_CONFIGS } from '../services/circuitBreaker';
+import { createSecureHTTPSAgent } from '../config/ssl';
+import logger from './logger';
 
 type AIResponse = Record<string, unknown>;
 
@@ -18,10 +21,14 @@ interface MarketReport {
 class RivuletAIService {
 	private apiKey: string;
 	private baseURL: string;
+	private circuitBreaker;
+	private httpsAgent;
 
 	constructor() {
 		this.apiKey = environment.RIVULET_AI_API_KEY;
 		this.baseURL = 'https://api.rivulet.ai'; // Replace with actual API URL
+		this.circuitBreaker = circuitBreakerManager.getBreaker('RIVULET_AI', CIRCUIT_BREAKER_CONFIGS.RIVULET_AI);
+		this.httpsAgent = createSecureHTTPSAgent('RIVULET_AI');
 	}
 
 	async generateResponse(
@@ -29,22 +36,38 @@ class RivuletAIService {
 		context: Record<string, unknown>,
 	): Promise<AIResponse> {
 		try {
-			const response = await axios.post(
-				`${this.baseURL}/generate`,
-				{
-					prompt,
-					context,
-				},
-				{
-					headers: {
-						Authorization: `Bearer ${this.apiKey}`,
+			return await this.circuitBreaker.execute(async () => {
+				const response = await axios.post(
+					`${this.baseURL}/generate`,
+					{
+						prompt,
+						context,
 					},
-				},
-			);
+					{
+						headers: {
+							Authorization: `Bearer ${this.apiKey}`,
+						},
+						httpsAgent: this.httpsAgent,
+						timeout: 60000
+					},
+				);
 
-			return response.data;
+				return response.data;
+			});
 		} catch (error) {
-			console.error('Error calling Rivulet AI:', error);
+			logger.error('Error calling Rivulet AI:', error);
+			
+			// Provide fallback response when circuit is open
+			const errorMessage = error instanceof Error ? error.message : String(error);
+			if (errorMessage?.includes('Circuit breaker') && errorMessage?.includes('OPEN')) {
+				logger.warn('Rivulet AI service unavailable, providing fallback response');
+				return {
+					error: 'AI service temporarily unavailable',
+					fallback: true,
+					message: 'The AI service is currently experiencing issues. Please try again later.'
+				};
+			}
+			
 			throw new Error('Failed to generate AI response');
 		}
 	}

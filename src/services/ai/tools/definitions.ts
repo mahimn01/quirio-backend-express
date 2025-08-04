@@ -8,6 +8,10 @@ import {
 	trecFormsClausesTool,
 } from '../rag/ragToolDefinition';
 import {
+	userDocumentsTool,
+	userDocumentsSearchTool,
+} from './userDocumentsToolDefinition';
+import {
 	TrecFormLookupInput,
 	TrecFormLookupOutput,
 	ComplianceCheckerInput,
@@ -1000,6 +1004,22 @@ export const THINK_TOOL = {
 };
 
 /**
+ * BEYOND ENTERPRISE USER DOCUMENTS TOOLS
+ * Complete document management system with full content access and navigation
+ */
+export const USER_DOCUMENTS_TOOL = {
+	type: 'function' as const,
+	toolType: 'user_knowledge',
+	function: userDocumentsTool.function,
+};
+
+export const USER_DOCUMENTS_SEARCH_TOOL = {
+	type: 'function' as const,
+	toolType: 'user_knowledge',
+	function: userDocumentsSearchTool.function,
+};
+
+/**
  * Lightning-Fast TREC Form Lookup Tool
  * Provides sub-50ms form lookups with exact matching and related form suggestions
  */
@@ -1249,6 +1269,9 @@ export const getAllTools = (toolType?: string) => {
 		// DOCUMENT_TOOL,
 		PROPERTY_DATA_TOOL,
 		CLIENT_INFO_TOOL,
+		// Beyond Enterprise User Documents Tools
+		USER_DOCUMENTS_TOOL,
+		USER_DOCUMENTS_SEARCH_TOOL,
 		// Legacy tool for backward compatibility
 		// retrieveRealEstateKnowledgeTool,
 		// batchRetrieveRealEstateKnowledgeTool,
@@ -1297,6 +1320,16 @@ export const getPropertyTools = () => [PROPERTY_DATA_TOOL];
  * @returns Array of document-related tool definitions
  */
 export const getDocumentTools = () => [DOCUMENT_TOOL];
+
+/**
+ * Get user document tools only (AI-enabled user documents)
+ * Beyond enterprise level with full document access and navigation
+ * @returns Array of user document tool definitions
+ */
+export const getUserDocumentTools = () => [
+	USER_DOCUMENTS_TOOL,
+	USER_DOCUMENTS_SEARCH_TOOL,
+];
 
 /**
  * Get client-related tools only

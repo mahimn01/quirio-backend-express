@@ -14,6 +14,7 @@ import { Agent as HttpAgent } from 'http';
 import { Agent as HttpsAgent } from 'https';
 import { aiErrorHandler, AIError, AIErrorType, AIErrorCode } from './aiErrorHandler';
 import { aiRateLimiter, RateLimitError } from './aiRateLimiter';
+import { circuitBreakerManager, CIRCUIT_BREAKER_CONFIGS } from '../circuitBreaker';
 
 /**
  * Error recovery system interfaces and types
@@ -767,6 +768,7 @@ export class ClaudeService {
 	private circuitBreakerLastFailureTime: number = 0;
 	private circuitBreakerThreshold: number = 5;
 	private circuitBreakerResetTime: number = 60000; // 1 minute
+	private circuitBreaker;
 	private contentBlocksMap = new Map<string, any>();
 	private toolCallsMap = new Map<string, any>(); // Map to track all tool calls in the current request
 	private latestThinkingSignature?: string;
@@ -840,6 +842,9 @@ export class ClaudeService {
 
 			// Initialize connection pool manager
 			this.connectionPoolManager = new ConnectionPoolManager();
+
+			// Initialize circuit breaker for Claude API
+			this.circuitBreaker = circuitBreakerManager.getBreaker('CLAUDE_API', CIRCUIT_BREAKER_CONFIGS.CLAUDE_API);
 
 			// Initialize Anthropic client with optimized HTTP agent
 			this.anthropic = new Anthropic({ 
@@ -1301,63 +1306,20 @@ export class ClaudeService {
 		);
 
 		let stopMethod = 'none';
-		let apiStopSuccess = false;
 		let abortControllerUsed = false;
-		let apiStopError: any = null;
 		let abortError: any = null;
 
 		try {
-			// Enhanced error handling: Try Claude 4's stop message API first if we have the Claude message ID
-			if (streamData.claudeMessageId) {
-				const apiStopStartTime = Date.now();
-				try {
-					logger.debug(
-						`[${requestId}] Attempting Claude API stop for message: ${streamData.claudeMessageId}`,
-					);
-					
-					// Use Claude 4's stop message API endpoint
-					// Note: This API may not be available in all SDK versions
-					// @ts-expect-error - Claude 4 stop API may not be in current SDK types
-					await this.anthropic.messages.stop(streamData.claudeMessageId);
-					
-					const apiStopDuration = Date.now() - apiStopStartTime;
-					apiStopSuccess = true;
-					stopMethod = 'claude_api';
-					logger.info(
-						`[${requestId}] Successfully stopped stream via Claude API: ${streamData.claudeMessageId} in ${apiStopDuration}ms`,
-						{
-							requestId,
-							claudeMessageId: streamData.claudeMessageId,
-							apiStopDuration,
-							streamAge,
-						}
-					);
-				} catch (apiError: any) {
-					const apiStopDuration = Date.now() - apiStopStartTime;
-					apiStopError = apiError;
-					logger.warn(
-						`[${requestId}] Claude API stop failed after ${apiStopDuration}ms: ${apiError?.message || apiError}. Falling back to AbortController`,
-						{
-							requestId,
-							claudeMessageId: streamData.claudeMessageId,
-							apiStopDuration,
-							streamAge,
-							error: apiError.stack || apiError.message || apiError,
-							errorType: this.classifyStopError(apiError),
-						}
-					);
-					stopMethod = 'claude_api_failed_fallback';
+			// Use AbortController directly since Anthropic API doesn't have a messages.stop method
+			logger.debug(
+				`[${requestId}] Using AbortController to stop stream${streamData.claudeMessageId ? ` (Claude ID: ${streamData.claudeMessageId})` : ''}`,
+				{
+					requestId,
+					claudeMessageId: streamData.claudeMessageId,
+					streamAge,
 				}
-			} else {
-				logger.debug(
-					`[${requestId}] No Claude message ID available, using AbortController directly`,
-					{
-						requestId,
-						streamAge,
-					}
-				);
-				stopMethod = 'abort_controller_only';
-			}
+			);
+			stopMethod = 'abort_controller';
 
 			// Enhanced error handling: Always use AbortController as well (either as fallback or primary method)
 			if (streamData.controller) {
@@ -1378,9 +1340,7 @@ export class ClaudeService {
 							}
 						);
 						
-						if (!apiStopSuccess) {
-							stopMethod = stopMethod === 'claude_api_failed_fallback' ? 'claude_api_failed_fallback' : 'abort_controller';
-						}
+						stopMethod = 'abort_controller';
 					} catch (abortErr: any) {
 						abortError = abortErr;
 						logger.error(
@@ -1428,7 +1388,7 @@ export class ClaudeService {
 
 			// Enhanced logging: Log the successful stop operation with comprehensive details
 			const totalStopDuration = Date.now() - stopStartTime;
-			const success = apiStopSuccess || abortControllerUsed;
+			const success = abortControllerUsed;
 			
 			if (success) {
 				logger.info(
@@ -1436,7 +1396,6 @@ export class ClaudeService {
 					{
 						requestId,
 						stopMethod,
-						apiStopSuccess,
 						abortControllerUsed,
 						totalStopDuration,
 						streamAge,
@@ -1449,11 +1408,9 @@ export class ClaudeService {
 					{
 						requestId,
 						stopMethod,
-						apiStopSuccess,
 						abortControllerUsed,
 						totalStopDuration,
 						streamAge,
-						apiStopError: apiStopError?.message,
 						abortError: abortError?.message,
 					}
 				);
@@ -1473,7 +1430,6 @@ export class ClaudeService {
 					errorType: this.classifyStopError(error),
 					claudeMessageId: streamData.claudeMessageId,
 					stopMethod,
-					apiStopSuccess,
 					abortControllerUsed,
 				}
 			);
@@ -2413,8 +2369,8 @@ export class ClaudeService {
 				}
 
 				// Enhanced error handling: Rate limiting checks
-				// Extract userId from options or context (you may need to adjust this based on your implementation)
-				const userId = options.userId || 'anonymous';
+				// Extract userId from params first, then options, then fallback to anonymous
+				const userId = params.userId || options.userId || 'anonymous';
 				const userRole = options.userRole;
 				
 				if (retries === 0) { // Only check rate limits on first attempt
@@ -2492,14 +2448,16 @@ export class ClaudeService {
 				);
 
 				// Initialize the stream with appropriate timeout, headers, and abort signal
-				const stream = (await this.anthropic.messages.create(
-					streamParams as any,
-					{
-						timeout: currentTimeout,
-						headers: betaHeaders, // Ensure headers are passed here
-						signal: abortController.signal, // Add abort signal for cancellation
-					},
-				)) as unknown as AsyncIterable<any>;
+				const stream = (await this.circuitBreaker.execute(async () => {
+					return await this.anthropic.messages.create(
+						streamParams as any,
+						{
+							timeout: currentTimeout,
+							headers: betaHeaders, // Ensure headers are passed here
+							signal: abortController.signal, // Add abort signal for cancellation
+						},
+					);
+				})) as unknown as AsyncIterable<any>;
 
 				// Add connection monitoring
 				let lastEventTime = Date.now();
@@ -3338,7 +3296,7 @@ export class ClaudeService {
 					}
 
 					// Enhanced error handling: Increment rate limiting usage after successful API call
-					const userId = options.userId || 'anonymous';
+					const userId = params.userId || options.userId || 'anonymous';
 					try {
 						await aiRateLimiter.incrementUsage(userId);
 						logger.debug(`[${requestId}] Rate limiting usage incremented for user ${userId}`);
@@ -3377,7 +3335,7 @@ export class ClaudeService {
 				lastError = error;
 
 				// Enhanced error handling with AI Error Handler integration
-				const userId = options.userId || 'anonymous';
+				const userId = params.userId || options.userId || 'anonymous';
 				const aiError = await this.handleEnhancedError(error, requestId, {
 					userId,
 					operation: 'claude_api_call',

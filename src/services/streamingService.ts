@@ -4270,6 +4270,12 @@ class StreamingService extends EventEmitter {
 				throw new Error(`Message ${messageId} not found`);
 			}
 
+			// Get chat to retrieve userId for authentication
+			const chat = await Chat.findByPk(chatId);
+			if (!chat) {
+				throw new Error(`Chat ${chatId} not found`);
+			}
+
 			// Use the central tool handler for execution
 			// This leverages the same handler that supports parallel execution
 			const executionResult = await handleToolCalls(
@@ -4277,6 +4283,7 @@ class StreamingService extends EventEmitter {
 				message.attachments || [], // Pass attachments for context
 				message.text || '', // Pass message text for context
 				{}, // Empty callbacks as we'll handle updates directly
+				chat.userId, // Pass userId from chat for authentication
 			);
 
 			if (

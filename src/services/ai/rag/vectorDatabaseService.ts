@@ -291,24 +291,52 @@ class VectorDatabaseService {
 				},
 			}));
 
-			// Insert in batches of 100 to avoid overwhelming the database
-			const batchSize = 100;
-			for (let i = 0; i < points.length; i += batchSize) {
-				const batch = points.slice(i, i + batchSize);
-				try {
-					await this.client.upsert(this.collectionName, {
-						wait: true,
-						points: batch,
-					});
-					logger.debug(
-						`Inserted batch ${i / batchSize + 1}/${Math.ceil(points.length / batchSize)}`,
-					);
-				} catch (batchError) {
-					logger.error(
-						`Error inserting batch ${i / batchSize + 1}:`,
-						batchError,
-					);
-					// Continue with next batch instead of failing completely
+			// Insert all points in a single batch (since we're already receiving optimally sized batches)
+			try {
+				await this.client.upsert(this.collectionName, {
+					wait: true,
+					points: points,
+				});
+				logger.debug(
+					`Successfully inserted ${points.length} vectors into ${this.collectionName}`,
+				);
+			} catch (insertionError) {
+				const errorMessage = insertionError instanceof Error ? insertionError.message : String(insertionError);
+				logger.error(
+					`Error inserting ${points.length} vectors into ${this.collectionName}:`,
+					insertionError,
+				);
+				
+				// For very large batches that might time out, try smaller sub-batches
+				if (points.length > 100 && (errorMessage.includes('timeout') || errorMessage.includes('too large'))) {
+					logger.info(`Retrying with smaller sub-batches due to size/timeout error`);
+					
+					const subBatchSize = 50;
+					let successfulInsertions = 0;
+					
+					for (let i = 0; i < points.length; i += subBatchSize) {
+						const subBatch = points.slice(i, i + subBatchSize);
+						try {
+							await this.client.upsert(this.collectionName, {
+								wait: true,
+								points: subBatch,
+							});
+							successfulInsertions += subBatch.length;
+							logger.debug(`Successfully inserted sub-batch ${Math.floor(i / subBatchSize) + 1}/${Math.ceil(points.length / subBatchSize)}`);
+						} catch (subBatchError) {
+							logger.error(`Error inserting sub-batch ${Math.floor(i / subBatchSize) + 1}:`, subBatchError);
+							// Continue with remaining sub-batches
+						}
+					}
+					
+					if (successfulInsertions === 0) {
+						throw new Error(`All vector insertions failed, including sub-batch retry. Original error: ${errorMessage}`);
+					} else if (successfulInsertions < points.length) {
+						logger.warn(`Partial success: ${successfulInsertions}/${points.length} vectors inserted`);
+					}
+				} else {
+					// For other errors, throw immediately
+					throw new Error(`Vector insertion failed: ${errorMessage}`);
 				}
 			}
 

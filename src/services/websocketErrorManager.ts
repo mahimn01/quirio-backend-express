@@ -203,7 +203,15 @@ export class WebSocketErrorManager {
         userMessage: aiError.userMessage,
         retryable: aiError.retryable,
         retryAfter: aiError.retryAfter,
-        context: aiError.context
+        // Include only essential context info to avoid massive logs
+        context: aiError.context ? {
+          model: aiError.context.model,
+          temperature: aiError.context.temperature,
+          maxTokens: aiError.context.max_tokens,
+          messageCount: aiError.context.messages?.length || 0,
+          toolCount: aiError.context.tools?.length || 0,
+          // Skip the massive messages, system prompt, and tools arrays
+        } : undefined
       },
       retryInfo,
       timestamp: new Date(),
@@ -519,8 +527,9 @@ export class WebSocketErrorManager {
   }
 
   private getTierConfig(tier: UserTier) {
+    // Adjusted for agentic system: single user message can generate up to 10 API calls
     const configs = {
-      [UserTier.FREE]: { requestsPerHour: 10, requestsPerDay: 50, requestsPerMonth: 1000, burstLimit: 3 },
+      [UserTier.FREE]: { requestsPerHour: 200, requestsPerDay: 800, requestsPerMonth: 8000, burstLimit: 60 },
       [UserTier.PREMIUM]: { requestsPerHour: 100, requestsPerDay: 500, requestsPerMonth: 10000, burstLimit: 10 },
       [UserTier.ENTERPRISE]: { requestsPerHour: 1000, requestsPerDay: 5000, requestsPerMonth: 100000, burstLimit: 50 }
     };

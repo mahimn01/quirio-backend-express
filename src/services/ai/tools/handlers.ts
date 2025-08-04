@@ -15,6 +15,10 @@ import handleUIControlToolCall from './uiControlToolHandler';
 import handleClientInfoToolCall from './clientToolHandler';
 import handleThinkToolCall from './thinkToolHandler';
 import {
+	handleUserDocuments,
+	handleUserDocumentsSearch,
+} from './userDocumentsToolDefinition';
+import {
 	handleBatchRetrieveRealEstateKnowledgeTool,
 	handleRetrieveRealEstateKnowledgeTool,
 	handleRegulatoryInformationTool,
@@ -44,6 +48,8 @@ import {
 	UI_CONTROL_TOOL,
 	TAVILY_SEARCH_TOOL,
 	THINK_TOOL,
+	USER_DOCUMENTS_TOOL,
+	USER_DOCUMENTS_SEARCH_TOOL,
 	TREC_FORM_LOOKUP_TOOL,
 	COMPLIANCE_CHECKER_TOOL,
 	LEGAL_REQUIREMENT_TOOL,
@@ -71,6 +77,9 @@ const toolDefinitionsMap: Record<string, any> = {
 	[DOCUMENT_TOOL.function.name]: DOCUMENT_TOOL,
 	[UI_CONTROL_TOOL.function.name]: UI_CONTROL_TOOL,
 	[TAVILY_SEARCH_TOOL.function.name]: TAVILY_SEARCH_TOOL,
+	// Beyond Enterprise User Documents Tools
+	[USER_DOCUMENTS_TOOL.function.name]: USER_DOCUMENTS_TOOL,
+	[USER_DOCUMENTS_SEARCH_TOOL.function.name]: USER_DOCUMENTS_SEARCH_TOOL,
 	[retrieveRealEstateKnowledgeTool.function.name]: retrieveRealEstateKnowledgeTool,
 	[batchRetrieveRealEstateKnowledgeTool.function.name]: batchRetrieveRealEstateKnowledgeTool,
 	// New specialized RAG tools
@@ -404,6 +413,27 @@ async function handleToolCalls(
 							),
 						};
 						break;
+					// Beyond Enterprise User Documents Tools
+					case USER_DOCUMENTS_TOOL.function.name: {
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: await handleUserDocuments(
+								input,
+								userId!,
+							),
+						};
+						break;
+					}
+					case USER_DOCUMENTS_SEARCH_TOOL.function.name: {
+						handlerResult = {
+							tool_call_id: toolCall.id,
+							output: await handleUserDocumentsSearch(
+								input,
+								userId!,
+							),
+						};
+						break;
+					}
 					case UI_CONTROL_TOOL.function.name: {
 						const uiResult = await handleUIControlToolCall(
 							toolCall.id,

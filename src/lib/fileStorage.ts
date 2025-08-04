@@ -512,6 +512,95 @@ class EnhancedFileStorageService {
   }
 
   /**
+   * Read file content as text
+   */
+  async readFileContent(filename: string): Promise<string | null> {
+    try {
+      const filePath = path.join(this.uploadPath, filename);
+      
+      // Check if file exists
+      const exists = await this.fileExists(filename);
+      if (!exists) {
+        logger.warn(`File not found: ${filename}`);
+        return null;
+      }
+
+      // Get file info to check type
+      const stats = await fs.stat(filePath);
+      const extension = path.extname(filename).toLowerCase();
+      const mimetype = mime.lookup(extension) || 'application/octet-stream';
+
+      // Only read text-based files and PDFs (for basic text extraction)
+      const readableTypes = [
+        'text/',
+        'application/json',
+        'application/xml',
+        'application/javascript',
+        'application/pdf',
+        'application/msword',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      ];
+
+      const isReadable = readableTypes.some(type => mimetype.startsWith(type));
+      if (!isReadable) {
+        logger.warn(`File type not readable: ${mimetype} for ${filename}`);
+        return `[Binary file - ${mimetype}] Content cannot be displayed as text. File size: ${this.formatFileSize(stats.size)}`;
+      }
+
+      // Read file content
+      if (mimetype.startsWith('text/') || mimetype === 'application/json' || mimetype === 'application/xml') {
+        // Read as text directly
+        const content = await fs.readFile(filePath, 'utf-8');
+        return content;
+      } else if (mimetype === 'application/pdf') {
+        // For PDFs, return a placeholder (would need PDF parsing library for full content)
+        return `[PDF Document] ${path.basename(filename)}\n\nSize: ${this.formatFileSize(stats.size)}\n\nNote: PDF content extraction requires specialized processing. This document may contain text, images, or formatted content that is not displayed here.`;
+      } else {
+        // For other document types, return basic info
+        return `[Document] ${path.basename(filename)}\n\nType: ${mimetype}\nSize: ${this.formatFileSize(stats.size)}\n\nNote: This document type requires specialized processing to extract content.`;
+      }
+
+    } catch (error) {
+      logger.error(`Error reading file content for ${filename}:`, error);
+      throw error;
+    }
+  }
+
+  /**
+   * Read file content with size limit for performance
+   */
+  async readFileContentLimited(filename: string, maxBytes: number = 200000): Promise<string | null> {
+    try {
+      const filePath = path.join(this.uploadPath, filename);
+      
+      // Check if file exists
+      const exists = await this.fileExists(filename);
+      if (!exists) {
+        return null;
+      }
+
+      // Get file stats
+      const stats = await fs.stat(filePath);
+      if (stats.size > maxBytes) {
+        // For large files, read only the beginning
+        const buffer = Buffer.alloc(maxBytes);
+        const fd = await fs.open(filePath, 'r');
+        const { bytesRead } = await fd.read(buffer, 0, maxBytes, 0);
+        await fd.close();
+        
+        const content = buffer.subarray(0, bytesRead).toString('utf-8');
+        return content + `\n\n[Content truncated - Full file size: ${this.formatFileSize(stats.size)}]`;
+      } else {
+        // Read full file if under limit
+        return await this.readFileContent(filename);
+      }
+    } catch (error) {
+      logger.error(`Error reading limited file content for ${filename}:`, error);
+      return null;
+    }
+  }
+
+  /**
    * Private utility methods
    */
 

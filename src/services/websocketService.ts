@@ -598,8 +598,8 @@ class WebSocketService {
 			attemptCount?: number;
 		}
 	): void {
-		logger.error(`[SOCKET] AI Error in chat ${chatId}, message ${messageId}:`, error);
-
+		// Use centralized error logging to prevent duplicates - the AIError handler will log it properly
+		
 		try {
 			// Check if error is already a classified AIError to avoid double-classification
 			let aiError: any;

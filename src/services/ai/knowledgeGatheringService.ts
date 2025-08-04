@@ -9,6 +9,7 @@ import logger from '../../lib/logger';
 import { v4 as uuidv4 } from 'uuid';
 import { Message as MessageModel, MessagePhase } from '../../models/message.model';
 import { KnowledgeSource, MessageStatus } from '../../models/message.model';
+import { Chat } from '../../models/chat.model';
 import { getKnowledgeTools } from './tools/definitions'; // Knowledge-specific tools
 import attachmentManager from './attachments/AttachmentManager';
 import { formatMessagesWithAttachments } from './formatters/messageFormatter';
@@ -353,6 +354,17 @@ export class KnowledgeGatheringService {
 						MessageStatus.TOOL_RUNNING,
 					);
 
+					// Get userId from chat for tool authentication
+					let userId: string | undefined;
+					if (chatId) {
+						try {
+							const chat = await Chat.findByPk(chatId);
+							userId = chat?.userId;
+						} catch (error) {
+							logger.warn(`[${requestId}] Could not retrieve userId from chat ${chatId}:`, error);
+						}
+					}
+
 					let executedToolResults: ToolResult[] = [];
 					try {
 						const handlerResult = await handleToolCalls(
@@ -360,6 +372,7 @@ export class KnowledgeGatheringService {
 							attachments,
 							userQuery,
 							{ messageId: messageId },
+							userId, // Pass userId for tool authentication
 						);
 
 						executedToolResults = handlerResult.toolResults;

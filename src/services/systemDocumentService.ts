@@ -1175,9 +1175,10 @@ Analyze the content and determine which single category this document belongs to
 	 * Get the actual file path for a document (handles both system docs and uploads)
 	 */
 	private async getDocumentFilePath(document: SystemDocument): Promise<string> {
-		if (document.isSystemDocument && !document.fileReference.includes('/')) {
-			// System document with relative path
-			return path.join(this.documentsDirectory, document.fileReference);
+		if (document.isSystemDocument) {
+			// System document - normalize path separators for cross-platform compatibility
+			const normalizedPath = document.fileReference.replace(/\\/g, path.sep);
+			return path.join(this.documentsDirectory, normalizedPath);
 		} else {
 			// User upload with UUID filename or absolute path
 			const uploadDir = await fileStorage.getUploadDirectory();

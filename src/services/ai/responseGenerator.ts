@@ -12,6 +12,7 @@ import {
 	MessagePhase,
 	KnowledgeSource,
 } from '../../models/message.model';
+import { Chat } from '../../models/chat.model';
 import { getActionTools, getAllTools } from './tools/definitions';
 import { claudeService } from './claudeService';
 import { ClientDetails } from '../client/types';
@@ -147,6 +148,7 @@ export class responseGeneratorService {
 		knowledgeResult?: KnowledgeResult,
 		homeResult?: HomeResult,
 		requestId?: string, // Accept requestId parameter for stream tracking
+		userId?: string, // Add userId parameter for rate limiting and tracking
 	): Promise<ThreadResponse> {
 		const finalRequestId = requestId || uuidv4().substring(0, 8); // Use provided requestId or generate new one
 		const startTime = Date.now();
@@ -173,18 +175,29 @@ export class responseGeneratorService {
 				);
 		}
 
-		try {
-			const chatId = threadId; // For socket updates
-			let gatheredKnowledge = knowledgeResult?.gatheredKnowledge || '';
-			let knowledgeSources: KnowledgeSource[] =
-				knowledgeResult?.knowledgeSources || [];
-			const thinkingTokens = 0;
+		// Declare variables outside try block so they're accessible in catch block
+		const chatId = threadId; // For socket updates
+		let gatheredKnowledge = knowledgeResult?.gatheredKnowledge || '';
+		let knowledgeSources: KnowledgeSource[] =
+			knowledgeResult?.knowledgeSources || [];
+		const thinkingTokens = 0;
 
-			// Initialize response tracking for the multi-turn loop
-			const finalText = '';
-			const currentMessages = [...messages]; // Copy initial messages array
-			const toolCallsIterations = 0;
-			const MAX_TOOL_ITERATIONS = 5; // Safety limit to prevent infinite loops
+		// Initialize response tracking for the multi-turn loop
+		const finalText = '';
+		const currentMessages = [...messages]; // Copy initial messages array
+		const toolCallsIterations = 0;
+		const MAX_TOOL_ITERATIONS = 5; // Safety limit to prevent infinite loops
+
+		// Initialize variables that need to be accessible in catch block
+		let lastResponseText = ''; // Stores the text from the latest iteration
+		const allToolResults: ToolResult[] = [];
+		let finalUiControlCommands: any[] | null = null;
+
+		let allSavedHomeIds: string[] = [];
+		const aggregatedProperties: PropertyDetail[] = [];
+		const aggregatedWebSearches: WebSearchBatchResult[] = [];
+
+		try {
 
 			// PHASE 1: Check if knowledge gathering has been completed
 			if (messageId) {
@@ -431,16 +444,9 @@ export class responseGeneratorService {
 
 			const currentMessagesForTools = [...messages]; // Use a mutable copy for the loop
 			let toolChainIteration = 0;
-			const MAX_TOOL_CHAIN_ITERATIONS = 10; // Safety limit
+			const MAX_TOOL_CHAIN_ITERATIONS = 10; // Keep full functionality for agentic system
 			let shouldContinueToolChain = true;
-			let lastResponseText = ''; // Stores the text from the latest iteration
-			const allToolResults: ToolResult[] = [];
-			let finalUiControlCommands: any[] | null = null;
-
-			let allSavedHomeIds: string[] = [];
-			const aggregatedProperties: PropertyDetail[] = [];
-			const aggregatedWebSearches: WebSearchBatchResult[] = [];
-			// Add others if needed
+			// Variables moved outside try block for catch block access
 
 			while (
 				shouldContinueToolChain &&
@@ -454,7 +460,7 @@ export class responseGeneratorService {
 
 				toolChainIteration++;
 				logger.info(
-					`[${requestId}] Starting tool chain iteration #${toolChainIteration}`,
+					`[${requestId}] Starting tool chain iteration #${toolChainIteration} (max: ${MAX_TOOL_CHAIN_ITERATIONS})`,
 				);
 
 				// Variables to capture results from this specific iteration's stream
@@ -668,6 +674,17 @@ export class responseGeneratorService {
 						});
 					}
 
+					// Get userId from chat for tool authentication
+					let userId: string | undefined;
+					if (chatId) {
+						try {
+							const chat = await Chat.findByPk(chatId);
+							userId = chat?.userId;
+						} catch (error) {
+							logger.warn(`[${finalRequestId}] Could not retrieve userId from chat ${chatId}:`, error);
+						}
+					}
+
 					// Execute tools using the central handler
 					const {
 						toolResults,
@@ -678,6 +695,7 @@ export class responseGeneratorService {
 						attachments, // Pass necessary context
 						userQuery,
 						streamingCallbacks, // Pass base callbacks for potential tool-specific streaming
+						userId, // Pass userId for tool authentication
 					);
 
 					// Accumulate results
@@ -1225,10 +1243,47 @@ export class responseGeneratorService {
 			};
 		} catch (error) {
 			logger.error(
-				`[${requestId}] Error generating Claude response:`,
+				`[${finalRequestId}] Error generating Claude response:`,
 				error,
 			);
+
+			// CRITICAL FIX: Save tool results even when an error occurs
+			// This prevents losing successfully executed tool results when streaming is interrupted
+			if (messageId && allToolResults.length > 0) {
+				try {
+					logger.warn(
+						`[${finalRequestId}] Attempting to save ${allToolResults.length} tool results despite error for message ${messageId}`,
+					);
+					await streamingService.completeStream(
+						messageId,
+						chatId,
+						lastResponseText || '', // Use accumulated text if available
+						allToolResults, // Save the tool results that were successfully executed
+						finalUiControlCommands,
+						gatheredKnowledge,
+						undefined, // knowledgeSummary
+						false, // Don't preserve stream since we're in error state
+						aggregatedProperties || [],
+						aggregatedWebSearches || [],
+					);
+					logger.info(
+						`[${finalRequestId}] Successfully saved ${allToolResults.length} tool results despite error for message ${messageId}`,
+					);
+				} catch (saveError) {
+					logger.error(
+						`[${finalRequestId}] Failed to save tool results during error handling for message ${messageId}:`,
+						saveError,
+					);
+					// Don't throw here - we want the original error to be thrown
+				}
+			}
+
 			throw error;
+		} finally {
+			// CANCELLATION SUPPORT: Clean up request tracking
+			if (messageId) {
+				this.cleanupRequest(finalRequestId);
+			}
 		}
 	}
 

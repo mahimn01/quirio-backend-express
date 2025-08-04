@@ -23,6 +23,15 @@ import validate from './middleware/validator';
 import upload, { handleUploadError } from './middleware/uploadMiddleware';
 import { csrfToken } from './middleware/csrfProtection';
 import backupService from './services/backupService';
+import {
+	sanitizeRequest,
+	handleValidationErrors,
+	preventSqlInjection,
+	ValidationMiddleware,
+	createRateLimitingValidation
+} from './middleware/comprehensiveValidation';
+import { createStreamingUploadMiddleware } from './middleware/streamingUpload';
+import recoveryController from './controllers/recoveryController';
 
 // Import validators
 import clientValidators from './validators/clientValidators';
@@ -157,6 +166,10 @@ export default function registerRoutes(): Router {
 	try {
 		const router = Router();
 
+		// Apply comprehensive security middleware to all routes
+		router.use(sanitizeRequest);
+		router.use(preventSqlInjection);
+		
 		// Apply rate limiting to all routes, Not adding in Testing, may be added in future
 		// router.use(rateLimit);
 
@@ -312,6 +325,8 @@ export default function registerRoutes(): Router {
 		clientRouter.use(auth);
 		clientRouter.post(
 			'/',
+			ValidationMiddleware.validateClientData(),
+			handleValidationErrors,
 			validate(clientValidators.createClientSchema),
 			clientController.createClient,
 		);
@@ -319,6 +334,9 @@ export default function registerRoutes(): Router {
 		clientRouter.get('/:clientId', clientController.getClient);
 		clientRouter.put(
 			'/:clientId',
+			ValidationMiddleware.validateUuidParam('clientId'),
+			ValidationMiddleware.validateClientData(),
+			handleValidationErrors,
 			validate(clientValidators.updateClientSchema),
 			clientController.updateClient,
 		);
@@ -346,6 +364,18 @@ export default function registerRoutes(): Router {
 			'/',
 			upload.single('document'),
 			handleUploadError,
+			validate(documentValidators.uploadDocumentSchema),
+			documentController.uploadDocument,
+		);
+		
+		// Large file streaming upload endpoint
+		documentRouter.post(
+			'/stream',
+			createStreamingUploadMiddleware({
+				maxFileSize: 100 * 1024 * 1024, // 100MB
+				uploadDir: 'uploads/documents/',
+				enableVirusScanning: true
+			}),
 			validate(documentValidators.uploadDocumentSchema),
 			documentController.uploadDocument,
 		);
@@ -494,6 +524,20 @@ export default function registerRoutes(): Router {
 			adminOnly,
 			upload.single('file'),
 			handleUploadError,
+			systemDocumentsController.uploadSystemDocument,
+		);
+		
+		// Large system document streaming upload
+		systemDocumentRouter.post(
+			'/stream',
+			auth,
+			adminOnly,
+			createStreamingUploadMiddleware({
+				maxFileSize: 500 * 1024 * 1024, // 500MB for system documents
+				uploadDir: 'uploads/system-documents/',
+				enableVirusScanning: true,
+				enableCompression: true
+			}),
 			systemDocumentsController.uploadSystemDocument,
 		);
 
@@ -1390,6 +1434,8 @@ export default function registerRoutes(): Router {
 		const userRouter = Router();
 		userRouter.post(
 			'/register',
+			ValidationMiddleware.validateUserRegistration(),
+			handleValidationErrors,
 			validate(userValidators.registerSchema),
 			userController.register,
 		);
@@ -1471,6 +1517,9 @@ export default function registerRoutes(): Router {
 		chatRouter.delete('/:chatId', createHandler(chatController.deleteChat));
 		chatRouter.post(
 			'/:chatId/messages',
+			ValidationMiddleware.validateUuidParam('chatId'),
+			ValidationMiddleware.validateChatMessage(),
+			handleValidationErrors,
 			createHandler(chatController.addMessage),
 		);
 		chatRouter.get(
@@ -1623,6 +1672,26 @@ export default function registerRoutes(): Router {
 		});
 
 		router.use('/api/v1/backup', backupRouter);
+
+		// Disaster Recovery Routes (HIGHLY RESTRICTED - ADMIN ONLY)
+		const recoveryRouter = Router();
+		recoveryRouter.use(auth);
+		recoveryRouter.use(adminOnly);
+		
+		// GET routes
+		recoveryRouter.get('/recovery-points', recoveryController.listRecoveryPoints);
+		recoveryRouter.get('/recovery-points/:recoveryPointId', recoveryController.getRecoveryPoint);
+		recoveryRouter.get('/status', recoveryController.getRecoveryStatus);
+		recoveryRouter.get('/health', recoveryController.performHealthCheck);
+		
+		// POST routes
+		recoveryRouter.post('/backup', recoveryController.createBackup);
+		recoveryRouter.post('/recover', recoveryController.performRecovery);
+		
+		// DELETE routes
+		recoveryRouter.delete('/recovery-points/:recoveryPointId', recoveryController.deleteRecoveryPoint);
+		
+		router.use('/api/v1/disaster-recovery', recoveryRouter);
 
 		return router;
 	} catch (error) {

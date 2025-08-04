@@ -132,8 +132,8 @@ class DocumentProcessingService {
 			let text: string;
 			let extractionMethod: string;
 
-			// Skip LlamaParse for very large files (>10MB) to avoid timeouts
-			const isLargeFile = fileSize > 10 * 1024 * 1024; // >10MB
+			// Skip LlamaParse for very large files (>5MB) to avoid timeouts and connection errors
+			const isLargeFile = fileSize > 5 * 1024 * 1024; // >5MB (reduced from 10MB)
 
 			// Try LlamaParse first if configured and file is not too large
 			if (this.llamaParse && !isLargeFile) {
@@ -774,27 +774,70 @@ class DocumentProcessingService {
 				);
 			}
 
-			// Insert vectors in smaller batches to reduce load
-			const batchSize = 10; // Smaller batch size for better error handling
+			// Insert vectors in optimal batches for performance
+			const batchSize = 50; // Larger batch size for better performance
+			let successfulBatches = 0;
+			let failedBatches = 0;
+			const batchErrors: string[] = [];
+			
 			for (let i = 0; i < vectors.length; i += batchSize) {
 				const batch = vectors.slice(
 					i,
 					Math.min(i + batchSize, vectors.length),
 				);
+				const batchNumber = Math.floor(i / batchSize) + 1;
+				const totalBatches = Math.ceil(vectors.length / batchSize);
+				
 				try {
 					logger.info(
-						`Inserting batch ${Math.floor(i / batchSize) + 1}/${Math.ceil(vectors.length / batchSize)} (${batch.length} vectors)`,
+						`Inserting batch ${batchNumber}/${totalBatches} (${batch.length} vectors)`,
 					);
 					await vectorDatabaseService.insertVectors(batch);
 					logger.info(
-						`Successfully inserted batch ${Math.floor(i / batchSize) + 1}`,
+						`Successfully inserted batch ${batchNumber}`,
 					);
+					successfulBatches++;
 				} catch (batchError) {
+					const errorMessage = batchError instanceof Error ? batchError.message : String(batchError);
 					logger.error(
-						`Error inserting batch ${Math.floor(i / batchSize) + 1}:`,
+						`Error inserting batch ${batchNumber}:`,
 						batchError,
 					);
-					// Continue with next batch instead of failing completely
+					failedBatches++;
+					batchErrors.push(`Batch ${batchNumber}: ${errorMessage}`);
+					
+					// If this is a critical error (like vector database connection issues),
+					// don't continue with remaining batches
+					if (errorMessage.includes('connection') || 
+						errorMessage.includes('unauthorized') || 
+						errorMessage.includes('authentication') ||
+						errorMessage.includes('network') ||
+						failedBatches > totalBatches / 2) { // If more than half the batches fail
+						logger.error(
+							`Critical vector database error or too many failed batches (${failedBatches}/${totalBatches}), stopping insertion process`,
+						);
+						throw new Error(
+							`Vector database insertion failed after ${failedBatches} failed batches. Last error: ${errorMessage}`
+						);
+					}
+				}
+			}
+			
+			// Report final insertion results
+			logger.info(
+				`Vector insertion completed: ${successfulBatches} successful batches, ${failedBatches} failed batches out of ${Math.ceil(vectors.length / batchSize)} total`,
+			);
+			
+			if (failedBatches > 0) {
+				logger.warn(
+					`Some vector insertions failed. Failed batch errors: ${batchErrors.join('; ')}`,
+				);
+				
+				// If all batches failed, this is a critical error
+				if (successfulBatches === 0) {
+					throw new Error(
+						`All vector database insertions failed. Errors: ${batchErrors.join('; ')}`
+					);
 				}
 			}
 

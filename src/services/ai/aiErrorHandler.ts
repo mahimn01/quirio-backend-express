@@ -42,6 +42,7 @@ export enum AIErrorCode {
   // Network Issues
   CONNECTION_TIMEOUT = 'CONNECTION_TIMEOUT',
   NETWORK_UNREACHABLE = 'NETWORK_UNREACHABLE',
+  REQUEST_CANCELLED = 'REQUEST_CANCELLED',
 
   // Authentication Issues
   API_KEY_INVALID = 'API_KEY_INVALID',
@@ -65,6 +66,7 @@ export interface AIError {
   timestamp: Date;
   requestId?: string;
   userId?: string;
+  originalError?: any; // Store the original error for detailed logging
 }
 
 /**
@@ -87,6 +89,7 @@ export class AIErrorHandler {
   private static instance: AIErrorHandler;
   private errorHistory = new Map<string, AIError[]>();
   private maxHistorySize = 100;
+  private recentlyLoggedErrors = new Set<string>(); // Track recently logged errors to prevent duplicates
 
   /**
    * Singleton pattern for consistent error handling across the application
@@ -157,6 +160,19 @@ export class AIErrorHandler {
         code: AIErrorCode.MAX_TOOL_ITERATIONS,
         message: error.message || 'Maximum tool iterations exceeded',
         retryable: false,
+        timestamp,
+        requestId,
+        context
+      });
+    }
+
+    // Request cancellation/abort errors (handle before network errors)
+    if (this.isRequestAbortedError(normalizedError)) {
+      return this.createAIError({
+        type: AIErrorType.NETWORK_ERROR,
+        code: AIErrorCode.REQUEST_CANCELLED,
+        message: 'Request was cancelled by user',
+        retryable: false, // Don't retry cancelled requests
         timestamp,
         requestId,
         context
@@ -278,6 +294,45 @@ export class AIErrorHandler {
   }
 
   /**
+   * Centralized error logging method to prevent duplicate logs
+   * Requirement 4.1: Error context tracking and logging capabilities
+   */
+  public logError(aiError: AIError, context?: ErrorContext, skipDuplicateCheck: boolean = false): void {
+    const errorId = `${aiError.requestId}-${aiError.code}-${aiError.timestamp.getTime()}`;
+    
+    // Skip if this exact error was already logged (prevents duplicate logging)
+    if (!skipDuplicateCheck && this.recentlyLoggedErrors.has(errorId)) {
+      return;
+    }
+    
+    this.recentlyLoggedErrors.add(errorId);
+    
+    // Clean up old entries periodically (keep last 100 errors for 5 minutes)
+    if (this.recentlyLoggedErrors.size > 100) {
+      const oldEntries = Array.from(this.recentlyLoggedErrors).slice(0, 50);
+      oldEntries.forEach(entry => this.recentlyLoggedErrors.delete(entry));
+    }
+
+    // Log error with structured information
+    logger.error('AI Error occurred', {
+      requestId: aiError.requestId,
+      errorType: aiError.type,
+      errorCode: aiError.code,
+      message: aiError.message,
+      userMessage: aiError.userMessage || this.generateUserMessage(aiError),
+      retryable: aiError.retryable,
+      retryAfter: aiError.retryAfter,
+      timestamp: aiError.timestamp,
+      operation: context?.operation || 'unknown',
+      userId: context?.userId || 'anonymous',
+      originalError: aiError.originalError ? {
+        message: aiError.originalError.message,
+        stack: aiError.originalError.stack
+      } : undefined
+    });
+  }
+
+  /**
    * Handle error with comprehensive logging and context tracking
    * Requirement 4.1: Error context tracking and logging capabilities
    */
@@ -285,8 +340,8 @@ export class AIErrorHandler {
     // Add to error history for tracking
     this.addToErrorHistory(aiError);
 
-    // Log error with structured information
-    await this.logError(aiError, context);
+    // Use centralized logging (will skip if already logged)
+    this.logError(aiError, context);
 
     // Update error metrics (if monitoring system is available)
     this.updateErrorMetrics(aiError);
@@ -341,7 +396,8 @@ export class AIErrorHandler {
       timestamp: params.timestamp,
       requestId: params.requestId,
       userId: params.context?.userId,
-      context: params.context?.additionalData
+      context: params.context?.additionalData,
+      originalError: params.context?.originalError
     };
   }
 
@@ -374,6 +430,14 @@ export class AIErrorHandler {
     return normalizedError.type.includes('max_tool_iterations') ||
       normalizedError.message.includes('tool iteration') ||
       normalizedError.message.includes('max tools');
+  }
+
+  private isRequestAbortedError(normalizedError: ReturnType<typeof this.getNormalizedError>): boolean {
+    return normalizedError.message.includes('Request was aborted') ||
+      normalizedError.message.includes('aborted') ||
+      normalizedError.message.includes('cancelled') ||
+      normalizedError.message.includes('AbortError') ||
+      (normalizedError.details as any)?.name === 'AbortError';
   }
 
   private isNetworkError(normalizedError: ReturnType<typeof this.getNormalizedError>): boolean {
@@ -441,7 +505,8 @@ export class AIErrorHandler {
     const retryTime = aiError.retryAfter ? `Please wait ${aiError.retryAfter} seconds before trying again.` : 'Please wait a moment before trying again.';
 
     if (aiError.code === AIErrorCode.USER_RATE_LIMIT_EXCEEDED) {
-      return `You've reached your request limit for this time period. ${retryTime} Consider upgrading your plan for higher limits.`;
+      // Custom message for alpha free tier users
+      return `You have been limited due to using the free prompts given to you. We are working on scaling our systems and are trying to give more usage. Please be patient. ${retryTime} Thank you!`;
     }
 
     return `The service is currently experiencing high demand and needs to slow down responses. ${retryTime}`;
@@ -464,6 +529,10 @@ export class AIErrorHandler {
   }
 
   private generateNetworkErrorMessage(aiError: AIError): string {
+    if (aiError.code === AIErrorCode.REQUEST_CANCELLED) {
+      return "Your request was cancelled. Feel free to start a new request when you're ready.";
+    }
+    
     if (aiError.code === AIErrorCode.CONNECTION_TIMEOUT) {
       return "I'm experiencing connection issues that are causing delays. Please try your request again in a moment.";
     }
@@ -504,30 +573,6 @@ export class AIErrorHandler {
     }
   }
 
-  private async logError(aiError: AIError, context?: ErrorContext): Promise<void> {
-    const logData = {
-      errorType: aiError.type,
-      errorCode: aiError.code,
-      message: aiError.message,
-      userMessage: aiError.userMessage,
-      retryable: aiError.retryable,
-      retryAfter: aiError.retryAfter,
-      timestamp: aiError.timestamp,
-      requestId: aiError.requestId,
-      userId: aiError.userId,
-      operation: context?.operation,
-      attemptCount: context?.attemptCount,
-      context: aiError.context,
-      originalError: context?.originalError ? {
-        message: context.originalError.message,
-        stack: context.originalError.stack,
-        status: context.originalError.status,
-        code: context.originalError.code
-      } : undefined
-    };
-
-    logger.error('AI Error occurred', logData);
-  }
 
   private updateErrorMetrics(aiError: AIError): void {
     // This would integrate with a metrics system like Prometheus

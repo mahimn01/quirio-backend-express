@@ -537,6 +537,7 @@ export class assistantService {
 						error: '',
 					},
 					requestId, // Pass requestId for stream tracking
+					userId, // Pass userId for rate limiting and tracking
 				);
 			logger.info(
 				`[${requestId}] Response Generator completed. Thinking Used: ${responseResult.thinkingUsed}, ` +
