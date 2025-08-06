@@ -39,7 +39,7 @@ import documentValidators from './validators/documentValidators';
 import homeValidators from './validators/homeValidators';
 import userValidators from './validators/userValidators';
 import systemDocumentsController from './controllers/systemDocumentsController';
-import { adminOnly } from './middleware/adminAuth'; // Add this import
+import { adminOnly, isUserAdmin } from './middleware/adminAuth'; // Add this import
 import chatController from './controllers/chatController'; // Add this import
 
 // NEW IMPORTS for status checker and health monitoring
@@ -69,7 +69,7 @@ function registerControllerRoutes(routes: RouteDefinition[]): Router {
 
 		const method = route.method.toLowerCase();
 
-		console.log(`Processing route ${index + 1}: ${method} ${route.path}`);
+		logger.debug(`Processing route ${index + 1}: ${method} ${route.path}`);
 
 		if (method === 'option') {
 			throw new Error(
@@ -121,12 +121,14 @@ function registerControllerRoutes(routes: RouteDefinition[]): Router {
 	return controllerRouter;
 }
 
-// Helper function to check if user is admin
-async function isUserAdmin(userId: string): Promise<boolean> {
-	// Implementation depends on your user model
-	// For now, allow all authenticated users - replace with your logic
-	return true;
-}
+// SECURITY FIX: Removed unsafe isUserAdmin function that always returned true
+// Using proper isUserAdmin from adminAuth middleware instead
+// 
+// // UNSAFE - COMMENTED OUT FOR SECURITY:
+// async function isUserAdmin(userId: string): Promise<boolean> {
+// 	// This was allowing ALL authenticated users as admin - SECURITY RISK!
+// 	return true;
+// }
 
 // Middleware to require admin access
 const requireAdmin = async (

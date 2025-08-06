@@ -2,6 +2,7 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import environment from '../config/environment';
+import logger from '../lib/logger';
 
 // Make user non-optional since we guarantee it will exist after middleware runs
 export interface AuthenticatedRequest extends Request {
@@ -28,13 +29,12 @@ const auth = (
 ): void => {
   try {
     const authHeader = req.header('Authorization');
-    console.log('Auth Header:', authHeader);
-    console.log('Auth middleware accessed for route:', req.path);
+    logger.debug('Auth middleware accessed for route:', req.path);
 
     const token = authHeader?.replace('Bearer ', '');
 
     if (!token) {
-      console.log('No token provided');
+      logger.debug('No token provided for route:', req.path);
       throw new Error('No token provided');
     }
 
@@ -42,15 +42,15 @@ const auth = (
     verifyToken(token)
       .then(user => {
         (req as AuthenticatedRequest).user = user;
-        console.log('User authenticated:', user);
+        logger.debug('User authenticated:', { userId: user.userId, route: req.path });
         next();
       })
       .catch(error => {
-        console.log('Auth middleware error:', error);
+        logger.warn('Auth middleware error:', { route: req.path, error: error.message });
         res.status(401).send({ error: 'Unauthorized' });
       });
   } catch (error) {
-    console.log('Auth middleware error:', error);
+    logger.warn('Auth middleware error:', { route: req.path, error: error instanceof Error ? error.message : 'Unknown error' });
     res.status(401).send({ error: 'Unauthorized' });
   }
 };
