@@ -59,8 +59,10 @@ RUN addgroup --system --gid ${APP_GROUP_GID} appgroup && \
 # Install build tools needed for native modules (sqlite3, etc.)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
+    python3-distutils \
     make \
     g++ \
+    build-essential \
     && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /app/logs && chown -R appuser:appgroup /app/logs
@@ -73,13 +75,17 @@ COPY --from=builder --chown=appuser:appgroup /usr/src/app/package-lock.json /app
 # COPY --from=builder --chown=appuser:appgroup /usr/src/app/.npmrc /app/.npmrc
 
 # Install ONLY production dependencies and rebuild native modules for target platform
-RUN npm ci --omit=dev --verbose
-
-# Rebuild native modules (like sqlite3) for the target Linux platform
-RUN npm rebuild
+RUN npm ci --omit=dev --verbose && \
+    npm rebuild && \
+    npm cache clean --force
 
 # Clean up build tools to reduce image size
-RUN apt-get purge -y --auto-remove python3 make g++ && apt-get clean && rm -rf /var/lib/apt/lists/*
+RUN apt-get purge -y --auto-remove python3 python3-distutils make g++ build-essential && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+# Fix ownership after build
+RUN chown -R appuser:appgroup /app
 
 COPY --from=builder --chown=appuser:appgroup /usr/src/app/dist ./dist
 COPY --chown=appuser:appgroup swagger.json /app/swagger.json
