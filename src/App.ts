@@ -181,7 +181,7 @@ export default class App {
 				},
 			);
 
-			const existingTables = results.map(r => r.table_name);
+			const existingTables = results.map(r => Array.isArray(r) ? r[0] : r.table_name);
 			const missingTables = requiredTables.filter(table => !existingTables.includes(table));
 			
 			return {
