@@ -68,7 +68,9 @@ export const getCORSConfig = () => {
   const productionOrigins = [
     'https://yourdomain.com',
     'https://www.yourdomain.com',
-    'https://app.yourdomain.com'
+    'https://app.yourdomain.com',
+    'https://quirio-git-optimizing-quirio.vercel.app',
+    'https://quirio.vercel.app'
   ];
   
   // Development domains

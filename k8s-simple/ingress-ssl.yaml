@@ -1,0 +1,29 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: quirio-backend-ingress
+  annotations:
+    kubernetes.io/ingress.global-static-ip-name: "quirio-backend-ip"
+    networking.gke.io/managed-certificates: "quirio-ssl-cert"
+    kubernetes.io/ingress.class: "gce"
+    kubernetes.io/ingress.allow-http: "false"  # Force HTTPS
+spec:
+  rules:
+  - host: api.quirio.com  # Replace with your domain
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: quirio-backend-service
+            port:
+              number: 80
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: quirio-ssl-cert
+spec:
+  domains:
+    - api.quirio.com  # Replace with your domain

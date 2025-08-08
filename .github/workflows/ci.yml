@@ -232,6 +232,51 @@ jobs:
         cache-from: type=gha
         cache-to: type=gha,mode=max
 
+    - name: Store image URI
+      id: image
+      run: |
+        # Extract the image URI from the build metadata
+        IMAGE_URI="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}:dev"
+        echo "uri=${IMAGE_URI}" >> $GITHUB_OUTPUT
+        echo "Built image: ${IMAGE_URI}"
+
+  deploy_to_kubernetes:
+    name: Deploy to GKE
+    needs: [build_and_push_docker]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/develop' # Only deploy develop branch
+    
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+      
+    - name: Authenticate to Google Cloud
+      uses: google-github-actions/auth@v2
+      with:
+        credentials_json: ${{ secrets.GCP_SA_KEY_STAGING }}
+        
+    - name: Setup gcloud SDK
+      uses: google-github-actions/setup-gcloud@v2
+      
+    - name: Install GKE auth plugin
+      run: gcloud components install gke-gcloud-auth-plugin
+      
+    - name: Get GKE credentials
+      run: |
+        gcloud container clusters get-credentials quirio-cluster --zone=us-central1-a --quiet
+        
+    - name: Update Kubernetes deployment
+      run: |
+        export USE_GKE_GCLOUD_AUTH_PLUGIN=True
+        IMAGE_URI="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}:dev"
+        kubectl set image deployment/quirio-backend-app quirio-backend="${IMAGE_URI}"
+        kubectl rollout status deployment/quirio-backend-app --timeout=300s
+        
+    - name: Post-deployment automation
+      run: |
+        chmod +x ./scripts/post-deploy-automation.sh
+        ./scripts/post-deploy-automation.sh
+
   # Keep your existing security scan jobs (CodeQL, Snyk, NJSCAN if desired)
   # They can run in parallel to build_and_lint or depend on it.
   # Example for Snyk (adjust if needed):
