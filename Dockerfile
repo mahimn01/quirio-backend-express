@@ -74,11 +74,11 @@ COPY --from=builder --chown=appuser:appgroup /usr/src/app/package-lock.json /app
 # If you have a .npmrc for private packages, copy it from builder too:
 # COPY --from=builder --chown=appuser:appgroup /usr/src/app/.npmrc /app/.npmrc
 
-# Install ONLY production dependencies and rebuild native modules for target platform
-# Use --ignore-scripts to skip husky and other dev scripts, then rebuild native modules
-RUN npm ci --omit=dev --ignore-scripts --verbose && \
-    ./node_modules/.bin/node-pre-gyp install --fallback-to-build --target_platform=linux --target_arch=x64 --directory=node_modules/sqlite3 && \
-    npm cache clean --force
+# Copy pre-built node_modules from builder stage (includes native bindings)
+COPY --from=builder --chown=appuser:appgroup /usr/src/app/node_modules ./node_modules
+
+# Remove dev dependencies manually (keeping production ones)
+RUN npm prune --omit=dev && npm cache clean --force
 
 # Clean up build tools to reduce image size
 RUN apt-get purge -y --auto-remove python3 python3-distutils make g++ build-essential && \
