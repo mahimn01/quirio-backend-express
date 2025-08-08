@@ -56,12 +56,12 @@ ARG APP_GROUP_GID=1001
 RUN addgroup --system --gid ${APP_GROUP_GID} appgroup && \
     adduser --system --uid ${APP_USER_UID} --gid ${APP_GROUP_GID} --no-create-home appuser
     
-# Build tools section (commented out as we're using bcryptjs)
-# RUN apt-get update && apt-get install -y --no-install-recommends \
-#     python3 \
-#     make \
-#     g++ \
-#     && rm -rf /var/lib/apt/lists/*
+# Install build tools needed for native modules (sqlite3, etc.)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 \
+    make \
+    g++ \
+    && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /app/logs && chown -R appuser:appgroup /app/logs
 RUN mkdir -p /app/uploads && chown -R appuser:appgroup /app/uploads
@@ -72,11 +72,14 @@ COPY --from=builder --chown=appuser:appgroup /usr/src/app/package-lock.json /app
 # If you have a .npmrc for private packages, copy it from builder too:
 # COPY --from=builder --chown=appuser:appgroup /usr/src/app/.npmrc /app/.npmrc
 
-# Install ONLY production dependencies
-RUN npm ci --omit=dev --ignore-scripts --verbose
+# Install ONLY production dependencies and rebuild native modules for target platform
+RUN npm ci --omit=dev --verbose
 
-# Optional: Remove build tools (if they were installed)
-# RUN apt-get purge -y --auto-remove python3 make g++ && apt-get clean && rm -rf /var/lib/apt/lists/*
+# Rebuild native modules (like sqlite3) for the target Linux platform
+RUN npm rebuild
+
+# Clean up build tools to reduce image size
+RUN apt-get purge -y --auto-remove python3 make g++ && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder --chown=appuser:appgroup /usr/src/app/dist ./dist
 COPY --chown=appuser:appgroup swagger.json /app/swagger.json
