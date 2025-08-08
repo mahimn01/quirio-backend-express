@@ -75,8 +75,9 @@ COPY --from=builder --chown=appuser:appgroup /usr/src/app/package-lock.json /app
 # COPY --from=builder --chown=appuser:appgroup /usr/src/app/.npmrc /app/.npmrc
 
 # Install ONLY production dependencies and rebuild native modules for target platform
-RUN npm ci --omit=dev --verbose && \
-    npm rebuild && \
+# Use --ignore-scripts to skip husky and other dev scripts, then rebuild only native modules
+RUN npm ci --omit=dev --ignore-scripts --verbose && \
+    npm rebuild sqlite3 --verbose && \
     npm cache clean --force
 
 # Clean up build tools to reduce image size
