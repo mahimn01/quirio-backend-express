@@ -214,7 +214,7 @@ jobs:
         tags: |
           # sha-<short SHA>
           type=sha,prefix=sha-
-            # Tag 'dev' for develop branch
+          # Tag 'dev' for develop branch
           type=raw,value=dev,enable=${{ github.ref == 'refs/heads/develop' }}
           # Tag 'latest' for main branch
           type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
