@@ -123,6 +123,10 @@ export class SSLCertificateManager {
 export const getDatabaseSSLConfig = (): DatabaseSSLConfig | false => {
   const isProduction = environment.NODE_ENV === 'production';
   const sslManager = SSLCertificateManager.getInstance();
+  // Allow explicit override to disable DB SSL even in production (e.g., when using Cloud SQL Auth Proxy)
+  if (process.env.DB_SSL === 'false' && process.env.FORCE_SSL !== 'true') {
+    return false;
+  }
   
   if (!isProduction && !process.env.FORCE_SSL) {
     return false;

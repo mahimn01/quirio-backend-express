@@ -15,7 +15,11 @@ on:
       - develop
 
 env:
-  DOCKER_IMAGE_NAME: mahimn/quirio-backend-express
+  GCP_PROJECT_ID: quirio
+  GCP_REGION: us-central1
+  GAR_REPO: quirio
+  GAR_IMAGE_NAME: quirio-backend-express
+  DOCKER_IMAGE_NAME: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}
 
 jobs:
   build_and_lint:
@@ -186,11 +190,17 @@ jobs:
         fetch-depth: ${{ needs.release_and_tag.outputs.new_version_git_tag && 0 || 1 }}
         token: ${{ secrets.GH_TOKEN }}
 
-    - name: Login to Docker Hub
-      uses: docker/login-action@v3
+    - name: Authenticate to Google Cloud
+      uses: google-github-actions/auth@v2
       with:
-        username: ${{ secrets.DOCKERHUB_USERNAME }}
-        password: ${{ secrets.DOCKERHUB_TOKEN }}
+        workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        service_account: ${{ secrets.GCP_CI_DEPLOYER_SA }}
+
+    - name: Setup gcloud SDK
+      uses: google-github-actions/setup-gcloud@v2
+
+    - name: Configure Docker for Artifact Registry
+    	run: gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev --quiet
 
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v3

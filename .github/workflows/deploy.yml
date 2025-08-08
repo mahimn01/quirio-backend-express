@@ -11,7 +11,11 @@ on:
       - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+' # Optional: if you use beta
 
 env:
-  DOCKER_IMAGE_NAME: mahimn/quirio-backend-express
+  GCP_PROJECT_ID: quirio
+  GCP_REGION: us-central1
+  GAR_REPO: quirio
+  GAR_IMAGE_NAME: quirio-backend-express
+  DOCKER_IMAGE_NAME: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}
   K8S_MANIFEST_DIR: k8s
   CONFIGMAP_NAME: quirio-backend-config
 
@@ -28,11 +32,20 @@ jobs:
     - name: Set up Kustomize
       uses: imranismail/setup-kustomize@v2 # For easier manifest patching
 
-    - name: Set up Kubeconfig for Staging
-      uses: azure/k8s-set-context@v4
+    - name: Authenticate to Google Cloud (Staging)
+      uses: google-github-actions/auth@v2
       with:
-        method: kubeconfig
-        kubeconfig: ${{ secrets.KUBE_CONFIG_DATA_STAGING }} # From GitHub Environment secret
+        workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        service_account: ${{ secrets.GCP_CI_DEPLOYER_SA }}
+
+    - name: Setup gcloud SDK
+      uses: google-github-actions/setup-gcloud@v2
+
+    - name: Get GKE credentials (Staging)
+      uses: google-github-actions/get-gke-credentials@v2
+      with:
+        cluster_name: ${{ secrets.GKE_STAGING_CLUSTER_NAME }}
+        location: ${{ secrets.GKE_STAGING_LOCATION }}
 
     - name: Get the version from the tag
       id: get_version
@@ -46,7 +59,7 @@ jobs:
         DEPLOYMENT_NAME="staging-quirio-backend-app"
         SERVICE_NAME="staging-quirio-backend-service"
         SECRET_NAME="quirio-backend-secrets-staging"
-        IMAGE_TAG="${{ env.DOCKER_IMAGE_NAME }}:${{ steps.get_version.outputs.VERSION }}"
+         IMAGE_TAG="${{ env.DOCKER_IMAGE_NAME }}:${{ steps.get_version.outputs.VERSION }}"
 
         echo "NAMESPACE=${STAGING_NAMESPACE}" >> $GITHUB_OUTPUT
         echo "DEPLOYMENT_NAME=${DEPLOYMENT_NAME}" >> $GITHUB_OUTPUT
@@ -71,11 +84,17 @@ jobs:
               - op: replace
                 path: /spec/template/spec/containers/0/image
                 value: \${IMAGE_TAG}
+              - op: replace
+                path: /spec/template/spec/serviceAccountName
+                value: quirio-backend
               - op: add # Ensure secrets are referenced correctly for staging
                 path: /spec/template/spec/containers/0/envFrom/-
                 value:
                   secretRef:
                     name: \${SECRET_NAME}
+              - op: replace
+                path: /spec/template/spec/volumes/2/csi/volumeAttributes/secretProviderClass
+                value: gsm-quirio-backend-staging
               # Patch env vars to use staging DB details from ConfigMap & Secrets
               - op: replace
                 path: /spec/template/spec/containers/0/env/0/valueFrom/configMapKeyRef/key # DB_HOST
@@ -153,11 +172,20 @@ jobs:
     - name: Set up Kustomize
       uses: imranismail/setup-kustomize@v2
 
-    - name: Set up Kubeconfig for Production
-      uses: azure/k8s-set-context@v4
+    - name: Authenticate to Google Cloud (Production)
+      uses: google-github-actions/auth@v2
       with:
-        method: kubeconfig
-        kubeconfig: ${{ secrets.KUBE_CONFIG_DATA_PRODUCTION }}
+        workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        service_account: ${{ secrets.GCP_CI_DEPLOYER_SA }}
+
+    - name: Setup gcloud SDK
+      uses: google-github-actions/setup-gcloud@v2
+
+    - name: Get GKE credentials (Production)
+      uses: google-github-actions/get-gke-credentials@v2
+      with:
+        cluster_name: ${{ secrets.GKE_PROD_CLUSTER_NAME }}
+        location: ${{ secrets.GKE_PROD_LOCATION }}
 
     - name: Get the version from the tag
       id: get_version
@@ -196,11 +224,17 @@ jobs:
               - op: replace
                 path: /spec/template/spec/containers/0/image
                 value: \${IMAGE_TAG}
+              - op: replace
+                path: /spec/template/spec/serviceAccountName
+                value: quirio-backend
               - op: add
                 path: /spec/template/spec/containers/0/envFrom/-
                 value:
                   secretRef:
                     name: \${SECRET_NAME}
+              - op: replace
+                path: /spec/template/spec/volumes/2/csi/volumeAttributes/secretProviderClass
+                value: gsm-quirio-backend-production
               - op: replace
                 path: /spec/template/spec/containers/0/env/0/valueFrom/configMapKeyRef/key
                 value: DB_HOST_PRODUCTION

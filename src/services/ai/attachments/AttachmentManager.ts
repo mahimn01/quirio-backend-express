@@ -762,6 +762,14 @@ export class AttachmentManager {
   ): Promise<ResolvedFileDetails | null> {
     const baseName = path.basename(fileName, path.extname(fileName));
     
+    // Validate DOCX file format before processing
+    const isValidDocx = await this.validateDocxFile(filePath, requestId);
+    if (!isValidDocx) {
+      logger.warn(`[${requestId}] Invalid DOCX file detected: ${fileName}`);
+      // Return null to skip conversion - the main process will handle it as a regular file
+      return null;
+    }
+    
     // First, check if document contains images
     const hasImages = await this.docxContainsImages(filePath);
     
@@ -801,8 +809,36 @@ export class AttachmentManager {
         let textContent = '';
         
         if (mammoth) {
-          const result = await mammoth.extractRawText({ path: filePath });
-          textContent = result.value;
+          try {
+            // Try to validate the DOCX file first
+            const result = await mammoth.extractRawText({ path: filePath });
+            textContent = result.value;
+            
+            // Log any warnings from mammoth
+            if (result.messages && result.messages.length > 0) {
+              logger.debug(`[${requestId}] Mammoth warnings for ${fileName}:`, result.messages);
+            }
+          } catch (mammothError: any) {
+            logger.warn(`[${requestId}] Mammoth DOCX extraction failed for ${fileName}:`, {
+              error: mammothError.message,
+              errorType: mammothError.constructor.name
+            });
+            
+            // Fallback to basic text conversion
+            textContent = `Document converted from DOCX: ${fileName}\n[Original file could not be properly parsed - may be corrupted or have invalid XML structure]\n\nError: ${mammothError.message}`;
+            
+            // Try alternative approach: read file as buffer and attempt basic extraction
+            try {
+              const fileBuffer = await fs.promises.readFile(filePath);
+              // Basic text extraction attempt - extract readable text from buffer
+              const bufferText = fileBuffer.toString('utf8').replace(/[^\x20-\x7E\n\r\t]/g, '').trim();
+              if (bufferText.length > 100) {
+                textContent += `\n\n--- Basic Text Extraction ---\n${bufferText.substring(0, 2000)}${bufferText.length > 2000 ? '...\n[truncated]' : ''}`;
+              }
+            } catch (bufferError) {
+              logger.debug(`[${requestId}] Buffer extraction also failed for ${fileName}:`, bufferError);
+            }
+          }
         } else {
           // Basic fallback - read as text (not ideal but better than failure)
           textContent = `Document converted from DOCX: ${fileName}\n[Text extraction not available - please install mammoth library for better DOCX support]`;
@@ -1164,6 +1200,61 @@ export class AttachmentManager {
     } catch (error: any) {
       logger.error(`[${requestId}] Image compression failed:`, error);
       return null;
+    }
+  }
+
+  private async validateDocxFile(filePath: string, requestId: string): Promise<boolean> {
+    try {
+      // Read the first few bytes to check for ZIP signature (DOCX files are ZIP archives)
+      const buffer = Buffer.alloc(4);
+      const fd = await fs.promises.open(filePath, 'r');
+      
+      try {
+        await fd.read(buffer, 0, 4, 0);
+        
+        // Check for ZIP signature: PK (0x504B)
+        const hasZipSignature = buffer[0] === 0x50 && buffer[1] === 0x4B;
+        if (!hasZipSignature) {
+          logger.warn(`[${requestId}] DOCX file missing ZIP signature`);
+          return false;
+        }
+        
+        // Additional validation: read more bytes to check for common DOCX structure
+        const largerBuffer = Buffer.alloc(512);
+        await fd.read(largerBuffer, 0, 512, 0);
+        
+        // Convert to string and look for DOCX-specific content
+        const headerText = largerBuffer.toString('binary');
+        
+        // Check for XML patterns that should be present in valid DOCX
+        const hasDocxPatterns = 
+          headerText.includes('[Content_Types].xml') ||
+          headerText.includes('word/') ||
+          headerText.includes('docProps/');
+        
+        if (!hasDocxPatterns) {
+          logger.warn(`[${requestId}] DOCX file missing expected content structure`);
+          return false;
+        }
+        
+        // Check for corrupted XML markers that cause the "Non-whitespace before first tag" error
+        const hasCorruptionMarkers = 
+          headerText.includes('\x00') || // NULL bytes
+          /[^\x09\x0A\x0D\x20-\x7F]/.test(headerText.substring(0, 100)); // Non-printable chars at start
+        
+        if (hasCorruptionMarkers) {
+          logger.warn(`[${requestId}] DOCX file appears to have corruption markers`);
+          return false;
+        }
+        
+        return true;
+        
+      } finally {
+        await fd.close();
+      }
+    } catch (error: any) {
+      logger.warn(`[${requestId}] DOCX validation failed:`, error.message);
+      return false;
     }
   }
 

@@ -23,7 +23,7 @@ spec:
         app: quirio-backend
         tier: backend
     spec:
-      # serviceAccountName: <your-service-account> # If you need specific permissions for your pod
+      serviceAccountName: quirio-backend # Bound to GSA via Workload Identity
       automountServiceAccountToken: false # Best practice: disable if not explicitly needed
       securityContext: # Pod-level security context
         runAsNonRoot: true
@@ -34,7 +34,7 @@ spec:
           type: RuntimeDefault # Use default seccomp profile for better security
       containers:
       - name: quirio-backend-container # Name of the container within the pod
-        image: mahimn/quirio-backend-express:placeholder
+        image: us-central1-docker.pkg.dev/quirio/quirio/quirio-backend-express:placeholder
         imagePullPolicy: Always
         securityContext: # Container-level security context
           allowPrivilegeEscalation: false
@@ -76,6 +76,8 @@ spec:
           - name: DB_PASSWORD
             valueFrom:
               secretKeyRef: { name: "", key: DB_PASSWORD } # Name will be quirio-backend-secrets-staging/production
+          - name: DB_SSL
+            value: "false" # Disable DB SSL when using Cloud SQL Auth Proxy; set to "true" when using direct TLS
           - name: JWT_SECRET
             valueFrom:
               secretKeyRef: { name: "", key: JWT_SECRET } # Name will be quirio-backend-secrets-staging/production
@@ -85,6 +87,16 @@ spec:
           - name: REFRESH_TOKEN_SECRET
             valueFrom:
               secretKeyRef: { name: "", key: REFRESH_TOKEN_SECRET } # Name will be quirio-backend-secrets-staging/production
+          # Redis placeholders (set via overlays per environment)
+          - name: REDIS_HOST
+            valueFrom:
+              configMapKeyRef: { name: quirio-backend-config, key: "" } # Key will be REDIS_HOST_STAGING or REDIS_HOST_PRODUCTION
+          - name: REDIS_PORT
+            valueFrom:
+              configMapKeyRef: { name: quirio-backend-config, key: "" } # Key will be REDIS_PORT_STAGING or REDIS_PORT_PRODUCTION
+          - name: REDIS_PASSWORD
+            valueFrom:
+              secretKeyRef: { name: "", key: REDIS_PASSWORD } # Optional, if using auth
 
         resources: # BEST PRACTICE: Always define resource requests and limits
           requests: # Resources guaranteed to the pod
@@ -117,11 +129,38 @@ spec:
         - name: tmpfs-logs
           mountPath: /app/logs # Matches Dockerfile mkdir
           readOnly: false
+        - name: secrets-store-inline
+          mountPath: /var/secrets/google
+          readOnly: true
+      - name: cloud-sql-proxy
+        image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.11.3
+        args:
+          - "--structured-logs"
+          - "--port=5432"
+          - "PROJECT_ID:REGION:INSTANCE" # You'll need to create this Cloud SQL instance
+          # - "--private-ip" # uncomment if using private IP
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "64Mi"
+          limits:
+            cpu: "200m"
+            memory: "256Mi"
       volumes: # Define the volumes
       - name: tmpfs-uploads
         emptyDir: {} # emptyDir is ephemeral, consider PersistentVolumeClaim for actual persistence
       - name: tmpfs-logs
         emptyDir: {} # Logs should ideally be shipped out via a log collector
+      - name: secrets-store-inline
+        csi:
+          driver: secrets-store.csi.k8s.io
+          readOnly: true
+          volumeAttributes:
+            secretProviderClass: gsm-quirio-backend # Overridden by overlays per env
       # initContainers: # If you absolutely need to wait for DB with wait-for-it.sh inside K8s
       # - name: wait-for-postgres
       #   image: mahimn/quirio-backend-express:latest # Use an image with wait-for-it.sh

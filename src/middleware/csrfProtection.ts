@@ -160,20 +160,32 @@ class CSRFProtection {
    */
   skipCSRF(routes: string[] = []): (req: Request, res: Response, next: NextFunction) => void {
     return (req: Request, res: Response, next: NextFunction): void => {
+      logger.info('=== CSRF MIDDLEWARE CHECK ===');
+      logger.info(`Method: ${req.method}, Path: ${req.path}, URL: ${req.url}`);
+      logger.info('Skip routes:', routes);
+      
       const shouldSkip = routes.some(route => {
         if (route.includes('*')) {
           const pattern = route.replace(/\*/g, '.*');
           const regex = new RegExp(`^${pattern}$`);
-          return regex.test(req.path);
+          const matches = regex.test(req.path);
+          logger.info(`Pattern "${pattern}" matches "${req.path}": ${matches}`);
+          return matches;
         }
-        return req.path === route || req.path.startsWith(route + '/');
+        const exactMatch = req.path === route;
+        const prefixMatch = req.path.startsWith(route + '/');
+        logger.info(`Route "${route}" - exact match: ${exactMatch}, prefix match: ${prefixMatch}`);
+        return exactMatch || prefixMatch;
       });
 
+      logger.info(`Should skip CSRF for ${req.path}: ${shouldSkip}`);
+
       if (shouldSkip) {
-        logger.debug('CSRF protection skipped for route:', req.path);
+        logger.info('CSRF protection skipped for route:', req.path);
         return next();
       }
 
+      logger.info('CSRF protection will be applied for route:', req.path);
       return this.validateMiddleware()(req, res, next);
     };
   }

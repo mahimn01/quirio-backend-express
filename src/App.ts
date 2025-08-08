@@ -421,7 +421,8 @@ export default class App {
 			'/api/health',
 			'/docs',
 			'/system/*',
-			'/api/v1/csrf-token',
+			'/v1/csrf-token',
+			'/csrf-token',                          // Legacy alias for frontend compatibility
 			// Authentication endpoints that don't need CSRF (public or pre-auth)
 			'/v1/users/register',                    // User registration (no session yet)
 			'/v1/users/initiate-login',             // Login initiation (no session yet)
@@ -431,7 +432,17 @@ export default class App {
 			'/v1/users/reset-password',             // Password reset completion (from email)
 			'/v1/users/verify-email/*',             // Email verification (from email links)
 			'/v1/users/recover-2fa',                // 2FA recovery (emergency access)
-			'/v1/users/refresh-token'               // Token refresh (uses existing tokens)
+			'/v1/users/refresh-token',              // Token refresh (uses existing tokens)
+			// Legacy aliases for frontend compatibility
+			'/users/register',
+			'/users/initiate-login',
+			'/users/password-login',
+			'/users/2fa-login',
+			'/users/request-password-reset',
+			'/users/reset-password',
+			'/users/verify-email/*',
+			'/users/recover-2fa',
+			'/users/refresh-token'
 		];
 		this.express.use(csrfSkip(skipRoutes));
 	}

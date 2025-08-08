@@ -20,6 +20,12 @@ data:
   DB_PORT_PRODUCTION: "5432"
   DB_NAME_PRODUCTION: "quirio_production"
 
+  # Redis connection (fill with your Memorystore host/port per env)
+  REDIS_HOST_STAGING: "redis-staging.default.svc.cluster.local"
+  REDIS_PORT_STAGING: "6379"
+  REDIS_HOST_PRODUCTION: "redis-production.default.svc.cluster.local"
+  REDIS_PORT_PRODUCTION: "6379"
+
   JWT_EXPIRATION: "1h"
   APPLY_ENCRYPTION: "true"
   FORCE_DB_SYNC: "false" # CRITICAL: Should always be "false" in production and staging

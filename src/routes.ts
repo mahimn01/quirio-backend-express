@@ -168,6 +168,18 @@ export default function registerRoutes(): Router {
 	try {
 		const router = Router();
 
+		// Add comprehensive request logging middleware
+		router.use((req: Request, res: Response, next: NextFunction) => {
+			logger.info('=== INCOMING REQUEST ===');
+			logger.info(`${req.method} ${req.url}`);
+			logger.info('Headers:', JSON.stringify(req.headers, null, 2));
+			logger.info('Body:', JSON.stringify(req.body, null, 2));
+			logger.info('Query:', JSON.stringify(req.query, null, 2));
+			logger.info('IP:', req.ip);
+			logger.info('========================');
+			next();
+		});
+
 		// Apply comprehensive security middleware to all routes
 		router.use(sanitizeRequest);
 		router.use(preventSqlInjection);
@@ -314,6 +326,8 @@ export default function registerRoutes(): Router {
 		});
 
 		router.use('/health', healthRouter);
+		// Alias for Kubernetes probes expecting /api/health
+		router.use('/api/health', healthRouter);
 
 		// Register SystemStatusController routes
 		const systemStatusController = new SystemStatusController();
@@ -1505,6 +1519,8 @@ export default function registerRoutes(): Router {
 			userController.deleteAccount,
 		);
 		router.use('/v1/users', userRouter);
+		// Legacy alias for frontend compatibility
+		router.use('/users', userRouter);
 
 		// Register chat routes
 		const chatRouter = Router();
@@ -1620,6 +1636,8 @@ export default function registerRoutes(): Router {
 
 		// CSRF token endpoint (publicly accessible)
 		router.get('/v1/csrf-token', csrfToken);
+		// Legacy alias for frontend compatibility
+		router.get('/csrf-token', csrfToken);
 
 		// Backup management endpoints (admin only)
 		const backupRouter = Router();

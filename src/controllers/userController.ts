@@ -147,32 +147,43 @@ const userController = {
 		next: NextFunction,
 	): Promise<void> {
 		try {
+			logger.info('=== INITIATE LOGIN REQUEST ===');
+			logger.info('Request method:', req.method);
+			logger.info('Request URL:', req.url);
+			logger.info('Request headers:', JSON.stringify(req.headers, null, 2));
+			logger.info('Request body:', JSON.stringify(req.body, null, 2));
+			logger.info('Request IP:', req.ip);
+			logger.info('Request user-agent:', req.get('User-Agent'));
+
 			const { error } = userValidators.initiateLoginSchema.validate(
 				req.body,
 			);
 			if (error) {
+				logger.warn('Validation failed in initiateLogin:', error.details[0].message);
 				res.status(400).json({ error: error.details[0].message });
 				return;
 			}
 
 			const { email } = req.body;
+			logger.info('Looking for user with email:', email);
 
 			// Find user
 			const user = await User.findOne({ where: { email } });
 			if (!user) {
+				logger.warn('User not found for email:', email);
 				res.status(401).json({ error: 'Invalid email' });
 				return;
 			}
 
-			console.log('Initiating login for user:', user.id, user.email);
+			logger.info('User found - initiating login for user:', user.id, user.email);
 			if (user.twoFAEnabled) {
-				console.log('2FA is enabled for this account');
+				logger.info('2FA is enabled for this account');
 				res.json({
 					requiresTwoFA: true,
 					userId: user.id,
 				});
 			} else {
-				console.log('2FA is not enabled for this account');
+				logger.info('2FA is not enabled for this account');
 				res.json({
 					requiresTwoFA: false,
 					requiresPassword: true,
@@ -180,6 +191,7 @@ const userController = {
 				});
 			}
 		} catch (error) {
+			logger.error('Error in initiateLogin:', error);
 			next(error);
 		}
 	},

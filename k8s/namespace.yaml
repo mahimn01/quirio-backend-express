@@ -4,7 +4,25 @@ kind: Namespace
 metadata:
   name: quirio-backend-staging # For staging environment
 ---
+# ServiceAccount for Workload Identity binding in staging
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: quirio-backend
+  namespace: quirio-backend-staging
+  annotations:
+    iam.gke.io/gcp-service-account: quirio-backend-sa@quirio.iam.gserviceaccount.com
+---
 apiVersion: v1
 kind: Namespace
 metadata:
   name: quirio-backend-production # For production environment
+---
+# ServiceAccount for Workload Identity binding in production
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: quirio-backend
+  namespace: quirio-backend-production
+  annotations:
+    iam.gke.io/gcp-service-account: quirio-backend-sa@quirio.iam.gserviceaccount.com

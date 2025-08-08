@@ -8,7 +8,7 @@ metadata:
     app: quirio-backend
     tier: backend
 spec:
-  type: ClusterIP # Default, only reachable within the cluster
+  type: NodePort # Required for ingress to work with GKE
   selector:
     app: quirio-backend # Must match labels on the Pods created by the Deployment
   ports:
