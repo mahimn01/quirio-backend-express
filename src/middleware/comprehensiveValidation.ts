@@ -20,21 +20,21 @@ const MAX_OBJECT_DEPTH = 10;
 export const ValidationPatterns = {
   UUID: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
   EMAIL: /^[^\s@]+@[^\s@]+\.[^\s@]+$/,
-  PHONE: /^\+?[\d\s\-\(\)]{10,20}$/,
+  PHONE: /^\+?[\d\s\-()]{10,20}$/,
   PASSWORD: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/,
   ALPHANUMERIC: /^[a-zA-Z0-9]+$/,
   SAFE_TEXT: /^[a-zA-Z0-9\s\-_.,!?'"]+$/,
-  URL: /^https?:\/\/(www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_\+.~#?&//=]*)$/
+  URL: /^https?:\/\/(www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_+.~#?&//=]*)$/
 };
 
 /**
  * Sanitization functions
  */
-export class Sanitizer {
+export const Sanitizer = {
   /**
    * Sanitize string input to prevent XSS and injection attacks
    */
-  static sanitizeString(input: any, options: {
+  sanitizeString(input: any, options: {
     maxLength?: number;
     allowHTML?: boolean;
     trim?: boolean;
@@ -56,6 +56,7 @@ export class Sanitizer {
     }
 
     // Remove null bytes and control characters
+    // eslint-disable-next-line no-control-regex
     sanitized = sanitized.replace(/\0/g, '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
 
     // Limit length
@@ -66,24 +67,24 @@ export class Sanitizer {
     }
 
     return sanitized;
-  }
+  },
 
   /**
    * Sanitize email address
    */
-  static sanitizeEmail(input: any): string {
+  sanitizeEmail(input: any): string {
     if (typeof input !== 'string') {
       return '';
     }
     
     const sanitized = input.trim().toLowerCase();
     return validator.isEmail(sanitized) ? sanitized : '';
-  }
+  },
 
   /**
    * Sanitize URL
    */
-  static sanitizeUrl(input: any): string {
+  sanitizeUrl(input: any): string {
     if (typeof input !== 'string') {
       return '';
     }
@@ -93,12 +94,12 @@ export class Sanitizer {
       protocols: ['http', 'https'],
       require_protocol: true
     }) ? sanitized : '';
-  }
+  },
 
   /**
    * Sanitize numeric input
    */
-  static sanitizeNumber(input: any, options: {
+  sanitizeNumber(input: any, options: {
     min?: number;
     max?: number;
     integer?: boolean;
@@ -125,12 +126,12 @@ export class Sanitizer {
     }
 
     return sanitized;
-  }
+  },
 
   /**
    * Sanitize array input
    */
-  static sanitizeArray(input: any, options: {
+  sanitizeArray(input: any, options: {
     maxLength?: number;
     itemValidator?: (item: any) => any;
   } = {}): any[] {
@@ -145,12 +146,12 @@ export class Sanitizer {
     }
 
     return sanitized;
-  }
+  },
 
   /**
    * Sanitize object recursively
    */
-  static sanitizeObject(input: any, maxDepth = MAX_OBJECT_DEPTH): any {
+  sanitizeObject(input: any, maxDepth = MAX_OBJECT_DEPTH): any {
     if (maxDepth <= 0) {
       logger.warn('Max object depth reached during sanitization');
       return null;
@@ -208,11 +209,11 @@ interface ValidationError {
 /**
  * Validation middleware factory
  */
-export class ValidationMiddleware {
+export const ValidationMiddleware = {
   /**
    * Create validation middleware for user registration
    */
-  static validateUserRegistration() {
+  validateUserRegistration() {
     return (req: Request, res: Response, next: NextFunction) => {
       const errors: ValidationError[] = [];
       const { firstName, lastName, email, password, phone } = req.body;
@@ -243,12 +244,12 @@ export class ValidationMiddleware {
 
       next();
     };
-  }
+  },
 
   /**
    * Create validation middleware for user login
    */
-  static validateUserLogin() {
+  validateUserLogin() {
     return (req: Request, res: Response, next: NextFunction) => {
       const errors: ValidationError[] = [];
       const { email, password } = req.body;
@@ -267,12 +268,12 @@ export class ValidationMiddleware {
 
       next();
     };
-  }
+  },
 
   /**
    * Create validation middleware for chat messages
    */
-  static validateChatMessage() {
+  validateChatMessage() {
     return (req: Request, res: Response, next: NextFunction) => {
       const errors: ValidationError[] = [];
       const { text, attachments } = req.body;
@@ -306,12 +307,12 @@ export class ValidationMiddleware {
 
       next();
     };
-  }
+  },
 
   /**
    * Create validation middleware for client data
    */
-  static validateClientData() {
+  validateClientData() {
     return (req: Request, res: Response, next: NextFunction) => {
       const errors: ValidationError[] = [];
       const { name, email, phone, address, budget } = req.body;
@@ -342,12 +343,12 @@ export class ValidationMiddleware {
 
       next();
     };
-  }
+  },
 
   /**
    * Create validation middleware for property data
    */
-  static validatePropertyData() {
+  validatePropertyData() {
     return (req: Request, res: Response, next: NextFunction) => {
       const errors: ValidationError[] = [];
       const { address, price, bedrooms, bathrooms, squareFootage } = req.body;
@@ -378,12 +379,12 @@ export class ValidationMiddleware {
 
       next();
     };
-  }
+  },
 
   /**
    * Validate UUID parameters
    */
-  static validateUuidParam(paramName: string) {
+  validateUuidParam(paramName: string) {
     return (req: Request, res: Response, next: NextFunction) => {
       const paramValue = req.params[paramName];
       
@@ -396,12 +397,12 @@ export class ValidationMiddleware {
 
       next();
     };
-  }
+  },
 
   /**
    * Validate pagination parameters
    */
-  static validatePagination() {
+  validatePagination() {
     return (req: Request, res: Response, next: NextFunction) => {
       const errors: ValidationError[] = [];
       const page = parseInt(req.query.page as string);
@@ -488,7 +489,7 @@ export const preventSqlInjection = (req: Request, res: Response, next: NextFunct
   const sqlPatterns = [
     /(\b(ALTER|CREATE|DELETE|DROP|EXEC(UTE)?|INSERT|MERGE|SELECT|UPDATE|UNION|TRUNCATE)\b)/i,
     /(INFORMATION_SCHEMA|SYSOBJECTS|SYSCOLUMNS)/i,
-    /('|(;)|(\-\-)|(\|\|)|(\/\*))/,
+    /('|(;)|(--)|(\|\|)|(\/\*))/,
     /(script|javascript|vbscript|onload|onerror|onclick)/i
   ];
 

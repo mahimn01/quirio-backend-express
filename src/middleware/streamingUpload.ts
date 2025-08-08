@@ -145,6 +145,7 @@ export class StreamingUploadHandler {
    * Validate filename for security
    */
   private validateFileName(filename: string): boolean {
+    // eslint-disable-next-line no-control-regex
     const dangerousChars = /[<>:"/\\|?*\x00-\x1f]/;
     if (dangerousChars.test(filename)) {
       return false;
@@ -175,7 +176,9 @@ export class StreamingUploadHandler {
   private createSizeLimitTransform(maxSize: number): NodeJS.ReadWriteStream {
     let totalSize = 0;
     
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
     return new (require('stream').Transform)({
+      // eslint-disable-next-line @typescript-eslint/ban-types
       transform(chunk: Buffer, encoding: string, callback: Function) {
         totalSize += chunk.length;
         

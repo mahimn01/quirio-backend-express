@@ -188,7 +188,9 @@ export class CircuitBreakerManager {
   private static instance: CircuitBreakerManager;
   private breakers = new Map<string, CircuitBreaker>();
 
-  private constructor() {}
+  private constructor() {
+    // Private constructor for singleton pattern
+  }
 
   static getInstance(): CircuitBreakerManager {
     if (!CircuitBreakerManager.instance) {
