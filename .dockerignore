@@ -58,8 +58,8 @@ SECURITY.md
 CONTRIBUTING.md
 LICENSE
 wiki
-assets # If these are source assets and not needed directly by the running built app
-       # (e.g. design files, raw images that are processed during build)
+# assets # REMOVED: System documents are needed in production container
+         # Assets contain critical system documents required by the application
 
 # OS specific
 .DS_Store
