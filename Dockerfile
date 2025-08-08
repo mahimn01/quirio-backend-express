@@ -75,9 +75,9 @@ COPY --from=builder --chown=appuser:appgroup /usr/src/app/package-lock.json /app
 # COPY --from=builder --chown=appuser:appgroup /usr/src/app/.npmrc /app/.npmrc
 
 # Install ONLY production dependencies and rebuild native modules for target platform
-# Use --ignore-scripts to skip husky and other dev scripts, then rebuild only native modules
+# Use --ignore-scripts to skip husky and other dev scripts, then rebuild native modules
 RUN npm ci --omit=dev --ignore-scripts --verbose && \
-    npm rebuild sqlite3 --verbose && \
+    ./node_modules/.bin/node-pre-gyp install --fallback-to-build --target_platform=linux --target_arch=x64 --directory=node_modules/sqlite3 && \
     npm cache clean --force
 
 # Clean up build tools to reduce image size
