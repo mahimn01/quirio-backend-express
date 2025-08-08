@@ -35,7 +35,8 @@ COPY . .
 # 5. Build the TypeScript application
 # This should output to a "dist" directory (or whatever your tsconfig.json specifies).
 # Ensure your build script cleans the output directory first (e.g., using rimraf).
-RUN npm run build
+# Force clean build by removing any existing dist directory and node caches
+RUN rm -rf dist/ && rm -rf node_modules/.cache && npm run build
 
 # Optional: If you need to prune devDependencies from the node_modules that will be copied
 # to the next stage (if you were to copy the whole node_modules folder, which we AREN'T doing here for bcryptjs).
