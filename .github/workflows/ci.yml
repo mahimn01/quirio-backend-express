@@ -246,7 +246,6 @@ jobs:
       github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'develop')
     permissions:
       contents: read
-      security-events: write
       actions: read
     steps:
       - name: Checkout code
@@ -261,28 +260,14 @@ jobs:
         run: npm install -g snyk
 
       - name: Snyk Open Source Vulnerabilities Scan (SCA)
-        run: npx snyk test --all-projects --sarif-file-output=snyk-oss.sarif || true
+        run: npx snyk test --all-projects || true
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
 
       - name: Snyk Code Static Analysis (SAST)
-        run: npx snyk code test --sarif-file-output=snyk-code.sarif || true
+        run: npx snyk code test || true
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-
-      - name: Upload Snyk Open Source SARIF
-        if: always()
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: snyk-oss.sarif
-          category: "Snyk-OpenSource"
-
-      - name: Upload Snyk Code SARIF
-        if: always()
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: snyk-code.sarif
-          category: "Snyk-Code"
 
       - name: Snyk Monitor (for pushes to main/develop)
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
