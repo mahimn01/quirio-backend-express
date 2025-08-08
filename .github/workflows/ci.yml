@@ -19,7 +19,6 @@ env:
   GCP_REGION: us-central1
   GAR_REPO: quirio
   GAR_IMAGE_NAME: quirio-backend-express
-  DOCKER_IMAGE_NAME: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}
 
 jobs:
   build_and_lint:
@@ -209,7 +208,7 @@ jobs:
       id: meta
       uses: docker/metadata-action@v5
       with:
-        images: ${{ env.DOCKER_IMAGE_NAME }}
+        images: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}
         tags: |
           # sha-<short SHA>
           type=sha,prefix=sha-

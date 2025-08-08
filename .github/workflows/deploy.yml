@@ -15,7 +15,6 @@ env:
   GCP_REGION: us-central1
   GAR_REPO: quirio
   GAR_IMAGE_NAME: quirio-backend-express
-  DOCKER_IMAGE_NAME: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}
   K8S_MANIFEST_DIR: k8s
   CONFIGMAP_NAME: quirio-backend-config
 
@@ -59,7 +58,7 @@ jobs:
         DEPLOYMENT_NAME="staging-quirio-backend-app"
         SERVICE_NAME="staging-quirio-backend-service"
         SECRET_NAME="quirio-backend-secrets-staging"
-        IMAGE_TAG="${{ env.DOCKER_IMAGE_NAME }}:${{ steps.get_version.outputs.VERSION }}"
+        IMAGE_TAG="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}:${{ steps.get_version.outputs.VERSION }}"
 
         echo "NAMESPACE=${STAGING_NAMESPACE}" >> $GITHUB_OUTPUT
         echo "DEPLOYMENT_NAME=${DEPLOYMENT_NAME}" >> $GITHUB_OUTPUT
@@ -199,7 +198,7 @@ jobs:
         DEPLOYMENT_NAME="production-quirio-backend-app"
         SERVICE_NAME="production-quirio-backend-service"
         SECRET_NAME="quirio-backend-secrets-production"
-        IMAGE_TAG="${{ env.DOCKER_IMAGE_NAME }}:${{ steps.get_version.outputs.VERSION }}"
+        IMAGE_TAG="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}:${{ steps.get_version.outputs.VERSION }}"
 
         echo "NAMESPACE=${PROD_NAMESPACE}" >> $GITHUB_OUTPUT
         echo "DEPLOYMENT_NAME=${DEPLOYMENT_NAME}" >> $GITHUB_OUTPUT
