@@ -1,0 +1,174 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: quirio-backend-migrations
+  namespace: default
+spec:
+  template:
+    spec:
+      containers:
+      - name: migration-runner
+        image: us-central1-docker.pkg.dev/quirio/quirio/quirio-backend-express:develop
+        command: ["/bin/sh"]
+        args:
+        - -c
+        - |
+          echo "Setting up temporary environment for migrations..."
+          cd /app
+          
+          # Set up writable npm cache and config directories
+          export HOME=/tmp/npm-home
+          export NPM_CONFIG_CACHE=/tmp/.npm
+          export NPM_CONFIG_PREFIX=/tmp/migration-tools
+          mkdir -p $HOME $NPM_CONFIG_CACHE $NPM_CONFIG_PREFIX
+          
+          echo "Installing sequelize-cli locally..."
+          npm install sequelize-cli@^6.6.3 --no-save --prefix /tmp/migration-tools
+          export PATH="/tmp/migration-tools/node_modules/.bin:$PATH"
+          
+          echo "Verifying sequelize-cli installation..."
+          ls -la /tmp/migration-tools/node_modules/.bin/ | grep sequelize
+          
+          echo "Checking available files in production container..."
+          ls -la /app/
+          ls -la /app/dist/
+          ls -la /app/dist/config/ 2>/dev/null || echo "No dist/config directory"
+          ls -la /app/dist/migrations/ 2>/dev/null || echo "No dist/migrations directory"
+          
+          echo "Creating complete database schema script..."
+          cat > /app/create-complete-schema.js << 'SCHEMA_SCRIPT'
+const { Sequelize } = require('sequelize');
+
+console.log('Creating complete database schema...');
+const sequelize = new Sequelize({
+  host: process.env.DB_HOST,
+  port: parseInt(process.env.DB_PORT) || 5432,
+  username: process.env.DB_USERNAME,
+  password: process.env.DB_PASSWORD,
+  database: process.env.DB_NAME,
+  dialect: 'postgres',
+  dialectOptions: {
+    ssl: process.env.DB_SSL === 'true' ? { require: true, rejectUnauthorized: false } : false
+  },
+  logging: console.log
+});
+
+async function createCompleteSchema() {
+  try {
+    await sequelize.authenticate();
+    console.log('Connection successful!');
+    
+    // Drop old uppercase tables if they exist
+    await sequelize.query('DROP TABLE IF EXISTS "Messages", "Chats", "Users" CASCADE;');
+    
+    // Create all required tables with lowercase names
+    await sequelize.query('CREATE TABLE IF NOT EXISTS users (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), email VARCHAR(255) UNIQUE NOT NULL, password VARCHAR(255) NOT NULL, "firstName" VARCHAR(255), "lastName" VARCHAR(255), "isVerified" BOOLEAN DEFAULT false, role VARCHAR(50) DEFAULT \'user\', "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(), "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW());');
+    
+    await sequelize.query('CREATE TABLE IF NOT EXISTS homes (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "listingId" VARCHAR(255), address TEXT, city VARCHAR(255), state VARCHAR(50), "zipCode" VARCHAR(20), price DECIMAL(15,2), bedrooms INTEGER, bathrooms DECIMAL(3,1), "squareFootage" INTEGER, "lotSize" DECIMAL(10,2), "yearBuilt" INTEGER, "homeType" VARCHAR(100), description TEXT, "imageUrl" TEXT, "listingAgent" VARCHAR(255), "listingDate" TIMESTAMP WITH TIME ZONE, status VARCHAR(50) DEFAULT \'active\', "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(), "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW());');
+    
+    await sequelize.query('CREATE TABLE IF NOT EXISTS clients (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "userId" UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, "firstName" VARCHAR(255), "lastName" VARCHAR(255), email VARCHAR(255), phone VARCHAR(50), budget DECIMAL(15,2), "preferredLocation" VARCHAR(255), "minBedrooms" INTEGER, "maxBedrooms" INTEGER, "minBathrooms" DECIMAL(3,1), "maxBathrooms" DECIMAL(3,1), "minSquareFootage" INTEGER, "maxSquareFootage" INTEGER, "preferredHomeTypes" TEXT[], notes TEXT, status VARCHAR(50) DEFAULT \'active\', "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(), "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW());');
+    
+    await sequelize.query('CREATE TABLE IF NOT EXISTS documents (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "userId" UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, filename VARCHAR(255) NOT NULL, "originalName" VARCHAR(255) NOT NULL, "mimeType" VARCHAR(100), size INTEGER, "filePath" TEXT, "uploadDate" TIMESTAMP WITH TIME ZONE DEFAULT NOW(), "processedAt" TIMESTAMP WITH TIME ZONE, "vectorized" BOOLEAN DEFAULT false, metadata JSONB, checksum VARCHAR(64), "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(), "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW());');
+    
+    await sequelize.query('CREATE TABLE IF NOT EXISTS settings (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "userId" UUID REFERENCES users(id) ON DELETE CASCADE, key VARCHAR(255) NOT NULL, value TEXT, "isGlobal" BOOLEAN DEFAULT false, "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(), "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(), UNIQUE("userId", key));');
+    
+    await sequelize.query('CREATE TABLE IF NOT EXISTS chats (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "userId" UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, title VARCHAR(255), "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(), "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW());');
+    
+    await sequelize.query('CREATE TABLE IF NOT EXISTS messages (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "chatId" UUID NOT NULL REFERENCES chats(id) ON DELETE CASCADE, role VARCHAR(50) NOT NULL, content TEXT NOT NULL, metadata JSONB, "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(), "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW());');
+    
+    await sequelize.query('CREATE TABLE IF NOT EXISTS system_documents (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), filename VARCHAR(255) NOT NULL, "filePath" TEXT NOT NULL, "fileSize" INTEGER, checksum VARCHAR(64) UNIQUE, "mimeType" VARCHAR(100), "processedAt" TIMESTAMP WITH TIME ZONE, "lastModified" TIMESTAMP WITH TIME ZONE, metadata JSONB, "isActive" BOOLEAN DEFAULT true, "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(), "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW());');
+    
+    await sequelize.query('CREATE TABLE IF NOT EXISTS client_suggested_homes (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "clientId" UUID NOT NULL REFERENCES clients(id) ON DELETE CASCADE, "homeId" UUID NOT NULL REFERENCES homes(id) ON DELETE CASCADE, "suggestedAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW(), "messageId" UUID REFERENCES messages(id), status VARCHAR(50) DEFAULT \'suggested\', "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(), "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(), UNIQUE("clientId", "homeId"));');
+
+    const results = await sequelize.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE';", { type: sequelize.QueryTypes.SELECT });
+    const tableNames = results.map(r => r.table_name).sort();
+    console.log('Tables created:', tableNames.join(', '));
+    
+    const requiredTables = ['users', 'homes', 'clients', 'documents', 'settings', 'chats', 'messages', 'system_documents', 'client_suggested_homes'];
+    const missingTables = requiredTables.filter(table => !tableNames.includes(table));
+    
+    if (missingTables.length === 0) {
+      console.log('SUCCESS: All required tables created!');
+    } else {
+      console.log('Missing tables:', missingTables);
+      process.exit(1);
+    }
+    
+  } catch (error) {
+    console.error('Error:', error);
+    process.exit(1);
+  } finally {
+    await sequelize.close();
+  }
+}
+
+createCompleteSchema();
+          SCHEMA_SCRIPT
+          
+          echo "Running complete database schema creation..."
+          node /app/create-complete-schema.js
+          
+          echo "Migrations completed successfully!"
+        env:
+        # Core Application Settings
+        - name: NODE_ENV
+          value: "production"
+        # Database Configuration
+        - name: DB_HOST
+          value: "127.0.0.1"
+        - name: DB_PORT
+          value: "5432"
+        - name: DB_NAME
+          value: "quirio_production"
+        - name: DB_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: quirio-backend-secrets
+              key: DB_USERNAME
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: quirio-backend-secrets
+              key: DB_PASSWORD
+        - name: DB_SSL
+          valueFrom:
+            secretKeyRef:
+              name: quirio-backend-secrets
+              key: DB_SSL
+        - name: DB_SSL_REJECT_UNAUTHORIZED
+          valueFrom:
+            secretKeyRef:
+              name: quirio-backend-secrets
+              key: DB_SSL_REJECT_UNAUTHORIZED
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        volumeMounts:
+        - name: assets-volume
+          mountPath: /app/assets
+      # Add Cloud SQL Proxy sidecar
+      - name: cloud-sql-proxy
+        image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.8.0
+        args:
+        - "--structured-logs"
+        - "--port=5432"
+        - "PROJECT_ID:REGION:INSTANCE"
+        securityContext:
+          runAsNonRoot: true
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      serviceAccountName: quirio-backend
+      restartPolicy: Never
+      volumes:
+      - name: assets-volume
+        emptyDir: {}
+  backoffLimit: 3

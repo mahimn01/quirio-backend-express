@@ -1,0 +1,285 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: quirio-backend-migrations
+  namespace: default
+spec:
+  template:
+    spec:
+      containers:
+      - name: migration-runner
+        image: us-central1-docker.pkg.dev/quirio/quirio/quirio-backend-express:develop
+        command: ["/bin/sh"]
+        args:
+        - -c
+        - |
+          echo "Waiting for Cloud SQL Proxy to be ready..."
+          
+          # Wait for Cloud SQL Proxy using Node.js
+          node -e "
+          const net = require('net');
+          
+          async function waitForProxy() {
+            for (let i = 1; i <= 60; i++) {
+              try {
+                await new Promise((resolve, reject) => {
+                  const socket = new net.Socket();
+                  socket.setTimeout(3000);
+                  
+                  socket.connect(5432, '127.0.0.1', () => {
+                    socket.destroy();
+                    resolve();
+                  });
+                  
+                  socket.on('error', reject);
+                  socket.on('timeout', () => {
+                    socket.destroy();
+                    reject(new Error('timeout'));
+                  });
+                });
+                
+                console.log('Cloud SQL Proxy is ready!');
+                process.exit(0);
+              } catch (error) {
+                console.log(\`Waiting for Cloud SQL Proxy... (\${i}/60)\`);
+                if (i === 60) {
+                  console.log('ERROR: Cloud SQL Proxy failed to start after 120 seconds');
+                  process.exit(1);
+                }
+                await new Promise(resolve => setTimeout(resolve, 2000));
+              }
+            }
+          }
+          
+          waitForProxy();
+          "
+          
+          echo "Creating complete database schema..."
+          
+          # Create a simple migration script that runs the SQL commands directly
+          node -e "
+          const { Sequelize } = require('sequelize');
+          
+          const sequelize = new Sequelize({
+            host: process.env.DB_HOST,
+            port: parseInt(process.env.DB_PORT) || 5432,
+            username: process.env.DB_USERNAME,
+            password: process.env.DB_PASSWORD,
+            database: process.env.DB_NAME,
+            dialect: 'postgres',
+            dialectOptions: {
+              ssl: process.env.DB_SSL === 'true' ? { require: true, rejectUnauthorized: false } : false
+            },
+            logging: console.log
+          });
+          
+          async function createSchema() {
+            try {
+              await sequelize.authenticate();
+              console.log('Database connected successfully!');
+              
+              // Drop old tables if they exist
+              await sequelize.query('DROP TABLE IF EXISTS \"Messages\", \"Chats\", \"Users\" CASCADE;');
+              
+              // Create users table
+              await sequelize.query(\`CREATE TABLE IF NOT EXISTS users (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                email VARCHAR(255) UNIQUE NOT NULL,
+                password VARCHAR(255) NOT NULL,
+                \"firstName\" VARCHAR(255),
+                \"lastName\" VARCHAR(255),
+                \"isVerified\" BOOLEAN DEFAULT false,
+                role VARCHAR(50) DEFAULT 'user',
+                \"createdAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                \"updatedAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+              );\`);
+              
+              // Create other required tables
+              await sequelize.query(\`CREATE TABLE IF NOT EXISTS homes (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                \"listingId\" VARCHAR(255),
+                address TEXT,
+                city VARCHAR(255),
+                state VARCHAR(50),
+                \"zipCode\" VARCHAR(20),
+                price DECIMAL(15,2),
+                bedrooms INTEGER,
+                bathrooms DECIMAL(3,1),
+                \"squareFootage\" INTEGER,
+                \"lotSize\" DECIMAL(10,2),
+                \"yearBuilt\" INTEGER,
+                \"homeType\" VARCHAR(100),
+                description TEXT,
+                \"imageUrl\" TEXT,
+                \"listingAgent\" VARCHAR(255),
+                \"listingDate\" TIMESTAMP WITH TIME ZONE,
+                status VARCHAR(50) DEFAULT 'active',
+                \"createdAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                \"updatedAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+              );\`);
+              
+              await sequelize.query(\`CREATE TABLE IF NOT EXISTS clients (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                \"userId\" UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                \"firstName\" VARCHAR(255),
+                \"lastName\" VARCHAR(255),
+                email VARCHAR(255),
+                phone VARCHAR(50),
+                \"createdAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                \"updatedAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+              );\`);
+              
+              await sequelize.query(\`CREATE TABLE IF NOT EXISTS documents (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                \"userId\" UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                filename VARCHAR(255) NOT NULL,
+                \"originalName\" VARCHAR(255) NOT NULL,
+                \"createdAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                \"updatedAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+              );\`);
+              
+              await sequelize.query(\`CREATE TABLE IF NOT EXISTS settings (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                \"userId\" UUID REFERENCES users(id) ON DELETE CASCADE,
+                key VARCHAR(255) NOT NULL,
+                value TEXT,
+                \"createdAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                \"updatedAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+              );\`);
+              
+              await sequelize.query(\`CREATE TABLE IF NOT EXISTS chats (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                \"userId\" UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                title VARCHAR(255),
+                \"createdAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                \"updatedAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+              );\`);
+              
+              await sequelize.query(\`CREATE TABLE IF NOT EXISTS messages (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                \"chatId\" UUID NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                role VARCHAR(50) NOT NULL,
+                content TEXT NOT NULL,
+                metadata JSONB,
+                \"createdAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                \"updatedAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+              );\`);
+              
+              await sequelize.query(\`CREATE TABLE IF NOT EXISTS system_documents (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                filename VARCHAR(255) NOT NULL,
+                \"filePath\" TEXT NOT NULL,
+                checksum VARCHAR(64),
+                \"createdAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                \"updatedAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+              );\`);
+              
+              await sequelize.query(\`CREATE TABLE IF NOT EXISTS client_suggested_homes (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                \"clientId\" UUID NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+                \"homeId\" UUID NOT NULL REFERENCES homes(id) ON DELETE CASCADE,
+                \"createdAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                \"updatedAt\" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+              );\`);
+              
+              // Verify tables were created
+              const results = await sequelize.query(
+                \"SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE';\",
+                { type: sequelize.QueryTypes.SELECT }
+              );
+              
+              console.log('Raw query results:', JSON.stringify(results, null, 2));
+              
+              // Fix the parsing - results are arrays, not objects
+              const tableNames = results.map(r => Array.isArray(r) ? r[0] : r.table_name).sort();
+              console.log('Parsed table names:', tableNames);
+              
+              const requiredTables = ['users', 'homes', 'clients', 'documents', 'settings', 'chats', 'messages', 'system_documents', 'client_suggested_homes'];
+              const missingTables = requiredTables.filter(table => !tableNames.includes(table));
+              
+              console.log('Required tables:', requiredTables);
+              console.log('Missing tables:', missingTables);
+              
+              if (missingTables.length === 0) {
+                console.log('🎉 SUCCESS: All required tables created successfully!');
+                console.log('📊 Total tables found:', tableNames.length);
+                console.log('✅ Database schema is now complete!');
+                process.exit(0);
+              } else {
+                console.log('❌ ERROR: Missing tables:', missingTables);
+                process.exit(1);
+              }
+              
+            } catch (error) {
+              console.error('Error creating schema:', error);
+              process.exit(1);
+            } finally {
+              await sequelize.close();
+            }
+          }
+          
+          createSchema();
+          "
+        env:
+        # Core Application Settings
+        - name: NODE_ENV
+          value: "production"
+        # Database Configuration
+        - name: DB_HOST
+          value: "127.0.0.1"
+        - name: DB_PORT
+          value: "5432"
+        - name: DB_NAME
+          value: "quirio_production"
+        - name: DB_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: quirio-backend-secrets
+              key: DB_USERNAME
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: quirio-backend-secrets
+              key: DB_PASSWORD
+        - name: DB_SSL
+          valueFrom:
+            secretKeyRef:
+              name: quirio-backend-secrets
+              key: DB_SSL
+        - name: DB_SSL_REJECT_UNAUTHORIZED
+          valueFrom:
+            secretKeyRef:
+              name: quirio-backend-secrets
+              key: DB_SSL_REJECT_UNAUTHORIZED
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        volumeMounts:
+        - name: assets-volume
+          mountPath: /app/assets
+      # Add Cloud SQL Proxy sidecar
+      - name: cloud-sql-proxy
+        image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.8.0
+        args:
+        - "--structured-logs"
+        - "--port=5432"
+        - "PROJECT_ID:REGION:INSTANCE"
+        securityContext:
+          runAsNonRoot: true
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      serviceAccountName: quirio-backend
+      restartPolicy: Never
+      volumes:
+      - name: assets-volume
+        emptyDir: {}
+  backoffLimit: 3
