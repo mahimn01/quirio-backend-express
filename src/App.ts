@@ -76,10 +76,14 @@ export default class App {
 
 			// REMOVED: Dangerous sync operations
 			// Instead, check database health and migrations
+			logger.info('🔍 Starting database health check...');
 			await this.checkDatabaseHealth();
+			logger.info('✅ Database health check completed');
 
 			// Initialize system documents (only in safe environments)
+			logger.info('🚀 Starting system documents initialization...');
 			await this.initializeSystemDocuments();
+			logger.info('✅ System documents initialization completed');
 
 			// Start automatic services
 			await this.startAutomaticServices();
@@ -102,6 +106,7 @@ export default class App {
 	 */
 	async checkDatabaseHealth() {
 		try {
+			logger.info('🔍 Database health check method started');
 			const isProduction = environment.NODE_ENV === 'production';
 			const isStaging = environment.NODE_ENV === 'staging';
 			
