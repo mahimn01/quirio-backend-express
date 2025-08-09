@@ -236,7 +236,8 @@ jobs:
       id: image
       run: |
         # Extract the image URI from the build metadata
-        IMAGE_URI="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}:dev"
+        COMMIT_SHA=$(git rev-parse --short HEAD)
+        IMAGE_URI="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}:sha-${COMMIT_SHA}"
         echo "uri=${IMAGE_URI}" >> $GITHUB_OUTPUT
         echo "Built image: ${IMAGE_URI}"
 

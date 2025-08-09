@@ -8,7 +8,7 @@ spec:
     spec:
       containers:
       - name: migration-runner
-        image: us-central1-docker.pkg.dev/quirio/quirio/quirio-backend-express:develop
+        image: us-central1-docker.pkg.dev/quirio/quirio/quirio-backend-express:sha-placeholder
         command: ["/bin/sh"]
         args:
         - -c
