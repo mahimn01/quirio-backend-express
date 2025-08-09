@@ -489,8 +489,13 @@ export const preventSqlInjection = (req: Request, res: Response, next: NextFunct
   const sqlPatterns = [
     /(\b(ALTER|CREATE|DELETE|DROP|EXEC(UTE)?|INSERT|MERGE|SELECT|UPDATE|UNION|TRUNCATE)\b)/i,
     /(INFORMATION_SCHEMA|SYSOBJECTS|SYSCOLUMNS)/i,
-    /('|(;)|(--)|(\|\|)|(\/\*))/,
-    /(script|javascript|vbscript|onload|onerror|onclick)/i
+    // More specific patterns to avoid false positives with legitimate single quotes
+    /(';|;--|--\s|\/\*|\*\/|\|\|)/,
+    // Dangerous script patterns
+    /(script|javascript|vbscript|onload|onerror|onclick)/i,
+    // SQL injection patterns with context
+    /('\s*(or|and|union|select|insert|update|delete)\s*')/i,
+    /(\bor\b\s+\b1\s*=\s*1\b)/i
   ];
 
   const checkForSqlInjection = (obj: any, path = ''): boolean => {
