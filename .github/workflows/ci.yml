@@ -271,8 +271,27 @@ jobs:
         export USE_GKE_GCLOUD_AUTH_PLUGIN=True
         COMMIT_SHA=$(git rev-parse --short HEAD)
         IMAGE_URI="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}:sha-${COMMIT_SHA}"
-        kubectl set image deployment/quirio-backend-app quirio-backend="${IMAGE_URI}"
+        
+        echo "Deploying with image: ${IMAGE_URI}"
+        
+        # Create a temporary deployment file with the correct image tag
+        cp k8s-simple/deployment-complete.yaml k8s-simple/deployment-temp.yaml
+        sed -i "s|sha-placeholder|sha-${COMMIT_SHA}|g" k8s-simple/deployment-temp.yaml
+        
+        # Apply the complete deployment configuration (includes GCS environment variables)
+        kubectl apply -f k8s-simple/deployment-temp.yaml
+        
+        # Clean up temporary file
+        rm k8s-simple/deployment-temp.yaml
+        
+        # Wait for rollout to complete
         kubectl rollout status deployment/quirio-backend-app --timeout=300s
+        
+        # Verify the deployment has the correct image and environment variables
+        echo "Verifying deployment configuration..."
+        kubectl get deployment quirio-backend-app -o jsonpath='{.spec.template.spec.containers[0].image}'
+        echo ""
+        kubectl get deployment quirio-backend-app -o json | jq '.spec.template.spec.containers[0].env[] | select(.name | contains("GCP_PROJECT_ID", "SYSTEM_DOCS"))'
         
     - name: Post-deployment automation
       run: |
