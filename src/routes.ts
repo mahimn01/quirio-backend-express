@@ -1485,8 +1485,6 @@ export default function registerRoutes(): Router {
 		const userRouter = Router();
 		userRouter.post(
 			'/register',
-			ValidationMiddleware.validateUserRegistration(),
-			handleValidationErrors,
 			validate(userValidators.registerSchema),
 			userController.register,
 		);
