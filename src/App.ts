@@ -217,13 +217,11 @@ export default class App {
 				return;
 			}
 
-			// In production, only run if forced or if it's safe
-			if (environment.NODE_ENV === 'production' && !shouldForceInit) {
-				logger.info(
-					'System documents initialization skipped in production (set FORCE_SYSTEM_DOCS_INIT=true to enable)',
-				);
-				return;
-			}
+			// Enterprise cloud system is now safe to run in production (cloud-based)
+			// Legacy local file scanning has been removed
+			logger.info(
+				'Enterprise cloud system documents initialization enabled for production',
+			);
 
 			const startTime = Date.now();
 

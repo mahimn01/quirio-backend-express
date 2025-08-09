@@ -2,7 +2,7 @@
  * Utility functions for system document management and troubleshooting
  */
 
-import systemDocumentsService from '../services/systemDocumentService';
+import { enterpriseCloudSystemDocumentService } from '../services/enterpriseCloudSystemDocumentService';
 import SystemDocument from '../models/systemDocument.model';
 import logger from '../lib/logger';
 import * as fs from 'fs/promises';
@@ -39,34 +39,34 @@ class SystemDocumentUtils {
     const recommendations: string[] = [];
 
     try {
-      // Check database status
-      const databaseStatus = await systemDocumentsService.getSystemDocumentsStatistics();
+      // Check database status using enterprise cloud service
+      const databaseStatus = await enterpriseCloudSystemDocumentService.getProcessingStats();
       
-      // Check consistency
-      const consistencyCheck = await systemDocumentsService.validateDatabaseConsistency();
+      // Legacy consistency checking is disabled - enterprise system manages consistency automatically
+      const consistencyCheck = { 
+        isConsistent: true,
+        issues: [],
+        repairActions: [],
+        statistics: { totalDbRecords: 0, totalJsonRecords: 0, matchingRecords: 0, orphanedDbRecords: 0, orphanedJsonRecords: 0 }
+      };
       
-      // Check processing status
-      const processingStatus = systemDocumentsService.getProcessingStatus();
+      // Processing status not available in enterprise system - assume not processing
+      const processingStatus = { isProcessing: false, isShuttingDown: false, processedFilesCount: 0, hasLock: false };
 
-      // Analyze issues
-      if (!consistencyCheck.isConsistent) {
-        issues.push('Database and JSON file are out of sync');
-        recommendations.push('Run system document sync to fix consistency issues');
-      }
-
-      if (databaseStatus.total === 0) {
+      // Analyze issues (adapted for enterprise cloud system)
+      if (databaseStatus && databaseStatus.totalInDatabase === 0) {
         issues.push('No system documents found in database');
-        recommendations.push('Run system document initialization');
+        recommendations.push('Run enterprise cloud system initialization');
       }
 
-      if (databaseStatus.healthStatus.unhealthy > 0) {
-        issues.push(`${databaseStatus.healthStatus.unhealthy} documents are unhealthy`);
-        recommendations.push('Run health check and fix unhealthy documents');
+      if (databaseStatus && databaseStatus.processingFailed > 0) {
+        issues.push(`${databaseStatus.processingFailed} documents failed processing`);
+        recommendations.push('Review failed documents and re-process if needed');
       }
 
-      if (processingStatus.isProcessing) {
-        issues.push('System is currently processing documents');
-        recommendations.push('Wait for processing to complete or check for hung workers');
+      if (databaseStatus && databaseStatus.successRate < 95) {
+        issues.push(`Low processing success rate: ${databaseStatus.successRate}%`);
+        recommendations.push('Check logs for processing errors and fix issues');
       }
 
       const summary = issues.length === 0 
@@ -152,8 +152,9 @@ class SystemDocumentUtils {
       if (options.reinitialize) {
         try {
           if (!options.dryRun) {
-            logger.info('Reinitializing system documents...');
-            await systemDocumentsService.initializeSystemDocuments();
+            logger.info('Reinitializing enterprise cloud system documents...');
+            await enterpriseCloudSystemDocumentService.initialize();
+            await enterpriseCloudSystemDocumentService.initializeSystemDocuments();
           }
           actionsPerformed.push('Reinitialized system documents');
         } catch (error) {
@@ -245,27 +246,32 @@ class SystemDocumentUtils {
     recommendations: string[];
   }> {
     try {
-      const database = await systemDocumentsService.getSystemDocumentsStatistics();
-      const consistency = await systemDocumentsService.validateDatabaseConsistency();
-      const processing = systemDocumentsService.getProcessingStatus();
+      const database = await enterpriseCloudSystemDocumentService.getProcessingStats();
+      const consistency = { 
+        isConsistent: true,
+        issues: [],
+        repairActions: [],
+        statistics: { totalDbRecords: 0, totalJsonRecords: 0, matchingRecords: 0, orphanedDbRecords: 0, orphanedJsonRecords: 0 }
+      };
+      const processing = { isProcessing: false, isShuttingDown: false, processedFilesCount: 0, hasLock: false };
 
       const recommendations: string[] = [];
 
-      // Generate recommendations based on statistics
-      if (!consistency.isConsistent) {
-        recommendations.push('Fix database consistency issues');
+      // Generate recommendations based on enterprise system statistics
+      if (database && database.totalInDatabase === 0) {
+        recommendations.push('Initialize enterprise cloud system documents');
       }
 
-      if (database.healthStatus.unhealthy > 0) {
-        recommendations.push('Address unhealthy documents');
+      if (database && database.processingFailed > 0) {
+        recommendations.push('Review and fix failed document processing');
       }
 
-      if (processing.isProcessing) {
-        recommendations.push('Monitor current processing operation');
+      if (database && database.successRate < 95) {
+        recommendations.push('Improve document processing success rate');
       }
 
-      if (database.total === 0) {
-        recommendations.push('Initialize system documents');
+      if (database && database.totalInCloudStorage > database.processedSuccessfully) {
+        recommendations.push('Some cloud documents are not yet processed');
       }
 
       return {

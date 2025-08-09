@@ -17,7 +17,7 @@ import { LegalQueryProcessor } from '../../../../src/services/real-estate-tools/
 import { DisclosureQueryProcessor } from '../../../../src/services/real-estate-tools/query-processing/DisclosureQueryProcessor';
 
 import { databaseManager } from '../../../../src/services/real-estate-tools/database/DatabaseManager';
-import { SystemDocumentService } from '../../../../src/services/systemDocumentService';
+// import { SystemDocumentService } from '../../../../src/services/systemDocumentService'; // DISABLED: Legacy system deprecated
 import fs from 'fs';
 import path from 'path';
 
@@ -26,12 +26,12 @@ describe('Real System Document Data Validation', () => {
   let complianceTool: ComplianceCheckerTool;
   let legalTool: LegalRequirementTool;
   let disclosureTool: PropertyDisclosureTool;
-  let systemDocumentService: SystemDocumentService;
+  // let systemDocumentService: SystemDocumentService; // DISABLED: Legacy system deprecated
 
   beforeAll(async () => {
     // Initialize database and tools
     await databaseManager.initialize();
-    systemDocumentService = new SystemDocumentService();
+    // systemDocumentService = new SystemDocumentService(); // DISABLED: Legacy system deprecated
     
     const formQueryProcessor = new FormQueryProcessor();
     const complianceQueryProcessor = new ComplianceQueryProcessor();

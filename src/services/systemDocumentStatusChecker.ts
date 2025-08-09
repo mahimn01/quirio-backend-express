@@ -274,6 +274,7 @@ class SystemDocumentStatusChecker {
 
 	/**
 	 * Sync files in the assets/system-documents directory with database
+	 * DISABLED: Enterprise cloud system is now in use
 	 */
 	private async syncFilesWithDatabase(): Promise<SystemSyncResult> {
 		const result: SystemSyncResult = {
@@ -286,116 +287,8 @@ class SystemDocumentStatusChecker {
 			errors: []
 		};
 
-		try {
-			logger.info('Starting file system sync with database');
-
-			// Get all files from the documents directory
-			const filesOnDisk = await this.scanDocumentsDirectory();
-			result.scanned = filesOnDisk.length;
-
-			// Get all system documents from database
-			const documentsInDB = await SystemDocument.findAll({
-				where: { isSystemDocument: true }
-			});
-
-			// Create maps for efficient comparison using file checksum as key
-			const diskFileMap = new Map<string, any>(); // checksum -> file info
-			const dbDocMap = new Map<string, SystemDocument>(); // checksum -> document
-
-			// Process disk files and calculate checksums
-			for (const fileInfo of filesOnDisk) {
-				try {
-					const checksum = await this.calculateFileChecksum(fileInfo.fullPath);
-					fileInfo.checksum = checksum;
-					diskFileMap.set(checksum, fileInfo);
-				} catch (error) {
-					logger.error(`Error calculating checksum for ${fileInfo.relativePath}:`, error);
-					result.errors.push(`Checksum error for ${fileInfo.relativePath}: ${error}`);
-				}
-			}
-
-			// Process database documents
-			for (const doc of documentsInDB) {
-				if (doc.metadata.checksum) {
-					dbDocMap.set(doc.metadata.checksum, doc);
-				}
-			}
-
-			// Find documents in DB that no longer exist on disk
-			for (const [checksum, dbDoc] of dbDocMap.entries()) {
-				if (!diskFileMap.has(checksum)) {
-					try {
-						// Check if file exists in uploads directory
-						const uploadsFileExists = await this.checkUploadsFile(dbDoc.fileReference);
-						
-						if (!uploadsFileExists) {
-							// Remove from database if file doesn't exist anywhere
-							await dbDoc.destroy();
-							result.removed++;
-							logger.info(`Removed orphaned document: ${dbDoc.documentId} (checksum: ${checksum.substring(0, 8)}...)`);
-						} else {
-							// File exists in uploads but not in source - mark as offline
-							await dbDoc.update({ 
-								status: 'offline',
-								metadata: {
-									...dbDoc.metadata,
-									syncIssue: 'Source file missing but backup exists in uploads'
-								}
-							});
-							logger.warn(`Source file missing for ${dbDoc.documentId}, marked as offline`);
-						}
-					} catch (error) {
-						result.errors.push(`Error removing ${dbDoc.documentId}: ${error}`);
-					}
-				}
-			}
-
-			// Find files on disk that aren't in database
-			for (const [checksum, fileInfo] of diskFileMap.entries()) {
-				if (!dbDocMap.has(checksum)) {
-					try {
-						// Create stable document ID based on filename and content
-						const stableId = this.generateStableDocumentId(fileInfo.filename, checksum);
-						
-						// Check if document with this stable ID already exists
-						const existingDoc = await SystemDocument.findOne({
-							where: { documentId: stableId }
-						});
-
-						if (existingDoc) {
-							// Update existing document with new checksum
-							await existingDoc.update({
-								metadata: {
-									...existingDoc.metadata,
-									checksum,
-									sourceFile: fileInfo.relativePath,
-									lastSynced: new Date().toISOString()
-								}
-							});
-							result.updated++;
-							logger.info(`Updated existing document: ${stableId}`);
-						} else {
-							// Create new document
-							await this.addNewSystemDocument(fileInfo, stableId);
-							result.added++;
-							logger.info(`Added new system document: ${stableId} from ${fileInfo.relativePath}`);
-						}
-					} catch (error) {
-						result.errors.push(`Error adding ${fileInfo.relativePath}: ${error}`);
-					}
-				}
-			}
-
-			result.synced = result.added + result.updated;
-			
-			logger.info('File system sync completed', result);
-			return result;
-
-		} catch (error) {
-			logger.error('File system sync failed:', error);
-			result.errors.push(`Sync failed: ${error}`);
-			return result;
-		}
+		logger.info('File system sync DISABLED - Enterprise cloud system is now in use');
+		return result;
 	}
 
 	/**
@@ -578,43 +471,15 @@ class SystemDocumentStatusChecker {
 		mtime: Date;
 		checksum?: string;
 	}[]> {
-		const files: any[] = [];
-		
-		try {
-			await this.scanDirectoryRecursive(this.documentsDirectory, '', files);
-			return files;
-		} catch (error) {
-			logger.error('Error scanning documents directory:', error);
-			return [];
-		}
+		// DISABLED: Enterprise cloud system is now in use - no local directory scanning
+		logger.info('Local directory scanning DISABLED - Enterprise cloud system is now in use');
+		return [];
 	}
 
 	private async scanDirectoryRecursive(dirPath: string, relativePath: string, files: any[]): Promise<void> {
-		try {
-			const entries = await fs.readdir(dirPath, { withFileTypes: true });
-
-			for (const entry of entries) {
-				if (entry.name.startsWith('.')) continue; // Skip hidden files
-				
-				const fullPath = path.join(dirPath, entry.name);
-				const entryRelativePath = path.join(relativePath, entry.name);
-
-				if (entry.isDirectory()) {
-					await this.scanDirectoryRecursive(fullPath, entryRelativePath, files);
-				} else if (this.isDocumentFile(entry.name)) {
-					const stats = await fs.stat(fullPath);
-					files.push({
-						relativePath: entryRelativePath,
-						fullPath,
-						filename: entry.name,
-						size: stats.size,
-						mtime: stats.mtime
-					});
-				}
-			}
-		} catch (error) {
-			logger.error(`Error scanning directory ${dirPath}:`, error);
-		}
+		// DISABLED: Enterprise cloud system is now in use - no local directory scanning
+		logger.info('Recursive directory scanning DISABLED - Enterprise cloud system is now in use');
+		return;
 	}
 
 	private isDocumentFile(filename: string): boolean {
@@ -634,11 +499,9 @@ class SystemDocumentStatusChecker {
 	}
 
 	private async addNewSystemDocument(fileInfo: any, documentId: string): Promise<void> {
-		// Import the system documents service to add the new document
-		const SystemDocumentsService = (await import('./systemDocumentService')).default;
-		
-		const documentInfo = this.parseDocumentInfoFromFile(fileInfo.filename, documentId);
-		await SystemDocumentsService.addSystemDocumentFromFile(fileInfo.fullPath, documentInfo);
+		// Use the enterprise cloud system instead of legacy file scanning
+		logger.warn(`Skipping legacy file addition: ${fileInfo.filename} - Enterprise cloud system is now in use`);
+		return;
 	}
 
 	private async updateDocumentStatus(document: SystemDocument, newStatus: string, issues: string[]): Promise<void> {
