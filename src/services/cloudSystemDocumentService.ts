@@ -2,10 +2,10 @@ import { Storage } from '@google-cloud/storage';
 import path from 'path';
 import fs from 'fs/promises';
 import crypto from 'crypto';
-import { logger } from '../config/logger';
+import logger from '../config/logger';
 import { SystemDocument } from '../models/systemDocument.model';
-import { documentProcessingService } from './documentProcessingService';
-import { vectorDatabaseService } from './ai/rag/vectorDatabaseService';
+import documentProcessingService from './ai/rag/documentProcessingService';
+import vectorDatabaseService from './ai/rag/vectorDatabaseService';
 import { Op } from 'sequelize';
 
 /**
@@ -166,9 +166,9 @@ export class CloudSystemDocumentService {
             
             return {
                 name: path.basename(cloudPath),
-                size: parseInt(metadata.size || '0'),
-                created: new Date(metadata.timeCreated),
-                updated: new Date(metadata.updated),
+                size: parseInt(String(metadata.size || '0')),
+                created: new Date(metadata.timeCreated || Date.now()),
+                updated: new Date(metadata.updated || Date.now()),
                 contentType: metadata.contentType,
                 cloudPath: cloudPath,
             };
