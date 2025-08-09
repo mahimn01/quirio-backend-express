@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import mimeTypes from 'mime-types';
 import { Request, Response, NextFunction } from 'express';
 import logger from '../lib/logger';
+import fileStorage from '../lib/fileStorage';
 
 // Allowed file types with their MIME types and extensions
 const ALLOWED_FILE_TYPES = {
@@ -151,10 +152,11 @@ const storage = multer.diskStorage({
     file: Express.Multer.File,
     cb: (error: Error | null, destination: string) => void,
   ) {
-    const uploadDir = 'uploads/';
+    // Resolve uploads directory via shared fileStorage service for consistency
+    const uploadDir = fileStorage.getUploadDirectorySync();
     
     // Ensure upload directory exists
-    if (!fs.existsSync(uploadDir)) {
+  if (!fs.existsSync(uploadDir)) {
       try {
         fs.mkdirSync(uploadDir, { recursive: true, mode: 0o755 });
       } catch (error) {

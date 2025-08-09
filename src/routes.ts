@@ -402,7 +402,7 @@ export default function registerRoutes(): Router {
 			'/stream',
 			createStreamingUploadMiddleware({
 				maxFileSize: 100 * 1024 * 1024, // 100MB
-				uploadDir: 'uploads/documents/',
+				uploadDir: fileStorage.getUploadDirectorySync(),
 				enableVirusScanning: true
 			}),
 			validate(documentValidators.uploadDocumentSchema),
@@ -527,7 +527,9 @@ export default function registerRoutes(): Router {
 			},
 		);
 
+		// Mount file router at both /files and /api/files (backward compatibility with generated URLs)
 		router.use('/files', filesRouter);
+		router.use('/api/files', filesRouter);
 
 		// Register system document routes with NEW status monitoring
 		const systemDocumentRouter = Router();

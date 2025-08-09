@@ -88,6 +88,15 @@ export default class App {
 			// Start automatic services
 			await this.startAutomaticServices();
 
+			// Log the active uploads directory for diagnostics
+			try {
+				const { default: fileStorage } = await import('./lib/fileStorage');
+				const uploadsDir = await fileStorage.getUploadDirectory();
+				logger.info(`Uploads directory in use: ${uploadsDir}`);
+			} catch (e) {
+				logger.warn('Could not resolve uploads directory for logging');
+			}
+
 			// Initialize backup service
 			await backupService.initialize();
 

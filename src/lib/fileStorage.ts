@@ -48,7 +48,12 @@ class EnhancedFileStorageService {
 
   constructor() {
     this.storageProvider = environment.FILE_STORAGE_PROVIDER || 'local';
-    this.uploadPath = path.join(__dirname, '../../uploads');
+    // Use a single, consistent base uploads directory across environments
+    // Priority: UPLOADS_DIR env -> process.cwd()/uploads
+    const configuredUploadsDir = process.env.UPLOADS_DIR
+      ? path.resolve(process.env.UPLOADS_DIR)
+      : path.resolve(process.cwd(), 'uploads');
+    this.uploadPath = configuredUploadsDir;
     this.systemDocumentsPath = process.env.SYSTEM_DOCUMENTS_DIR || 
       path.join(process.cwd(), 'assets', 'system-documents');
     
@@ -74,8 +79,8 @@ class EnhancedFileStorageService {
    * Initialize required directories
    */
   private initializeDirectories(): void {
-    // Only create upload directory - system documents are now in Google Cloud Storage
-    const directories = [this.uploadPath];
+  // Only create upload directory - system documents are now in Google Cloud Storage
+  const directories = [this.uploadPath];
     // Note: systemDocumentsPath removed as enterprise cloud system uses Google Cloud Storage
     
     directories.forEach(dir => {
@@ -349,6 +354,13 @@ class EnhancedFileStorageService {
    * Get upload directory path
    */
   async getUploadDirectory(): Promise<string> {
+    return this.uploadPath;
+  }
+
+  /**
+   * Get upload directory path synchronously (for middleware like multer)
+   */
+  getUploadDirectorySync(): string {
     return this.uploadPath;
   }
 

@@ -11,6 +11,7 @@ import path from 'path';
 import crypto from 'crypto';
 import mimeTypes from 'mime-types';
 import logger from '../lib/logger';
+import fileStorage from '../lib/fileStorage';
 import { circuitBreakerManager, CIRCUIT_BREAKER_CONFIGS } from '../services/circuitBreaker';
 
 // File type validation (same as original)
@@ -74,8 +75,10 @@ export class StreamingUploadHandler {
   private circuitBreaker;
 
   constructor(options: StreamingUploadOptions = {}) {
-    this.uploadDir = options.uploadDir || 'uploads/';
-    this.tempDir = options.tempDir || 'uploads/temp/';
+    // Use shared fileStorage path for consistency, but allow explicit override via options
+    const baseUploads = fileStorage.getUploadDirectorySync();
+    this.uploadDir = options.uploadDir || baseUploads;
+    this.tempDir = options.tempDir || path.join(baseUploads, 'temp');
     this.options = options;
     this.circuitBreaker = circuitBreakerManager.getBreaker('FILE_UPLOAD', {
       failureThreshold: 3,
