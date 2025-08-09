@@ -74,7 +74,9 @@ class EnhancedFileStorageService {
    * Initialize required directories
    */
   private initializeDirectories(): void {
-    const directories = [this.uploadPath, this.systemDocumentsPath];
+    // Only create upload directory - system documents are now in Google Cloud Storage
+    const directories = [this.uploadPath];
+    // Note: systemDocumentsPath removed as enterprise cloud system uses Google Cloud Storage
     
     directories.forEach(dir => {
       if (!fsSync.existsSync(dir)) {
