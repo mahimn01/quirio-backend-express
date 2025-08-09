@@ -483,12 +483,153 @@ export const sanitizeRequest = (req: Request, res: Response, next: NextFunction)
 };
 
 /**
- * SQL injection prevention middleware - DISABLED FOR DEBUGGING
+ * SQL injection prevention middleware
+ * Only checks for actual SQL injection patterns, not every SQL keyword
  */
 export const preventSqlInjection = (req: Request, res: Response, next: NextFunction): void => {
-  // SQL injection middleware temporarily disabled for debugging
-  logger.debug('SQL injection middleware disabled for debugging');
-  next();
+  try {
+    // SQL injection patterns that are actually dangerous
+    const dangerousSqlPatterns = [
+      // Comment-based SQL injection
+      /--\s*$/,                           // SQL comment at end
+      /\/\*[\s\S]*?\*\//,                // Multi-line comment
+      
+      // Union-based injection
+      /\bunion\s+(all\s+)?select\b/i,    // UNION SELECT attacks
+      
+      // Boolean-based blind injection
+      /\bor\s+1\s*=\s*1\b/i,             // OR 1=1
+      /\band\s+1\s*=\s*0\b/i,            // AND 1=0
+      /\bor\s+'[^']*'\s*=\s*'[^']*'/i,  // OR 'x'='x'
+      
+      // Time-based blind injection
+      /\bsleep\s*\([^)]*\)/i,           // SLEEP() function
+      /\bbenchmark\s*\([^)]*\)/i,       // BENCHMARK() function
+      /\bwaitfor\s+delay\b/i,           // WAITFOR DELAY
+      
+      // Stacked queries
+      /;\s*(drop|delete|insert|update|create|alter|exec|execute)\b/i,
+      
+      // System functions that shouldn't be in user input
+      /\b(xp_cmdshell|sp_executesql|execute\s+immediate)\b/i,
+      
+      // Hex encoding attempts
+      /0x[0-9a-f]+/i,                   // Hex values (when suspicious)
+      
+      // SQL functions used in attacks
+      /\b(concat|char|ascii|substring|length|version|database|user|current_user|system_user)\s*\(/i,
+    ];
+
+    // Check function to test a string against dangerous patterns
+    const containsSqlInjection = (value: any): boolean => {
+      if (typeof value !== 'string') return false;
+      
+      // Ignore very short strings (unlikely to be SQL injection)
+      if (value.length < 4) return false;
+      
+      // Check for multiple SQL keywords in sequence (more likely to be injection)
+      const sqlKeywordCount = (value.match(/\b(select|from|where|insert|update|delete|drop|create|alter|union|join|having|group\s+by|order\s+by)\b/gi) || []).length;
+      
+      // If there are 3+ SQL keywords, check more carefully
+      if (sqlKeywordCount >= 3) {
+        // But allow if it's likely legitimate SQL discussion or documentation
+        const isLikelyLegitimate = 
+          value.includes('SQL') || 
+          value.includes('database') ||
+          value.includes('query') ||
+          value.includes('table') ||
+          value.length > 500; // Long text is more likely to be documentation
+        
+        if (!isLikelyLegitimate) {
+          logger.warn('Potential SQL injection detected (multiple keywords)', {
+            value: value.substring(0, 100),
+            keywordCount: sqlKeywordCount
+          });
+          return true;
+        }
+      }
+      
+      // Check against dangerous patterns
+      for (const pattern of dangerousSqlPatterns) {
+        if (pattern.test(value)) {
+          logger.warn('SQL injection pattern detected', {
+            pattern: pattern.toString(),
+            value: value.substring(0, 100)
+          });
+          return true;
+        }
+      }
+      
+      return false;
+    };
+
+    // Recursive check function for objects and arrays
+    const checkForSqlInjection = (obj: any, path: string = ''): boolean => {
+      if (obj === null || obj === undefined) return false;
+      
+      if (typeof obj === 'string') {
+        if (containsSqlInjection(obj)) {
+          logger.error('SQL injection detected', { path, value: obj.substring(0, 100) });
+          return true;
+        }
+      } else if (Array.isArray(obj)) {
+        for (let i = 0; i < obj.length; i++) {
+          if (checkForSqlInjection(obj[i], `${path}[${i}]`)) return true;
+        }
+      } else if (typeof obj === 'object') {
+        for (const key in obj) {
+          if (Object.prototype.hasOwnProperty.call(obj, key)) {
+            if (checkForSqlInjection(obj[key], path ? `${path}.${key}` : key)) return true;
+          }
+        }
+      }
+      
+      return false;
+    };
+
+    // Check request body
+    if (req.body && checkForSqlInjection(req.body, 'body')) {
+      logger.error('SQL injection attempt blocked', {
+        ip: req.ip,
+        url: req.url,
+        method: req.method,
+        userAgent: req.get('User-Agent')
+      });
+      return res.status(400).json({ 
+        error: 'Invalid input detected. Please remove special characters and try again.' 
+      });
+    }
+
+    // Check query parameters
+    if (req.query && checkForSqlInjection(req.query, 'query')) {
+      logger.error('SQL injection attempt blocked in query params', {
+        ip: req.ip,
+        url: req.url,
+        method: req.method
+      });
+      return res.status(400).json({ 
+        error: 'Invalid query parameters detected.' 
+      });
+    }
+
+    // Check URL parameters
+    if (req.params && checkForSqlInjection(req.params, 'params')) {
+      logger.error('SQL injection attempt blocked in URL params', {
+        ip: req.ip,
+        url: req.url,
+        method: req.method
+      });
+      return res.status(400).json({ 
+        error: 'Invalid URL parameters detected.' 
+      });
+    }
+
+    next();
+  } catch (error) {
+    logger.error('Error in SQL injection prevention middleware:', error);
+    // In case of error, allow the request but log it
+    next();
+  }
 };
 
 /**

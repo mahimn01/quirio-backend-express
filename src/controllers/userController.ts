@@ -412,34 +412,65 @@ const userController = {
 		next: NextFunction,
 	): Promise<void> {
 		try {
+			logger.info('=== PASSWORD RESET REQUEST ===');
+			logger.info('Request method:', req.method);
+			logger.info('Request URL:', req.url);
+			logger.info('Request headers:', JSON.stringify(req.headers, null, 2));
+			logger.info('Request body:', JSON.stringify(req.body, null, 2));
+			logger.info('Request IP:', req.ip);
+			logger.info('Request user-agent:', req.get('User-Agent'));
+
 			const { error } =
 				userValidators.requestPasswordResetSchema.validate(req.body);
 			if (error) {
+				logger.warn('Password reset validation failed:', error.details[0].message);
 				res.status(400).json({ error: error.details[0].message });
 				return;
 			}
 
 			const { email } = req.body;
+			logger.info('Looking for user with email for password reset:', email);
+
 			const user = await User.findOne({ where: { email } });
 			if (!user) {
-				res.status(404).json({ error: 'User not found' });
+				logger.warn('User not found for password reset:', email);
+				// Security: Don't reveal if user exists or not
+				res.json({ 
+					message: 'If an account with that email exists, a password reset email has been sent.',
+					success: true 
+				});
 				return;
 			}
 
+			logger.info('User found for password reset - generating reset token for user:', user.id, user.email);
+
 			// Generate reset token
 			const resetToken = jwt.sign(
-				{ id: user.id },
+				{ id: user.id, type: 'password_reset' },
 				environment.JWT_SECRET,
 				{
 					expiresIn: '1h',
 				},
 			);
 
-			// Send password reset email
-			await emailService.sendPasswordResetEmail(user, resetToken);
+			logger.info('Reset token generated successfully for user:', user.id);
 
-			res.json({ message: 'Password reset email sent' });
+			// Send password reset email
+			try {
+				await emailService.sendPasswordResetEmail(user, resetToken);
+				logger.info('Password reset email sent successfully to:', user.email);
+			} catch (emailError) {
+				logger.error('Failed to send password reset email:', emailError);
+				res.status(500).json({ error: 'Failed to send password reset email. Please try again later.' });
+				return;
+			}
+
+			res.json({ 
+				message: 'Password reset email sent successfully',
+				success: true 
+			});
 		} catch (error) {
+			logger.error('Error in requestPasswordReset:', error);
 			next(error);
 		}
 	},
@@ -451,42 +482,73 @@ const userController = {
 		next: NextFunction,
 	): Promise<void> {
 		try {
+			logger.info('=== PASSWORD RESET COMPLETION ===');
+			logger.info('Request body:', JSON.stringify(req.body, null, 2));
+
 			const { error } = userValidators.resetPasswordSchema.validate(
 				req.body,
 			);
 			if (error) {
+				logger.warn('Password reset completion validation failed:', error.details[0].message);
 				res.status(400).json({ error: error.details[0].message });
 				return;
 			}
 
 			const { token, newPassword } = req.body;
+			logger.info('Verifying reset token...');
 
 			// Verify token
 			let decoded;
 			try {
 				decoded = jwt.verify(token, environment.JWT_SECRET) as {
 					id: string;
+					type?: string;
 				};
+				
+				// Verify this is actually a password reset token
+				if (decoded.type !== 'password_reset') {
+					logger.warn('Invalid token type for password reset:', decoded.type);
+					res.status(400).json({ error: 'Invalid or expired reset token' });
+					return;
+				}
+				
+				logger.info('Reset token verified successfully for user:', decoded.id);
 			} catch (error) {
-				res.status(400).json({ error: 'Invalid or expired token' });
+				logger.error('Token verification failed:', error);
+				res.status(400).json({ error: 'Invalid or expired reset token' });
 				return;
 			}
 
 			const user = await User.findByPk(decoded.id);
 			if (!user) {
+				logger.warn('User not found for reset token:', decoded.id);
 				res.status(404).json({ error: 'User not found' });
 				return;
 			}
 
+			logger.info('User found for password reset:', user.id, user.email);
+
 			// Hash new password with bcrypt
-			const saltRounds = 12; // High security salt rounds for production
-			const hashedPassword = await bcrypt.hash(newPassword, saltRounds);
+			try {
+				const saltRounds = 12; // High security salt rounds for production
+				const hashedPassword = await bcrypt.hash(newPassword, saltRounds);
+				logger.info('New password hashed successfully');
 
-			// Update password
-			await user.update({ password: hashedPassword });
+				// Update password
+				await user.update({ password: hashedPassword });
+				logger.info('Password updated successfully for user:', user.id);
 
-			res.json({ message: 'Password reset successful' });
+				res.json({ 
+					message: 'Password reset successful',
+					success: true 
+				});
+			} catch (hashError) {
+				logger.error('Error updating password:', hashError);
+				res.status(500).json({ error: 'Failed to update password. Please try again.' });
+				return;
+			}
 		} catch (error) {
+			logger.error('Error in resetPassword:', error);
 			next(error);
 		}
 	},
