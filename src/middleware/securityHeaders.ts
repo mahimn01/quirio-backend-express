@@ -70,7 +70,8 @@ export const getCORSConfig = () => {
     'https://www.yourdomain.com',
     'https://app.yourdomain.com',
     'https://quirio-git-optimizing-quirio.vercel.app',
-    'https://quirio.vercel.app'
+    'https://quirio.vercel.app',
+    'https://server.quirio.io'  // Backend domain (for admin/testing)
   ];
   
   // Development domains
