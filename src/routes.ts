@@ -358,8 +358,6 @@ export default function registerRoutes(): Router {
 		clientRouter.use(auth);
 		clientRouter.post(
 			'/',
-			ValidationMiddleware.validateClientData(),
-			handleValidationErrors,
 			validate(clientValidators.createClientSchema),
 			clientController.createClient,
 		);
@@ -368,8 +366,6 @@ export default function registerRoutes(): Router {
 		clientRouter.put(
 			'/:clientId',
 			ValidationMiddleware.validateUuidParam('clientId'),
-			ValidationMiddleware.validateClientData(),
-			handleValidationErrors,
 			validate(clientValidators.updateClientSchema),
 			clientController.updateClient,
 		);
