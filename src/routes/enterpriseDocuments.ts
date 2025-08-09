@@ -78,7 +78,7 @@ const upload = multer({
  *       500:
  *         description: Server error
  */
-router.post('/upload', auth, upload.single('document'), async (req: AuthenticatedRequest, res) => {
+router.post('/upload', auth, upload.single('document'), async (req: any, res) => {
     try {
         if (!req.file) {
             return res.status(400).json({
@@ -155,7 +155,7 @@ router.post('/upload', auth, upload.single('document'), async (req: Authenticate
  *       500:
  *         description: Server error
  */
-router.get('/stats', auth, async (req, res) => {
+router.get('/stats', auth, async (req: any, res) => {
     try {
         const stats = await enterpriseCloudSystemDocumentService.getProcessingStats();
         
@@ -196,7 +196,7 @@ router.get('/stats', auth, async (req, res) => {
  *       500:
  *         description: Server error
  */
-router.post('/reinitialize', auth, async (req: AuthenticatedRequest, res) => {
+router.post('/reinitialize', auth, async (req: any, res) => {
     try {
         logger.info('Manual system documents reinitialization requested', {
             requestedBy: req.user?.userId
