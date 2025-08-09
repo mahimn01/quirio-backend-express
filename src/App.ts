@@ -28,7 +28,7 @@ import environment from './config/environment';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import logger from './config/logger';
 import websocketService from './services/websocketService';
-import SystemDocumentsService from './services/systemDocumentService';
+import { enterpriseCloudSystemDocumentService } from './services/enterpriseCloudSystemDocumentService';
 import SystemDocumentStatusChecker from './services/systemDocumentStatusChecker';
 import { csrfSkip } from './middleware/csrfProtection';
 import backupService from './services/backupService';
@@ -228,41 +228,32 @@ export default class App {
 			const startTime = Date.now();
 
 			try {
-				const result =
-					await SystemDocumentsService.initializeSystemDocuments();
+				// Initialize enterprise cloud system document service
+				await enterpriseCloudSystemDocumentService.initialize();
+				const result = await enterpriseCloudSystemDocumentService.initializeSystemDocuments();
 				const duration = Date.now() - startTime;
 
-				logger.info('System documents initialization completed:', {
+				logger.info('Enterprise cloud system documents initialization completed:', {
 					duration: `${duration}ms`,
-					total: result.total,
-					processed: result.processed,
-					skipped: result.skipped,
-					failed: result.failed,
+					source: 'Google Cloud Storage',
+					service: 'Enterprise Cloud Document Service'
 				});
-
-				// Log any failures for attention
-				if (result.failed > 0) {
-					logger.warn(
-						`${result.failed} system documents failed to process`,
-					);
-					result.details
-						.filter((d) => d.status === 'failed')
-						.forEach((d) =>
-							logger.warn(`Failed: ${d.filePath} - ${d.error}`),
-						);
-				}
 
 				// Perform initial health check
 				logger.info(
-					'Performing initial health check on system documents...',
+					'Getting system documents processing statistics...',
 				);
-				const healthStats =
-					await SystemDocumentsService.performBulkHealthCheck();
-				logger.info('Health check completed:', {
-					total: healthStats.total,
-					healthy: healthStats.healthy,
-					unhealthy: healthStats.unhealthy,
-				});
+				const healthStats = await enterpriseCloudSystemDocumentService.getProcessingStats();
+				if (healthStats) {
+					logger.info('Enterprise processing statistics:', {
+						totalInDatabase: healthStats.totalInDatabase,
+						processedSuccessfully: healthStats.processedSuccessfully,
+						processingFailed: healthStats.processingFailed,
+						totalInCloudStorage: healthStats.totalInCloudStorage,
+						successRate: `${healthStats.successRate}%`,
+						estimatedMonthlyCost: `$${healthStats.estimatedMonthlyCost}`,
+					});
+				}
 			} catch (serviceError) {
 				logger.error('System documents service error:', serviceError);
 				logger.info(

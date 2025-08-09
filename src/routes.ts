@@ -15,6 +15,7 @@ import rateLimitController from './controllers/rateLimitController';
 import emailTestController from './controllers/emailTestController';
 import assetController from './controllers/assetController';
 import { createHandler } from './utils/routeHandler';
+import enterpriseDocumentsRouter from './routes/enterpriseDocuments';
 
 // Import middleware
 import auth from './middleware/auth';
@@ -1313,6 +1314,9 @@ export default function registerRoutes(): Router {
 		systemDocumentRouter.use('/status', statusRouter);
 
 		router.use('/v1/system-documents', systemDocumentRouter);
+
+		// Enterprise Documents router
+		router.use('/v1/enterprise-documents', enterpriseDocumentsRouter);
 
 		// Register home routes
 		// Register home routes - FIXED VERSION
