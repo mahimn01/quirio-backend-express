@@ -534,9 +534,13 @@ const documentController = {
 				`Processing download request for document: ${req.params.documentId}`,
 			);
 
-			// Find the document
+			// Find the document (robust UUID string comparison like view handler)
 			const document = await Document.findOne({
-				where: { id: req.params.documentId },
+				where: {
+					id: {
+						[Op.eq]: req.params.documentId.toString(),
+					},
+				},
 			});
 
 			if (!document) {
@@ -574,11 +578,19 @@ const documentController = {
 			const contentType = document.mimetype || 'application/octet-stream';
 			res.setHeader('Content-Type', contentType);
 
-			// Set filename for download
-			res.setHeader(
-				'Content-Disposition',
-				`attachment; filename="${encodeURIComponent(document.name)}"`,
-			);
+			// Prefer inline for images/PDFs to behave nicer in previews
+			if (
+				contentType === 'application/pdf' ||
+				contentType.startsWith('image/')
+			) {
+				res.setHeader('Content-Disposition', 'inline');
+			} else {
+				// Set filename for download for other types
+				res.setHeader(
+					'Content-Disposition',
+					`attachment; filename="${encodeURIComponent(document.name)}"`,
+				);
+			}
 
 			// Set Cache-Control to prevent caching issues
 			res.setHeader(
