@@ -95,9 +95,9 @@ COPY --chown=appuser:appgroup .env.example /app/.env.example
 COPY --from=builder --chown=appuser:appgroup /usr/src/app/wait-for-it.sh /usr/local/bin/wait-for-it.sh
 RUN chmod +x /usr/local/bin/wait-for-it.sh
 
-# Copy system documents and assets to container
-COPY --chown=appuser:appgroup assets/ /app/assets/
-RUN mkdir -p /app/assets/system-documents && chown -R appuser:appgroup /app/assets/
+# Copy system documents and assets from builder stage
+COPY --from=builder --chown=appuser:appgroup /usr/src/app/assets/ /app/assets/
+RUN chown -R appuser:appgroup /app/assets/
 
 USER appuser
 EXPOSE 8080
