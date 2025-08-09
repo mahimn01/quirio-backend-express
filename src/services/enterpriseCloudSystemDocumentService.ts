@@ -68,13 +68,13 @@ export class EnterpriseCloudSystemDocumentService {
                 // Try to get the service account info to test authentication
                 const [projectId] = await this.storage.getProjectId();
                 logger.info(`✅ Google Cloud Storage authentication successful - Project: ${projectId}`);
-            } catch (authError) {
+            } catch (authError: any) {
                 logger.error('❌ Google Cloud Storage authentication failed:', {
-                    error: authError.message,
-                    code: (authError as any).code,
-                    details: (authError as any).details
+                    error: authError?.message || String(authError),
+                    code: authError?.code,
+                    details: authError?.details
                 });
-                throw new Error(`Google Cloud Storage authentication failed: ${authError.message}`);
+                throw new Error(`Google Cloud Storage authentication failed: ${authError?.message || String(authError)}`);
             }
             
             // Ensure bucket exists and is accessible
@@ -88,13 +88,13 @@ export class EnterpriseCloudSystemDocumentService {
                     throw new Error(`System documents bucket '${this.bucketName}' does not exist`);
                 }
                 logger.info(`✅ Bucket '${this.bucketName}' exists and is accessible`);
-            } catch (bucketError) {
+            } catch (bucketError: any) {
                 logger.error('❌ Failed to access bucket:', {
                     bucket: this.bucketName,
-                    error: bucketError.message,
-                    code: (bucketError as any).code
+                    error: bucketError?.message || String(bucketError),
+                    code: bucketError?.code
                 });
-                throw new Error(`Failed to access bucket '${this.bucketName}': ${bucketError.message}`);
+                throw new Error(`Failed to access bucket '${this.bucketName}': ${bucketError?.message || String(bucketError)}`);
             }
             
             // Create local cache directory
@@ -108,14 +108,15 @@ export class EnterpriseCloudSystemDocumentService {
             logger.info('✅ Cache cleanup completed');
             
             logger.info('✅ Enterprise Cloud System Document Service initialized successfully');
-        } catch (error) {
+        } catch (error: unknown) {
+            const err = error as Error & { code?: string };
             logger.error('❌ Failed to initialize Enterprise Cloud System Document Service:', {
-                error: error.message,
-                stack: error.stack,
+                error: err?.message,
+                stack: err?.stack,
                 projectId: process.env.GCP_PROJECT_ID || 'quirio',
                 bucket: this.bucketName
             });
-            throw error;
+            throw err;
         }
     }
 
