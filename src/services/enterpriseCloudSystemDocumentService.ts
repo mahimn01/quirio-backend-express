@@ -28,6 +28,23 @@ export class EnterpriseCloudSystemDocumentService {
     private cacheExpirationHours: number = 24;
     
     constructor() {
+        // Log environment variable configuration for debugging
+        logger.info('🔧 Enterprise Cloud System Document Service Environment Configuration:');
+        logger.info(`   GCP_PROJECT_ID: ${process.env.GCP_PROJECT_ID || 'NOT SET (using default: quirio)'}`);
+        logger.info(`   SYSTEM_DOCS_BUCKET: ${process.env.SYSTEM_DOCS_BUCKET || 'NOT SET (using default: quirio-system-documents)'}`);
+        logger.info(`   SYSTEM_DOCS_CACHE: ${process.env.SYSTEM_DOCS_CACHE || 'NOT SET (using default: /tmp/system-docs-cache)'}`);
+        
+        // Warn about missing environment variables
+        if (!process.env.GCP_PROJECT_ID) {
+            logger.warn('⚠️  GCP_PROJECT_ID environment variable not set - using default "quirio"');
+        }
+        if (!process.env.SYSTEM_DOCS_BUCKET) {
+            logger.warn('⚠️  SYSTEM_DOCS_BUCKET environment variable not set - using default "quirio-system-documents"');
+        }
+        if (!process.env.SYSTEM_DOCS_CACHE) {
+            logger.warn('⚠️  SYSTEM_DOCS_CACHE environment variable not set - using default "/tmp/system-docs-cache"');
+        }
+
         this.storage = new Storage({
             projectId: process.env.GCP_PROJECT_ID || 'quirio',
         });
@@ -41,24 +58,63 @@ export class EnterpriseCloudSystemDocumentService {
     async initialize(): Promise<void> {
         try {
             logger.info('🚀 Initializing Enterprise Cloud System Document Service');
+            logger.info(`   Using project: ${process.env.GCP_PROJECT_ID || 'quirio'}`);
+            logger.info(`   Using bucket: ${this.bucketName}`);
+            logger.info(`   Using cache dir: ${this.localCacheDir}`);
+            
+            // Test Google Cloud Storage authentication first
+            logger.info('🔐 Testing Google Cloud Storage authentication...');
+            try {
+                // Try to get the service account info to test authentication
+                const [projectId] = await this.storage.getProjectId();
+                logger.info(`✅ Google Cloud Storage authentication successful - Project: ${projectId}`);
+            } catch (authError) {
+                logger.error('❌ Google Cloud Storage authentication failed:', {
+                    error: authError.message,
+                    code: (authError as any).code,
+                    details: (authError as any).details
+                });
+                throw new Error(`Google Cloud Storage authentication failed: ${authError.message}`);
+            }
             
             // Ensure bucket exists and is accessible
+            logger.info(`🪣 Checking if bucket '${this.bucketName}' exists and is accessible...`);
             const bucket = this.storage.bucket(this.bucketName);
-            const [exists] = await bucket.exists();
             
-            if (!exists) {
-                throw new Error(`System documents bucket '${this.bucketName}' does not exist`);
+            try {
+                const [exists] = await bucket.exists();
+                if (!exists) {
+                    logger.error(`❌ System documents bucket '${this.bucketName}' does not exist`);
+                    throw new Error(`System documents bucket '${this.bucketName}' does not exist`);
+                }
+                logger.info(`✅ Bucket '${this.bucketName}' exists and is accessible`);
+            } catch (bucketError) {
+                logger.error('❌ Failed to access bucket:', {
+                    bucket: this.bucketName,
+                    error: bucketError.message,
+                    code: (bucketError as any).code
+                });
+                throw new Error(`Failed to access bucket '${this.bucketName}': ${bucketError.message}`);
             }
             
             // Create local cache directory
+            logger.info(`📁 Creating local cache directory: ${this.localCacheDir}`);
             await fs.mkdir(this.localCacheDir, { recursive: true });
+            logger.info('✅ Local cache directory ready');
             
             // Clean up old cache files
+            logger.info('🧹 Cleaning up old cache files...');
             await this.cleanupCache(this.cacheExpirationHours);
+            logger.info('✅ Cache cleanup completed');
             
             logger.info('✅ Enterprise Cloud System Document Service initialized successfully');
         } catch (error) {
-            logger.error('❌ Failed to initialize Enterprise Cloud System Document Service:', error);
+            logger.error('❌ Failed to initialize Enterprise Cloud System Document Service:', {
+                error: error.message,
+                stack: error.stack,
+                projectId: process.env.GCP_PROJECT_ID || 'quirio',
+                bucket: this.bucketName
+            });
             throw error;
         }
     }
