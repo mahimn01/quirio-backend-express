@@ -595,9 +595,10 @@ export const preventSqlInjection = (req: Request, res: Response, next: NextFunct
         method: req.method,
         userAgent: req.get('User-Agent')
       });
-      return res.status(400).json({ 
+      res.status(400).json({ 
         error: 'Invalid input detected. Please remove special characters and try again.' 
       });
+      return;
     }
 
     // Check query parameters
@@ -607,9 +608,10 @@ export const preventSqlInjection = (req: Request, res: Response, next: NextFunct
         url: req.url,
         method: req.method
       });
-      return res.status(400).json({ 
+      res.status(400).json({ 
         error: 'Invalid query parameters detected.' 
       });
+      return;
     }
 
     // Check URL parameters
@@ -619,9 +621,10 @@ export const preventSqlInjection = (req: Request, res: Response, next: NextFunct
         url: req.url,
         method: req.method
       });
-      return res.status(400).json({ 
+      res.status(400).json({ 
         error: 'Invalid URL parameters detected.' 
       });
+      return;
     }
 
     next();
