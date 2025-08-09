@@ -27,6 +27,21 @@ RUN npm cache clean --force && npm ci
 # This includes your src/, tsconfig.json, etc.
 COPY . .
 
+# DEBUG: Investigate build context for system documents
+RUN echo "=== BUILD CONTEXT DEBUG ==="
+RUN ls -la 
+RUN echo "=== ASSETS DIRECTORY ==="
+RUN ls -la assets/ || echo "No assets directory found"
+RUN echo "=== SYSTEM DOCUMENTS DIRECTORY ==="
+RUN ls -la assets/system-documents/ || echo "No system-documents directory found"
+RUN echo "=== QUIRIO SYSTEM DOCS DIRECTORY ==="
+RUN ls -la "assets/system-documents/Quirio System Docs/" || echo "No Quirio System Docs directory found"
+RUN echo "=== COUNT PDFS IN BUILD CONTEXT ==="
+RUN find assets/system-documents/ -name "*.pdf" | wc -l || echo "No PDFs found"
+RUN echo "=== SAMPLE PDF PATHS ==="
+RUN find assets/system-documents/ -name "*.pdf" | head -5 || echo "No sample PDFs found"
+RUN echo "=== END BUILD CONTEXT DEBUG ==="
+
 # 4. Run linters and tests (Highly Recommended for Enterprise CI/CD)
 # If these fail, the build stops here, preventing bad code from proceeding.
 # RUN npm run lint
@@ -98,6 +113,15 @@ RUN chmod +x /usr/local/bin/wait-for-it.sh
 # Copy system documents and assets from builder stage
 COPY --from=builder --chown=appuser:appgroup /usr/src/app/assets/ /app/assets/
 RUN chown -R appuser:appgroup /app/assets/
+
+# DEBUG: Check what was copied to production stage
+RUN echo "=== PRODUCTION STAGE DEBUG ==="
+RUN ls -la /app/assets/ || echo "No assets directory in production"
+RUN ls -la /app/assets/system-documents/ || echo "No system-documents in production"
+RUN ls -la "/app/assets/system-documents/Quirio System Docs/" || echo "No Quirio System Docs in production"
+RUN find /app/assets/system-documents/ -name "*.pdf" | wc -l || echo "No PDFs in production"
+RUN find /app/assets/system-documents/ -name "*.pdf" | head -3 || echo "No sample PDFs in production"
+RUN echo "=== END PRODUCTION STAGE DEBUG ==="
 
 # System documents ready for production deployment
 
