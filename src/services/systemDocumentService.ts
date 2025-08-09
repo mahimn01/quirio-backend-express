@@ -12,8 +12,9 @@ interface ProcessingResult {
 /**
  * DISABLED: Legacy System Documents Service 
  * 
- * This service has been replaced by the Enterprise Cloud System Document Service.
- * All methods now return empty results to prevent interference with the new system.
+ * This service has been completely replaced by the Enterprise Cloud System Document Service.
+ * All methods now return empty results to prevent interference with the new cloud-based system.
+ * Force rebuild timestamp: 2025-08-09T04:37:00Z
  */
 class SystemDocumentsService {
 	private documentsDirectory: string;
