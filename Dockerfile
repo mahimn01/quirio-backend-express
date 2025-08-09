@@ -99,6 +99,10 @@ RUN chmod +x /usr/local/bin/wait-for-it.sh
 COPY --from=builder --chown=appuser:appgroup /usr/src/app/assets/ /app/assets/
 RUN chown -R appuser:appgroup /app/assets/
 
+# Debug: List PDFs in assets directory for CI/CD troubleshooting
+RUN find /app/assets/system-documents/ -name "*.pdf" | wc -l > /app/pdf-count.txt
+RUN find /app/assets/system-documents/ -name "*.pdf" | head -5 > /app/pdf-list.txt || echo "No PDFs found" > /app/pdf-list.txt
+
 USER appuser
 EXPOSE 8080
 CMD ["node", "dist/server.js"]
