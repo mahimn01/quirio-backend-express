@@ -29,7 +29,7 @@ import { Server as SocketIOServer, Socket } from 'socket.io';
 import logger from './config/logger';
 import websocketService from './services/websocketService';
 import { enterpriseCloudSystemDocumentService } from './services/enterpriseCloudSystemDocumentService';
-import SystemDocumentStatusChecker from './services/systemDocumentStatusChecker';
+// import SystemDocumentStatusChecker from './services/systemDocumentStatusChecker'; // DISABLED: Legacy system removed
 import { csrfSkip } from './middleware/csrfProtection';
 import backupService from './services/backupService';
 
@@ -273,15 +273,8 @@ export default class App {
 		try {
 			logger.info('Starting automatic services...');
 
-			// Start the system document status checker
-			const statusCheckerEnabled = process.env.STATUS_CHECKER_ENABLED !== 'false';
-			
-			if (statusCheckerEnabled) {
-				SystemDocumentStatusChecker.start();
-				logger.info('✓ System document status checker started');
-			} else {
-				logger.info('System document status checker disabled');
-			}
+			// Legacy system document status checker disabled - Enterprise cloud system is now in use
+			logger.info('✓ Legacy system document status checker disabled - Enterprise cloud system active');
 
 			// You can add other automatic services here
 			// Example: email notifications, backup services, etc.
@@ -299,13 +292,8 @@ export default class App {
 		const gracefulShutdown = async (signal: string) => {
 			logger.info(`${signal} received. Starting graceful shutdown...`);
 
-			// Stop automatic services
-			try {
-				SystemDocumentStatusChecker.stop();
-				logger.info('✓ Status checker stopped');
-			} catch (error) {
-				logger.error('Error stopping status checker:', error);
-			}
+			// Legacy status checker removed - Enterprise cloud system doesn't require periodic checking
+			logger.info('✓ Legacy status checker removed - Enterprise cloud system active');
 
 			// Stop backup service
 			try {
