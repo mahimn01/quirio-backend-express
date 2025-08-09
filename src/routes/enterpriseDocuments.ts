@@ -3,8 +3,8 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs/promises';
 import { enterpriseCloudSystemDocumentService } from '../services/enterpriseCloudSystemDocumentService';
-import { logger } from '../config/logger';
-import { authenticateToken } from '../middleware/auth';
+import logger from '../config/logger';
+import auth, { AuthenticatedRequest } from '../middleware/auth';
 
 const router = express.Router();
 
@@ -78,7 +78,7 @@ const upload = multer({
  *       500:
  *         description: Server error
  */
-router.post('/upload', authenticateToken, upload.single('document'), async (req, res) => {
+router.post('/upload', auth, upload.single('document'), async (req: AuthenticatedRequest, res) => {
     try {
         if (!req.file) {
             return res.status(400).json({
@@ -94,7 +94,7 @@ router.post('/upload', authenticateToken, upload.single('document'), async (req,
             filename: req.file.originalname,
             size: req.file.size,
             category: category,
-            uploadedBy: req.user?.id
+            uploadedBy: req.user?.userId
         });
 
         // Upload to cloud storage and process
@@ -155,7 +155,7 @@ router.post('/upload', authenticateToken, upload.single('document'), async (req,
  *       500:
  *         description: Server error
  */
-router.get('/stats', authenticateToken, async (req, res) => {
+router.get('/stats', auth, async (req, res) => {
     try {
         const stats = await enterpriseCloudSystemDocumentService.getProcessingStats();
         
@@ -196,10 +196,10 @@ router.get('/stats', authenticateToken, async (req, res) => {
  *       500:
  *         description: Server error
  */
-router.post('/reinitialize', authenticateToken, async (req, res) => {
+router.post('/reinitialize', auth, async (req: AuthenticatedRequest, res) => {
     try {
         logger.info('Manual system documents reinitialization requested', {
-            requestedBy: req.user?.id
+            requestedBy: req.user?.userId
         });
 
         // Run reinitialization in background
