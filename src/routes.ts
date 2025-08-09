@@ -490,10 +490,7 @@ export default function registerRoutes(): Router {
 							.json({ error: 'Invalid filename' });
 					}
 
-					const uploadDir = await fileStorage.getUploadDirectory();
-					const filePath = path.join(uploadDir, filename);
-
-					// Check if file exists
+					// Check if file exists (provider agnostic)
 					const fileExists = await fileStorage.fileExists(filename);
 					if (!fileExists) {
 						return res
@@ -517,8 +514,8 @@ export default function registerRoutes(): Router {
 						`attachment; filename="${filename}"`,
 					);
 
-					// Stream the file
-					const fileStream = fs.createReadStream(filePath);
+					// Stream the file via storage provider
+					const fileStream = fileStorage.openReadStream(filename) as any;
 					fileStream.pipe(res);
 				} catch (error) {
 					logger.error('Error serving file:', error);

@@ -63,8 +63,7 @@ class PDFService {
 			}
 
 			// Get the file path
-			const uploadDir = await fileStorage.getUploadDirectory();
-			const filePath = path.join(uploadDir, document.fileReference);
+			const filePath = await fileStorage.getLocalFilePath(document.fileReference);
 
 			// Check if file exists
 			try {

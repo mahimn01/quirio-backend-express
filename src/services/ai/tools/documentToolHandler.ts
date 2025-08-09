@@ -6,6 +6,7 @@
 import { Op } from 'sequelize';
 import { v4 as uuidv4, validate as isUUID } from 'uuid';
 import logger from '../../../lib/logger';
+import PDFParser from 'pdf-parse';
 import pdfService from '../../document/pdfService';
 import excelService from '../../document/excelService';
 import db from '../../../models';
@@ -138,14 +139,14 @@ async function handleDocumentToolCall(
       }
       
       // If no document found in database, try direct file lookup
-      const uploadDir = await fileStorage.getUploadDirectory();
+  const uploadDir = await fileStorage.getUploadDirectory();
       
       // FIX: Check if documentId already has an extension before trying alternatives
       const hasExtension = documentId.includes('.') && /\.[a-zA-Z0-9]+$/.test(documentId);
       
       // Create an array of possible file paths to check
       const possiblePaths: string[] = [
-        path.join(uploadDir, documentId), // Try direct path first
+        await fileStorage.getLocalFilePath(documentId).catch(() => path.join(uploadDir, documentId)),
       ];
       
       // Only add extension variants if documentId doesn't already have one
@@ -341,9 +342,8 @@ async function handlePdfDocument(toolCallId: string, documentId: string): Promis
  */
 async function handleDirectPdfFile(toolCallId: string, filePath: string, fileInfo: any): Promise<any> {
   try {
-    const PDFParser = require('pdf-parse');
-    const dataBuffer = await fs.promises.readFile(filePath);
-    const data = await PDFParser(dataBuffer);
+  const dataBuffer = await fs.promises.readFile(filePath);
+  const data = await PDFParser(dataBuffer);
     
     // Extract metadata
     const metadata = {

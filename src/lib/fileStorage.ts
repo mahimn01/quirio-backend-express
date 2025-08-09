@@ -9,6 +9,7 @@ import logger from './logger';
 import * as crypto from 'crypto';
 import SystemDocument from '../models/systemDocument.model';
 import * as mime from 'mime-types';
+import { Storage } from '@google-cloud/storage';
 
 interface FileInfo {
   filename: string;
@@ -45,6 +46,9 @@ class EnhancedFileStorageService {
   public upload: Multer | undefined;
   private readonly maxFileSize: number;
   private readonly allowedMimeTypes: string[];
+  // GCS specific
+  private gcs?: Storage;
+  private gcsBucketName?: string;
 
   constructor() {
     this.storageProvider = environment.FILE_STORAGE_PROVIDER || 'local';
@@ -71,6 +75,15 @@ class EnhancedFileStorageService {
       'image/gif'
     ];
 
+    // Initialize provider-specific clients
+    if (this.storageProvider === 'gcs') {
+      this.gcs = new Storage({
+        projectId: process.env.GCP_PROJECT_ID || undefined,
+      });
+      this.gcsBucketName = process.env.GCS_BUCKET_USER_UPLOADS || process.env.SYSTEM_DOCS_BUCKET || 'quirio-user-uploads';
+      logger.info(`FileStorage using GCS bucket: ${this.gcsBucketName}`);
+    }
+
     this.initializeDirectories();
     this.setupMulterStorage();
   }
@@ -95,6 +108,7 @@ class EnhancedFileStorageService {
    * Setup Multer storage configuration
    */
   private setupMulterStorage(): void {
+    // Keep disk storage for both providers to support validation and optional local cache
     this.storage = multer.diskStorage({
       destination: (req, file, cb) => {
         cb(null, this.uploadPath);
@@ -183,14 +197,20 @@ class EnhancedFileStorageService {
    */
   async saveFile(file: Express.Multer.File, metadata?: Record<string, any>): Promise<FileInfo> {
     try {
-      // Calculate file checksum for integrity verification
-      const checksum = await this.calculateFileChecksum(file.path);
+  // Calculate file checksum for integrity verification
+  const checksum = await this.calculateFileChecksum(file.path);
       
       // Enhanced MIME type detection
       let detectedMimeType = file.mimetype;
       if (!detectedMimeType || detectedMimeType === 'application/octet-stream') {
         const fileExtension = path.extname(file.originalname || file.filename).toLowerCase();
         detectedMimeType = mime.lookup(fileExtension) || 'application/octet-stream';
+      }
+
+      // If using GCS, upload the file to the bucket
+      if (this.storageProvider === 'gcs') {
+        await this.uploadToGCS(file.path, file.filename, detectedMimeType);
+        // Keep the local cached file for now; it may be cleaned up by ops if needed
       }
 
       const fileInfo: FileInfo = {
@@ -271,9 +291,8 @@ class EnhancedFileStorageService {
    */
   async getFileUrl(filename: string): Promise<string> {
     try {
-      // In a local implementation, return a path that can be served by Express
-      // In production, this might be a CDN URL or signed URL
-      return `/api/files/download/${filename}`;
+  // Keep internal route stable for clients
+  return `/api/files/download/${filename}`;
     } catch (error) {
       logger.error('Error generating file URL:', error);
       throw error;
@@ -285,9 +304,15 @@ class EnhancedFileStorageService {
    */
   async fileExists(filename: string): Promise<boolean> {
     try {
-      const filePath = path.join(this.uploadPath, filename);
-      await fs.access(filePath, fsSync.constants.F_OK);
-      return true;
+      if (this.storageProvider === 'gcs') {
+        const file = this.getGCSFile(filename);
+        const [exists] = await file.exists();
+        return exists;
+      } else {
+        const filePath = path.join(this.uploadPath, filename);
+        await fs.access(filePath, fsSync.constants.F_OK);
+        return true;
+      }
     } catch (error) {
       return false;
     }
@@ -298,19 +323,33 @@ class EnhancedFileStorageService {
    */
   async getFileInfo(filename: string): Promise<FileInfo | null> {
     try {
-      const filePath = path.join(this.uploadPath, filename);
-      const stats = await fs.stat(filePath);
-      const checksum = await this.calculateFileChecksum(filePath);
-      const extension = path.extname(filename).toLowerCase();
-      const mimetype = mime.lookup(extension) || 'application/octet-stream';
+      if (this.storageProvider === 'gcs') {
+        const file = this.getGCSFile(filename);
+        const [metadata] = await file.getMetadata();
+  const size = parseInt(String(metadata.size ?? '0'), 10);
+        const mimetype = metadata.contentType || (mime.lookup(path.extname(filename)) || 'application/octet-stream');
+        return {
+          filename,
+          path: filename,
+          mimetype: String(mimetype),
+          size,
+          checksum: metadata.md5Hash || undefined,
+        };
+      } else {
+        const filePath = path.join(this.uploadPath, filename);
+        const stats = await fs.stat(filePath);
+        const checksum = await this.calculateFileChecksum(filePath);
+        const extension = path.extname(filename).toLowerCase();
+        const mimetype = mime.lookup(extension) || 'application/octet-stream';
 
-      return {
-        filename,
-        path: filePath,
-        mimetype,
-        size: stats.size,
-        checksum
-      };
+        return {
+          filename,
+          path: filePath,
+          mimetype,
+          size: stats.size,
+          checksum
+        };
+      }
     } catch (error) {
       logger.error(`Error getting file info for ${filename}:`, error);
       return null;
@@ -322,7 +361,7 @@ class EnhancedFileStorageService {
    */
   async deleteFile(filename: string, cleanupDatabase: boolean = true): Promise<void> {
     try {
-      const filePath = path.join(this.uploadPath, filename);
+  const filePath = path.join(this.uploadPath, filename);
       
       // Check if file is referenced by any system documents
       if (cleanupDatabase) {
@@ -336,8 +375,21 @@ class EnhancedFileStorageService {
         }
       }
 
-      // Delete the file
-      await fs.unlink(filePath);
+      if (this.storageProvider === 'gcs') {
+        try {
+          await this.getGCSFile(filename).delete();
+        } catch (err) {
+          // If object not found, continue
+          logger.warn(`GCS object not found for deletion: ${filename}`);
+        }
+        // Best-effort delete local cache
+        try { await fs.unlink(filePath); } catch (cacheErr) {
+          logger.debug(`Local cache delete failed (safe to ignore): ${filename}`);
+        }
+      } else {
+        // Delete the file
+        await fs.unlink(filePath);
+      }
       
       logger.info(`File deleted: ${filename}`);
     } catch (error) {
@@ -365,6 +417,44 @@ class EnhancedFileStorageService {
   }
 
   /**
+   * Ensure a local cached copy exists and return its path
+   */
+  async getLocalFilePath(filename: string): Promise<string> {
+    const localPath = path.join(this.uploadPath, filename);
+    if (this.storageProvider === 'gcs') {
+      try {
+        await fs.access(localPath, fsSync.constants.F_OK);
+        return localPath;
+      } catch {
+        await this.downloadFromGCS(filename, localPath);
+        // Double-check after download
+        try {
+          await fs.access(localPath, fsSync.constants.F_OK);
+        } catch (err) {
+          logger.error(`Downloaded file missing from cache: ${filename}`, err);
+          throw err;
+        }
+        return localPath;
+      }
+    }
+    return localPath;
+  }
+
+  /**
+   * Create a readable stream for a file regardless of provider
+   */
+  openReadStream(filename: string): NodeJS.ReadableStream {
+    if (this.storageProvider === 'gcs') {
+      // Stream directly from GCS
+      const file = this.getGCSFile(filename);
+      return file.createReadStream();
+    } else {
+      const localPath = path.join(this.uploadPath, filename);
+      return fsSync.createReadStream(localPath);
+    }
+  }
+
+  /**
    * Get system documents directory path
    */
   async getSystemDocumentsDirectory(): Promise<string> {
@@ -376,21 +466,50 @@ class EnhancedFileStorageService {
    */
   async getStorageStats(): Promise<StorageStats> {
     try {
-      const [uploadFiles, systemDocs] = await Promise.all([
-        this.scanDirectory(this.uploadPath),
-        SystemDocument.findAll({ where: { isSystemDocument: true } })
-      ]);
+      // Count system documents from DB
+      const systemDocs = await SystemDocument.findAll({ where: { isSystemDocument: true } });
 
+      if (this.storageProvider === 'gcs') {
+        if (!this.gcs || !this.gcsBucketName) {
+          throw new Error('GCS not configured');
+        }
+        const bucket = this.gcs.bucket(this.gcsBucketName);
+        const [files] = await bucket.getFiles();
+        // Sum sizes safely; fetch metadata when not present
+        const sizes = await Promise.all(
+          files.map(async (f) => {
+            try {
+              const meta = f.metadata?.size !== undefined ? { size: f.metadata.size } : (await f.getMetadata())[0];
+              return Number((meta as any).size ?? 0);
+            } catch {
+              return 0;
+            }
+          })
+        );
+        const totalSize = sizes.reduce((a, b) => a + b, 0);
+        return {
+          totalFiles: files.length,
+          totalSize,
+          systemDocuments: systemDocs.length,
+          // In GCS mode, we treat all bucket objects as user uploads
+          userUploads: files.length,
+          // We don't attempt orphan detection against DB for user uploads here
+          orphanedFiles: 0,
+        };
+      }
+
+      // Local provider: scan uploads directory
+      const uploadFiles = await this.scanDirectory(this.uploadPath);
       const totalSize = uploadFiles.reduce((sum, file) => sum + file.size, 0);
       const referencedFiles = new Set(systemDocs.map(doc => doc.fileReference));
-      const orphanedFiles = uploadFiles.filter(file => !referencedFiles.has(file.name));
+      const userUploadFiles = uploadFiles.filter(file => !referencedFiles.has(file.name));
 
       return {
         totalFiles: uploadFiles.length,
         totalSize,
         systemDocuments: systemDocs.length,
-        userUploads: uploadFiles.length - systemDocs.length,
-        orphanedFiles: orphanedFiles.length
+        userUploads: userUploadFiles.length,
+        orphanedFiles: userUploadFiles.length,
       };
     } catch (error) {
       logger.error('Error getting storage stats:', error);
@@ -462,7 +581,8 @@ class EnhancedFileStorageService {
    */
   async verifyFileIntegrity(filename: string, expectedChecksum: string): Promise<boolean> {
     try {
-      const filePath = path.join(this.uploadPath, filename);
+  // Ensure local copy exists irrespective of provider
+  const filePath = await this.getLocalFilePath(filename);
       const actualChecksum = await this.calculateFileChecksum(filePath);
       return actualChecksum === expectedChecksum;
     } catch (error) {
@@ -530,7 +650,7 @@ class EnhancedFileStorageService {
    */
   async readFileContent(filename: string): Promise<string | null> {
     try {
-      const filePath = path.join(this.uploadPath, filename);
+  const filePath = await this.getLocalFilePath(filename);
       
       // Check if file exists
       const exists = await this.fileExists(filename);
@@ -562,7 +682,7 @@ class EnhancedFileStorageService {
       }
 
       // Read file content
-      if (mimetype.startsWith('text/') || mimetype === 'application/json' || mimetype === 'application/xml') {
+  if (mimetype.startsWith('text/') || mimetype === 'application/json' || mimetype === 'application/xml') {
         // Read as text directly
         const content = await fs.readFile(filePath, 'utf-8');
         return content;
@@ -585,7 +705,7 @@ class EnhancedFileStorageService {
    */
   async readFileContentLimited(filename: string, maxBytes: number = 200000): Promise<string | null> {
     try {
-      const filePath = path.join(this.uploadPath, filename);
+  const filePath = await this.getLocalFilePath(filename);
       
       // Check if file exists
       const exists = await this.fileExists(filename);
@@ -606,7 +726,7 @@ class EnhancedFileStorageService {
         return content + `\n\n[Content truncated - Full file size: ${this.formatFileSize(stats.size)}]`;
       } else {
         // Read full file if under limit
-        return await this.readFileContent(filename);
+  return await this.readFileContent(filename);
       }
     } catch (error) {
       logger.error(`Error reading limited file content for ${filename}:`, error);
@@ -673,6 +793,40 @@ class EnhancedFileStorageService {
     const i = Math.floor(Math.log(bytes) / Math.log(k));
     
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+  }
+
+  // GCS helpers
+  private getGCSFile(filename: string) {
+    if (!this.gcs || !this.gcsBucketName) {
+      throw new Error('GCS not configured');
+    }
+    return this.gcs.bucket(this.gcsBucketName).file(filename);
+  }
+
+  private async uploadToGCS(localPath: string, destFilename: string, contentType?: string) {
+    if (!this.gcs || !this.gcsBucketName) {
+      throw new Error('GCS not configured');
+    }
+    const bucket = this.gcs.bucket(this.gcsBucketName);
+    await bucket.upload(localPath, {
+      destination: destFilename,
+      metadata: {
+        contentType: contentType || mime.lookup(path.extname(destFilename)) || undefined,
+      },
+      validation: 'md5',
+    });
+    logger.info(`Uploaded to GCS: ${destFilename}`);
+  }
+
+  private async downloadFromGCS(filename: string, localPath: string) {
+    if (!this.gcs || !this.gcsBucketName) {
+      throw new Error('GCS not configured');
+    }
+    // Ensure directory exists
+    await fs.mkdir(path.dirname(localPath), { recursive: true });
+    const file = this.getGCSFile(filename);
+    await file.download({ destination: localPath });
+    logger.info(`Downloaded from GCS to cache: ${filename}`);
   }
 }
 

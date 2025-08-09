@@ -248,13 +248,13 @@ interface UserDocumentsSearchParams {
  * Create document sections for large documents
  */
 function createDocumentSections(content: string): {
-	sectionInfo: Array<{
+	sectionInfo: {
 		sectionIndex: number;
 		startChar: number;
 		endChar: number;
 		length: number;
 		preview: string;
-	}>;
+	}[];
 	totalSections: number;
 } {
 	const MAX_SECTION_SIZE = 100000; // 100k characters per section
@@ -380,27 +380,26 @@ function getDocumentSection(content: string, sectionIndex: number): {
 async function readRawDocumentContent(document: any, sectionIndex?: number): Promise<{ 
 	content: string; 
 	method: string; 
-	sections?: Array<any>;
+	sections?: any[];
 	totalSections?: number;
 	isLargeDocument?: boolean;
 	currentSection?: number;
 	error?: string;
 }> {
 	try {
-		// Get file path
-		const uploadDir = await fileStorage.getUploadDirectory();
-		const filePath = path.join(uploadDir, document.fileReference);
+		// Get file path (ensure local cache if remote storage)
+		const filePath = await fileStorage.getLocalFilePath(document.fileReference);
 		
-		// Check if file exists
-		try {
-			await fs.access(filePath, fs.constants.F_OK);
-		} catch (error) {
-			return {
-				content: '',
-				method: 'error',
-				error: `File not found: ${document.fileReference}`
-			};
-		}
+			// Check if file exists
+			try {
+				await fs.access(filePath, fs.constants.F_OK);
+			} catch (error) {
+				return {
+					content: '',
+					method: 'error',
+					error: `File not found: ${document.fileReference}`
+				};
+			}
 
 		const fileExtension = path.extname(filePath).toLowerCase();
 		let content = '';
@@ -1009,7 +1008,7 @@ async function handleGetDocumentContent(
 	// Extract the requested chunk
 	const startPos = currentChunk * maxChars;
 	const endPos = Math.min(startPos + maxChars, documentContent.length);
-	let chunkContent = documentContent.substring(startPos, endPos);
+	const chunkContent = documentContent.substring(startPos, endPos);
 
 	// Apply content formatting
 	let formattedContent = chunkContent;
@@ -1731,8 +1730,9 @@ function extractDocumentSections(content: string): any[] {
 	const lines = content.split('\n');
 	let currentSection: any = null;
 	
-	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i].trim();
+	let i = 0;
+	for (const rawLine of lines) {
+		const line = rawLine.trim();
 		
 		// Check if line looks like a header
 		if (line.match(/^[A-Z][A-Z\s]{2,}:?$/) || line.match(/^\d+\.\s+[A-Z]/)) {
@@ -1751,6 +1751,7 @@ function extractDocumentSections(content: string): any[] {
 		} else if (currentSection && line.length > 0) {
 			currentSection.content += (currentSection.content ? '\n' : '') + line;
 		}
+		i++;
 	}
 	
 	// Add final section

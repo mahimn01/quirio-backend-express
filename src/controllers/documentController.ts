@@ -221,7 +221,7 @@ const documentController = {
 
 			console.log(`Found ${documents.length} documents for realtor`);
 
-			// Process documents to add URLs and verify files exist
+	    // Process documents to add URLs and verify files exist
 			const processedDocuments: ProcessedDocument[] = await Promise.all(
 				documents.map(async (document) => {
 					const docJson = document.toJSON() as ProcessedDocument;
@@ -231,24 +231,8 @@ const documentController = {
 						document.fileReference,
 					);
 
-					// Verify file exists
-					try {
-						// Get upload directory from fileStorage safely
-						const uploadDir =
-							await fileStorage.getUploadDirectory();
-						const filePath = path.join(
-							uploadDir,
-							document.fileReference,
-						);
-
-						await fs.promises.access(filePath, fs.constants.F_OK);
-						docJson.fileExists = true;
-					} catch (error) {
-						console.warn(
-							`File not found for document ${document.id}: ${document.fileReference}`,
-						);
-						docJson.fileExists = false;
-					}
+		    // Verify file exists (provider agnostic)
+		    docJson.fileExists = await fileStorage.fileExists(document.fileReference);
 
 					return docJson;
 				}),
@@ -306,20 +290,7 @@ const documentController = {
 			}
 
 			// Verify the file actually exists
-			let fileExists = true;
-			try {
-				// Get upload directory from fileStorage safely
-				const uploadDir = await fileStorage.getUploadDirectory();
-				const filePath = path.join(uploadDir, document.fileReference);
-				await fs.promises.access(filePath, fs.constants.F_OK);
-			} catch (fileError) {
-				console.warn(
-					`File not found for document ${document.id}: ${document.fileReference}`,
-				);
-				fileExists = false;
-				// File doesn't exist - you could handle this by deleting the document record
-				// For now, we'll just return the document metadata with a warning
-			}
+			const fileExists = await fileStorage.fileExists(document.fileReference);
 
 			const fileUrl = await fileStorage.getFileUrl(
 				document.fileReference,
@@ -561,15 +532,10 @@ const documentController = {
 			}
 
 			// Get the file path
-			const uploadDir = await fileStorage.getUploadDirectory();
-			const filePath = path.join(uploadDir, document.fileReference);
-			console.log(`Attempting to serve file: ${filePath}`);
-
-			// Check if file exists on disk
-			try {
-				await fs.promises.access(filePath, fs.constants.F_OK);
-			} catch (error) {
-				console.error(`File not found on disk: ${filePath}`);
+			// Check file exists via storage provider
+			const exists = await fileStorage.fileExists(document.fileReference);
+			if (!exists) {
+				console.error(`File not found in storage: ${document.fileReference}`);
 				res.status(404).json({ error: 'File not found on server' });
 				return;
 			}
@@ -600,11 +566,11 @@ const documentController = {
 			res.setHeader('Pragma', 'no-cache');
 			res.setHeader('Expires', '0');
 
-			// Stream the file directly
-			const fileStream = fs.createReadStream(filePath);
+			// Stream the file directly from storage
+			const fileStream = fileStorage.openReadStream(document.fileReference);
 
 			// Handle errors during streaming
-			fileStream.on('error', (err) => {
+			(fileStream as any).on('error', (err: unknown) => {
 				console.error(
 					`Error streaming file ${document.fileReference}:`,
 					err,
@@ -857,16 +823,10 @@ const documentController = {
 				return;
 			}
 
-			// Get the file path
-			const uploadDir = await fileStorage.getUploadDirectory();
-			const filePath = path.join(uploadDir, document.fileReference);
-			console.log(`Attempting to serve file: ${filePath}`);
-
-			// Check if file exists on disk
-			try {
-				await fs.promises.access(filePath, fs.constants.F_OK);
-			} catch (error) {
-				console.error(`File not found on disk: ${filePath}`);
+			// Check file exists via storage provider
+			const exists = await fileStorage.fileExists(document.fileReference);
+			if (!exists) {
+				console.error(`File not found in storage: ${document.fileReference}`);
 				res.status(404).json({ error: 'File not found on server' });
 				return;
 			}
@@ -892,14 +852,16 @@ const documentController = {
 			res.setHeader('Cache-Control', 'public, max-age=3600');
 			res.setHeader('X-Content-Type-Options', 'nosniff');
 
-			// Get file stats for content length
-			const stats = await fs.promises.stat(filePath);
-			res.setHeader('Content-Length', stats.size);
+			// Get file info for content length
+			const info = await fileStorage.getFileInfo(document.fileReference);
+			if (info?.size) {
+				res.setHeader('Content-Length', info.size);
+			}
 
 			// Stream the file
-			const fileStream = fs.createReadStream(filePath);
+			const fileStream = fileStorage.openReadStream(document.fileReference);
 
-			fileStream.on('error', (err) => {
+			(fileStream as any).on('error', (err: unknown) => {
 				console.error(
 					`Error streaming file ${document.fileReference}:`,
 					err,
@@ -960,24 +922,8 @@ const documentController = {
 						document.fileReference,
 					);
 
-					// Verify file exists
-					try {
-						// Get upload directory from fileStorage safely
-						const uploadDir =
-							await fileStorage.getUploadDirectory();
-						const filePath = path.join(
-							uploadDir,
-							document.fileReference,
-						);
-
-						await fs.promises.access(filePath, fs.constants.F_OK);
-						docJson.fileExists = true;
-					} catch (error) {
-						console.warn(
-							`File not found for document ${document.id}: ${document.fileReference}`,
-						);
-						docJson.fileExists = false;
-					}
+					// Verify file exists via storage provider
+					docJson.fileExists = await fileStorage.fileExists(document.fileReference);
 
 					return docJson;
 				}),

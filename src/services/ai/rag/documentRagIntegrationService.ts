@@ -93,18 +93,17 @@ class DocumentRagIntegrationService {
 	/**
 	 * Get the correct file path for a document (handles both system docs and regular uploads)
 	 */
-	private async getDocumentFilePath(document: Document | SystemDocument): Promise<string> {
+		private async getDocumentFilePath(document: Document | SystemDocument): Promise<string> {
 		// Check if this is a system document
 		const isSystemDocument = 'isSystemDocument' in document ? document.isSystemDocument : false;
 		
 		if (isSystemDocument && !document.fileReference.includes('/')) {
 			// System document with relative path
 			return path.join(this.systemDocumentsDirectory, document.fileReference);
-		} else {
-			// User upload with UUID filename or absolute path
-			const uploadDir = await fileStorage.getUploadDirectory();
-			return path.join(uploadDir, document.fileReference);
-		}
+			} else {
+				// User upload (ensure local cache if using remote storage)
+				return await fileStorage.getLocalFilePath(document.fileReference);
+			}
 	}
 
 	/**
@@ -199,8 +198,7 @@ class DocumentRagIntegrationService {
 			logger.info(`Processing regular document ${document.id} for RAG`);
 
 			// Get file path using the correct FileStorage method
-			const uploadDir = await fileStorage.getUploadDirectory();
-			const filePath = path.join(uploadDir, document.fileReference);
+			const filePath = await this.getDocumentFilePath(document);
 
 			// Create metadata for RAG
 			const metadata: DocumentMetadata = {
