@@ -92,6 +92,7 @@ RUN apt-get purge -y --auto-remove python3 python3-distutils make g++ build-esse
 RUN chown -R appuser:appgroup /app
 
 COPY --from=builder --chown=appuser:appgroup /usr/src/app/dist ./dist
+COPY --from=builder --chown=appuser:appgroup /usr/src/app/src/assets ./dist/assets
 COPY --chown=appuser:appgroup swagger.json /app/swagger.json
 COPY --chown=appuser:appgroup .env.example /app/.env.example
 COPY --from=builder --chown=appuser:appgroup /usr/src/app/wait-for-it.sh /usr/local/bin/wait-for-it.sh

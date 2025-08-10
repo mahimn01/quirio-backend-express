@@ -13,8 +13,7 @@ export interface EmailTemplateData {
 export class MJMLEmailTemplates {
     private static renderMJML(mjmlContent: string): string {
         const result = mjml2html(mjmlContent, {
-            validationLevel: 'soft',
-            minify: true
+            validationLevel: 'soft'
         });
         
         if (result.errors && result.errors.length > 0) {
@@ -49,7 +48,7 @@ export class MJMLEmailTemplates {
                     <mj-column>
                         <!-- Logo Section -->
                         <mj-image 
-                            src="${EmailLogoService.getMultiFallbackLogo('60px', '60px', 'Quirio')}" 
+                            src="cid:quirio-logo" 
                             alt="Quirio" 
                             width="60px" 
                             padding="40px 0 30px 0"
@@ -222,7 +221,7 @@ export class MJMLEmailTemplates {
                     <mj-column>
                         <!-- Logo Section -->
                         <mj-image 
-                            src="${EmailLogoService.getMultiFallbackLogo('60px', '60px', 'Quirio')}" 
+                            src="cid:quirio-logo" 
                             alt="Quirio" 
                             width="60px" 
                             padding="40px 0 30px 0"
@@ -295,7 +294,7 @@ export class MJMLEmailTemplates {
                     <mj-column>
                         <!-- Logo Section -->
                         <mj-image 
-                            src="${EmailLogoService.getMultiFallbackLogo('60px', '60px', 'Quirio')}" 
+                            src="cid:quirio-logo" 
                             alt="Quirio" 
                             width="60px" 
                             padding="40px 0 30px 0"
@@ -377,7 +376,7 @@ export class MJMLEmailTemplates {
                     <mj-column>
                         <!-- Logo Section -->
                         <mj-image 
-                            src="${EmailLogoService.getMultiFallbackLogo('60px', '60px', 'Quirio')}" 
+                            src="cid:quirio-logo" 
                             alt="Quirio" 
                             width="60px" 
                             padding="40px 0 30px 0"
@@ -423,7 +422,7 @@ export class MJMLEmailTemplates {
                         <mj-section padding="0 30px 35px 30px">
                             <mj-column background-color="#f8f9fa" border-radius="8px" padding="20px">
                                 <mj-image 
-                                    src="${data.qrCodeUrl}" 
+                                    src="cid:twofa-qr-code" 
                                     alt="2FA QR Code" 
                                     width="180px"
                                     border-radius="6px"

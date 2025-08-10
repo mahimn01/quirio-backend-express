@@ -1,6 +1,8 @@
 import nodemailer, { Transporter } from 'nodemailer';
+import type Mail from 'nodemailer/lib/mailer';
 import environment from '../config/environment';
 import { MJMLEmailTemplates } from '../templates/mjmlEmailTemplates';
+import { EmailLogoService } from '../templates/emailLogoService';
 
 interface User {
 	fullName: string;
@@ -27,13 +29,19 @@ class EmailService {
 		subject: string,
 		text: string,
 		html: string,
+	attachments: Mail.Attachment[] = [],
 	): Promise<nodemailer.SentMessageInfo> {
-		const mailOptions = {
+		const logoAttachment = EmailLogoService.getLogoAttachment();
+	const mailOptions: Mail.Options = {
 			from: environment.EMAIL_USER,
 			to,
 			subject,
 			text,
 			html,
+			attachments: [
+				...(logoAttachment ? [logoAttachment] : []),
+				...attachments,
+			],
 		};
 
 		try {
@@ -54,7 +62,7 @@ class EmailService {
 			email: user.email
 		});
 
-		return this.sendEmail(user.email, subject, text, html);
+	return this.sendEmail(user.email, subject, text, html);
 	}
 
 	async sendPasswordResetEmail(
@@ -70,7 +78,7 @@ class EmailService {
 			resetLink
 		});
 
-		return this.sendEmail(user.email, subject, text, html);
+	return this.sendEmail(user.email, subject, text, html);
 	}
 
 	async sendVerificationEmail(
@@ -102,8 +110,9 @@ class EmailService {
 			twoFASecret,
 			qrCodeUrl
 		});
-
-		return this.sendEmail(user.email, subject, text, html);
+		// Build a CID attachment for the QR code to maximize deliverability
+		const qrAttachment = EmailLogoService.getQrAttachmentFromDataUrl(qrCodeUrl);
+		return this.sendEmail(user.email, subject, text, html, qrAttachment ? [qrAttachment] : []);
 	}
 }
 
