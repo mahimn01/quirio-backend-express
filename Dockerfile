@@ -93,6 +93,9 @@ RUN chown -R appuser:appgroup /app
 
 COPY --from=builder --chown=appuser:appgroup /usr/src/app/dist ./dist
 COPY --from=builder --chown=appuser:appgroup /usr/src/app/src/assets ./dist/assets
+# Include sequelize CLI config and migrations for runtime migration job
+COPY --from=builder --chown=appuser:appgroup /usr/src/app/src/config/config.js ./src/config/config.js
+COPY --from=builder --chown=appuser:appgroup /usr/src/app/src/migrations ./src/migrations
 COPY --chown=appuser:appgroup swagger.json /app/swagger.json
 COPY --chown=appuser:appgroup .env.example /app/.env.example
 COPY --from=builder --chown=appuser:appgroup /usr/src/app/wait-for-it.sh /usr/local/bin/wait-for-it.sh

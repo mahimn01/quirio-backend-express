@@ -10,6 +10,8 @@ import { ClientSuggestedHomes } from './clientSuggestedHomes.model';
 import { Chat, initChatModel } from './chat.model';
 import { Message, MessageStatus, initMessageModel } from './message.model';
 import { SystemDocument } from './systemDocument.model';
+import { Feedback } from './feedback.model';
+import { SupportRequest } from './supportRequest.model';
 
 const env = process.env.NODE_ENV || 'development';
 console.log('Current NODE_ENV:', env);
@@ -27,7 +29,9 @@ const sequelize = new Sequelize({
     Document, 
     ClientSuggestedHomes, 
     Settings,
-    SystemDocument 
+  SystemDocument,
+  Feedback,
+  SupportRequest
   ],
 });
 
@@ -75,6 +79,8 @@ const db = {
   ClientSuggestedHomes,
   MessageStatus,
   SystemDocument,
+  Feedback,
+  SupportRequest,
 };
 
 export type DbType = typeof db;

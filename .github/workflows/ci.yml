@@ -274,6 +274,25 @@ jobs:
         
         echo "Deploying with image: ${IMAGE_URI}"
         
+        echo "Applying DB migrations job..."
+        # Prepare migration Job with the same image tag used for deploy
+        cp k8s-simple/migration-job-sequelize.yaml k8s-simple/migration-job-temp.yaml
+        sed -i "s|sha-placeholder|sha-${COMMIT_SHA}|g" k8s-simple/migration-job-temp.yaml
+        kubectl apply -f k8s-simple/migration-job-temp.yaml
+        
+        echo "Waiting for migrations to complete..."
+        # Wait for Job completion and show logs for visibility
+        kubectl wait --for=condition=complete job/quirio-backend-migrations --timeout=300s || {
+          echo "Migration job failed or timed out. Showing logs:";
+          kubectl logs job/quirio-backend-migrations --all-containers=true --tail=200;
+          exit 1;
+        }
+        kubectl logs job/quirio-backend-migrations --all-containers=true --tail=200 || true
+        
+        echo "Cleaning up migration job..."
+        kubectl delete job/quirio-backend-migrations --ignore-not-found=true
+        rm k8s-simple/migration-job-temp.yaml
+
         # Create a temporary deployment file with the correct image tag
         cp k8s-simple/deployment-complete.yaml k8s-simple/deployment-temp.yaml
         sed -i "s|sha-placeholder|sha-${COMMIT_SHA}|g" k8s-simple/deployment-temp.yaml

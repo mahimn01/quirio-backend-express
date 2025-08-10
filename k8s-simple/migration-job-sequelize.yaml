@@ -1,0 +1,108 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: quirio-backend-migrations
+  labels:
+    app: quirio-backend
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      serviceAccountName: quirio-backend
+      containers:
+        - name: migration-runner
+          image: us-central1-docker.pkg.dev/quirio/quirio/quirio-backend-express:sha-placeholder
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-lc"]
+          args:
+            - |
+              echo "Waiting for Cloud SQL Proxy on 127.0.0.1:5432..."
+              node -e "
+              const net = require('net');
+              (async () => {
+                for (let i = 1; i <= 60; i++) {
+                  try {
+                    await new Promise((resolve, reject) => {
+                      const s = new net.Socket();
+                      s.setTimeout(3000);
+                      s.connect(5432, '127.0.0.1', () => { s.destroy(); resolve(); });
+                      s.on('error', reject);
+                      s.on('timeout', () => { s.destroy(); reject(new Error('timeout')); });
+                    });
+                    console.log('Proxy ready');
+                    process.exit(0);
+                  } catch (e) {
+                    console.log(`Waiting (${i}/60)`);
+                    await new Promise(r => setTimeout(r, 2000));
+                  }
+                }
+                console.error('Cloud SQL Proxy not ready in time');
+                process.exit(1);
+              })();
+              "
+
+              echo "Installing sequelize-cli..."
+              npm install --no-save sequelize-cli@^6.6.3
+
+              echo "Running migrations (sequelize-cli db:migrate)..."
+              # Use explicit config and migrations path copied into image under /app/src
+              npx sequelize-cli db:migrate \
+                --config src/config/config.js \
+                --migrations-path src/migrations
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: DB_HOST
+              value: "127.0.0.1"
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: quirio-backend-secrets
+                  key: DB_NAME
+            - name: DB_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: quirio-backend-secrets
+                  key: DB_USERNAME
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: quirio-backend-secrets
+                  key: DB_PASSWORD
+            - name: DB_DIALECT
+              value: postgres
+            - name: DB_SSL
+              valueFrom:
+                secretKeyRef:
+                  name: quirio-backend-secrets
+                  key: DB_SSL
+            - name: DB_SSL_REJECT_UNAUTHORIZED
+              valueFrom:
+                secretKeyRef:
+                  name: quirio-backend-secrets
+                  key: DB_SSL_REJECT_UNAUTHORIZED
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+        - name: cloud-sql-proxy
+          image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.8.0
+          args:
+            - "--structured-logs"
+            - "--port=5432"
+            - "PROJECT_ID:REGION:INSTANCE"
+          securityContext:
+            runAsNonRoot: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+  backoffLimit: 1

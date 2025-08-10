@@ -184,7 +184,9 @@ export default class App {
 				'chats',
 				'messages',
 				'system_documents',
-				'client_suggested_homes'
+				'client_suggested_homes',
+				'feedback',
+				'support_requests'
 			];
 
 			const results = await db.sequelize.query<{ table_name: string }>(

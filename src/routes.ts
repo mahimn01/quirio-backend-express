@@ -42,6 +42,8 @@ import userValidators from './validators/userValidators';
 import systemDocumentsController from './controllers/systemDocumentsController';
 import { adminOnly, isUserAdmin } from './middleware/adminAuth'; // Add this import
 import chatController from './controllers/chatController'; // Add this import
+import { createFeedback, createSupportRequest } from './controllers/feedbackController';
+import feedbackValidators from './validators/feedbackValidators';
 
 // NEW IMPORTS for status checker and health monitoring
 // import SystemDocumentStatusChecker from './services/systemDocumentStatusChecker'; // DISABLED: Legacy system replaced by enterprise cloud system
@@ -1594,6 +1596,17 @@ export default function registerRoutes(): Router {
 		);
 
 		router.use('/v1/chats', chatRouter);
+
+		// Feedback & Support routes
+		const feedbackRouter = Router();
+		feedbackRouter.use(auth);
+		feedbackRouter.post('/', validate(feedbackValidators.createFeedbackSchema), createFeedback);
+		router.use('/v1/feedback', feedbackRouter);
+
+		const supportRouter = Router();
+		supportRouter.use(auth);
+		supportRouter.post('/', validate(feedbackValidators.createSupportSchema), createSupportRequest);
+		router.use('/v1/support', supportRouter);
 
 		// Register Routes for Settings
 		// Register settings routes
