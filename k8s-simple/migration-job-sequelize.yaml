@@ -14,25 +14,40 @@ spec:
         - name: migration-runner
           image: us-central1-docker.pkg.dev/quirio/quirio/quirio-backend-express:sha-placeholder
           imagePullPolicy: IfNotPresent
-          command: ["/bin/sh", "-lc"]
+          command: ["/bin/bash", "-lc"]
           args:
             - |
               set -euo pipefail
               echo "Starting Cloud SQL Proxy..."
               cloud-sql-proxy --structured-logs --port=5432 PROJECT_ID:REGION:INSTANCE &
               PROXY_PID=$!
-              cleanup() { echo "Stopping Cloud SQL Proxy (PID: $PROXY_PID)"; kill "$PROXY_PID" 2>/dev/null || true; }
+              cleanup() { 
+                echo "Stopping Cloud SQL Proxy (PID: $PROXY_PID)"; 
+                kill "$PROXY_PID" 2>/dev/null || true; 
+                wait "$PROXY_PID" 2>/dev/null || true;
+              }
               trap cleanup EXIT
 
               echo "Waiting for Cloud SQL Proxy on 127.0.0.1:5432..."
-              node -e "const net=require('net');(async function(){for(let i=1;i<=60;i++){try{await new Promise((resolve,reject)=>{const s=new net.Socket();s.setTimeout(3000);s.connect(5432,'127.0.0.1',()=>{s.destroy();resolve();});s.on('error',reject);s.on('timeout',()=>{s.destroy();reject(new Error('timeout'));});});console.log('Proxy ready');process.exit(0);}catch(e){console.log('Waiting ('+i+'/60)');await new Promise(r=>setTimeout(r,2000));}}console.error('Cloud SQL Proxy not ready in time');process.exit(1);})();"
+              node -e "const net=require('net');(async function(){for(let i=1;i<=60;i++){try{await new Promise((resolve,reject)=>{const s=new net.Socket();s.setTimeout(3000);s.connect(5432,'127.0.0.1',()=>{s.destroy();resolve();});s.on('error',reject);s.on('timeout',()=>{s.destroy();reject(new Error('timeout'));});});console.log('Proxy ready');break;}catch(e){console.log('Waiting ('+i+'/60)');await new Promise(r=>setTimeout(r,2000));if(i===60){console.error('Cloud SQL Proxy not ready in time');process.exit(1);}}}console.log('Cloud SQL Proxy connection verified');})();"
 
               echo "Running migrations (sequelize db:migrate)..."
+              MIGRATION_RESULT=0
               sequelize db:migrate \
                 --config src/config/config.js \
-                --migrations-path src/migrations
+                --migrations-path src/migrations || MIGRATION_RESULT=$?
 
-              echo "Migrations complete. Exiting."
+              if [ $MIGRATION_RESULT -eq 0 ]; then
+                echo "✅ Migrations completed successfully!"
+              else
+                echo "❌ Migration failed with exit code: $MIGRATION_RESULT"
+                cleanup
+                exit $MIGRATION_RESULT
+              fi
+
+              echo "🎉 Migration job finished. Cleaning up..."
+              cleanup
+              echo "🏁 Migration job exiting cleanly."
               exit 0
           env:
             - name: NODE_ENV
