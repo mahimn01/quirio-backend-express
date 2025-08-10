@@ -67,6 +67,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     g++ \
     build-essential \
     postgresql-client \
+    curl \
+    ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /app/logs && chown -R appuser:appgroup /app/logs
@@ -74,6 +76,12 @@ RUN mkdir -p /app/uploads && chown -R appuser:appgroup /app/uploads
 
 # Install sequelize-cli globally for migration jobs (no network/npm writes at runtime)
 RUN npm install -g --no-audit --no-fund sequelize-cli@^6.6.3
+
+# Install Cloud SQL Proxy v2 binary for running migrations with local proxy
+ARG CLOUD_SQL_PROXY_VERSION=2.8.0
+RUN curl -fsSL -o /usr/local/bin/cloud-sql-proxy \
+    https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v${CLOUD_SQL_PROXY_VERSION}/cloud-sql-proxy.linux.amd64 \
+    && chmod +x /usr/local/bin/cloud-sql-proxy
 
 # Copy package.json and package-lock.json from the builder stage explicitly
 COPY --from=builder --chown=appuser:appgroup /usr/src/app/package.json /app/package.json
@@ -89,7 +97,7 @@ RUN npm prune --omit=dev && npm cache clean --force
 
 # Clean up build tools to reduce image size
 # keep postgresql-client installed for backups
-RUN apt-get purge -y --auto-remove python3 python3-distutils make g++ build-essential && \
+RUN apt-get purge -y --auto-remove python3 python3-distutils make g++ build-essential curl && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
