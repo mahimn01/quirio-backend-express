@@ -472,52 +472,53 @@ export default function registerRoutes(): Router {
 		const filesRouter = Router();
 
 		/**
-		 * GET /files/download/:filename
-		 * Serve files for download
+		 * ENTERPRISE SOLUTION: GET /files/download/:fileReference
+		 * Serve files for download - supports both legacy filenames and content-hash references
 		 */
 		filesRouter.get(
-			'/download/:filename',
+			'/download/:fileReference',
 			async (req: Request, res: Response) => {
 				try {
-					const { filename } = req.params;
+					const { fileReference } = req.params;
 
-					// Security: validate filename
+					// Security: validate file reference (more flexible for content hashes)
 					if (
-						filename.includes('..') ||
-						filename.includes('/') ||
-						filename.includes('\\')
+						fileReference.includes('..') ||
+						(fileReference.includes('/') && !fileReference.startsWith('system-documents/')) ||
+						fileReference.includes('\\')
 					) {
 						return res
 							.status(400)
-							.json({ error: 'Invalid filename' });
+							.json({ error: 'Invalid file reference' });
 					}
 
-					// Check if file exists (provider agnostic)
-					const fileExists = await fileStorage.fileExists(filename);
+					// Check if file exists (supports content-hash resolution)
+					const fileExists = await fileStorage.fileExists(fileReference);
 					if (!fileExists) {
+						logger.debug(`File not found: ${fileReference.substring(0, 12)}...`);
 						return res
 							.status(404)
 							.json({ error: 'File not found' });
 					}
 
-					// Get file info for proper headers
-					const fileInfo = await fileStorage.getFileInfo(filename);
+					// Get file info for proper headers (supports content-hash resolution)
+					const fileInfo = await fileStorage.getFileInfo(fileReference);
 					if (!fileInfo) {
 						return res
 							.status(404)
 							.json({ error: 'File information not available' });
 					}
 
-					// Set proper headers
+					// Set proper headers - use actual filename from resolved path
 					res.setHeader('Content-Type', fileInfo.mimetype);
 					res.setHeader('Content-Length', fileInfo.size);
 					res.setHeader(
 						'Content-Disposition',
-						`attachment; filename="${filename}"`,
+						`attachment; filename="${fileInfo.filename}"`, // Use resolved filename
 					);
 
-					// Stream the file via storage provider
-					const fileStream = fileStorage.openReadStream(filename) as any;
+					// Stream the file via storage provider (supports content-hash resolution)
+					const fileStream = await fileStorage.openReadStream(fileReference);
 					fileStream.pipe(res);
 				} catch (error) {
 					logger.error('Error serving file:', error);
@@ -541,6 +542,11 @@ export default function registerRoutes(): Router {
 		systemDocumentRouter.get(
 			'/stats',
 			systemDocumentsController.getSystemDocumentsStats,
+		);
+		// CRITICAL FIX: Add system health monitoring endpoint
+		systemDocumentRouter.get(
+			'/health',
+			systemDocumentsController.getSystemHealth,
 		);
 		systemDocumentRouter.get(
 			'/:documentId',

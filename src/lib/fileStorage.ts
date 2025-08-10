@@ -35,8 +35,54 @@ interface FileValidationResult {
 }
 
 /**
+ * CRITICAL FIX: Circuit breaker for GCS operations
+ */
+interface CircuitBreakerState {
+  failures: number;
+  lastFailure: number;
+  state: 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+}
+
+/**
+ * CRITICAL FIX: Rate limiter for GCS operations
+ */
+class RateLimiter {
+  private requests: number = 0;
+  private windowStart: number = Date.now();
+  private readonly maxRequests: number;
+  private readonly windowMs: number;
+
+  constructor(maxRequests: number, windowMs: number) {
+    this.maxRequests = maxRequests;
+    this.windowMs = windowMs;
+  }
+
+  async checkLimit(): Promise<boolean> {
+    const now = Date.now();
+    
+    // Reset window if needed
+    if (now - this.windowStart >= this.windowMs) {
+      this.requests = 0;
+      this.windowStart = now;
+    }
+
+    if (this.requests >= this.maxRequests) {
+      // Wait for next window
+      const waitTime = this.windowMs - (now - this.windowStart);
+      if (waitTime > 0) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(waitTime, 1000)));
+        return this.checkLimit();
+      }
+    }
+
+    this.requests++;
+    return true;
+  }
+}
+
+/**
  * Enhanced File Storage Service with Database Integration
- * Handles both user uploads and system documents with proper tracking
+ * CRITICAL FIX: Added circuit breaker and rate limiting to prevent memory exhaustion
  */
 class EnhancedFileStorageService {
   private storageProvider: string;
@@ -50,6 +96,16 @@ class EnhancedFileStorageService {
   private gcs?: Storage;
   private gcsBucketName?: string;
   private systemDocsBucketName?: string;
+  
+  // CRITICAL FIX: Circuit breaker and rate limiting
+  private circuitBreaker: CircuitBreakerState = {
+    failures: 0,
+    lastFailure: 0,
+    state: 'CLOSED'
+  };
+  private rateLimiter = new RateLimiter(50, 60000); // 50 requests per minute
+  private readonly maxFailures = 10;
+  private readonly timeout = 30000; // 30 seconds
 
   constructor() {
     this.storageProvider = environment.FILE_STORAGE_PROVIDER || 'local';
@@ -303,50 +359,98 @@ class EnhancedFileStorageService {
   }
 
   /**
-   * Check if file exists
+   * CRITICAL FIX: Check if file exists with circuit breaker, rate limiting, and enterprise content-hash resolution
    */
-  async fileExists(filename: string): Promise<boolean> {
+  async fileExists(fileReference: string): Promise<boolean> {
     try {
       if (this.storageProvider === 'gcs') {
-        const file = this.getGCSFile(filename);
+        // Check circuit breaker state
+        if (this.circuitBreaker.state === 'OPEN') {
+          const timeSinceLastFailure = Date.now() - this.circuitBreaker.lastFailure;
+          if (timeSinceLastFailure < this.timeout) {
+            logger.debug(`Circuit breaker OPEN for GCS operations, failing fast for: ${fileReference}`);
+            return false; // Fail fast
+          } else {
+            this.circuitBreaker.state = 'HALF_OPEN';
+            logger.info('Circuit breaker moved to HALF_OPEN state');
+          }
+        }
+
+        // Apply rate limiting
+        await this.rateLimiter.checkLimit();
+
+        // ENTERPRISE SOLUTION: Resolve content hash to actual GCS file path
+        const actualFilePath = await this.resolveFileReference(fileReference);
+        if (!actualFilePath) {
+          logger.debug(`Could not resolve file reference to GCS path: ${fileReference}`);
+          return false;
+        }
+
+        const file = this.getGCSFile(actualFilePath);
         const [exists] = await file.exists();
+        
+        // Success - reset circuit breaker if needed
+        if (this.circuitBreaker.state === 'HALF_OPEN') {
+          this.circuitBreaker.state = 'CLOSED';
+          this.circuitBreaker.failures = 0;
+          logger.info('Circuit breaker reset to CLOSED state');
+        }
+        
         return exists;
       } else {
-        const filePath = path.join(this.uploadPath, filename);
+        const filePath = path.join(this.uploadPath, fileReference);
         await fs.access(filePath, fsSync.constants.F_OK);
         return true;
       }
     } catch (error) {
+      // Handle circuit breaker failure tracking
+      if (this.storageProvider === 'gcs') {
+        this.circuitBreaker.failures++;
+        this.circuitBreaker.lastFailure = Date.now();
+        
+        if (this.circuitBreaker.failures >= this.maxFailures) {
+          this.circuitBreaker.state = 'OPEN';
+          logger.warn(`Circuit breaker OPENED due to ${this.circuitBreaker.failures} consecutive failures`);
+        }
+      }
+      
       return false;
     }
   }
 
   /**
-   * Get file information
+   * ENTERPRISE SOLUTION: Get file information with content-hash resolution
    */
-  async getFileInfo(filename: string): Promise<FileInfo | null> {
+  async getFileInfo(fileReference: string): Promise<FileInfo | null> {
     try {
       if (this.storageProvider === 'gcs') {
-        const file = this.getGCSFile(filename);
+        // Resolve content hash to actual GCS file path
+        const actualFilePath = await this.resolveFileReference(fileReference);
+        if (!actualFilePath) {
+          logger.debug(`Could not resolve file reference to GCS path: ${fileReference}`);
+          return null;
+        }
+
+        const file = this.getGCSFile(actualFilePath);
         const [metadata] = await file.getMetadata();
-  const size = parseInt(String(metadata.size ?? '0'), 10);
-        const mimetype = metadata.contentType || (mime.lookup(path.extname(filename)) || 'application/octet-stream');
+        const size = parseInt(String(metadata.size ?? '0'), 10);
+        const mimetype = metadata.contentType || (mime.lookup(path.extname(actualFilePath)) || 'application/octet-stream');
         return {
-          filename,
-          path: filename,
+          filename: path.basename(actualFilePath),
+          path: actualFilePath,
           mimetype: String(mimetype),
           size,
           checksum: metadata.md5Hash || undefined,
         };
       } else {
-        const filePath = path.join(this.uploadPath, filename);
+        const filePath = path.join(this.uploadPath, fileReference);
         const stats = await fs.stat(filePath);
         const checksum = await this.calculateFileChecksum(filePath);
-        const extension = path.extname(filename).toLowerCase();
+        const extension = path.extname(fileReference).toLowerCase();
         const mimetype = mime.lookup(extension) || 'application/octet-stream';
 
         return {
-          filename,
+          filename: path.basename(fileReference),
           path: filePath,
           mimetype,
           size: stats.size,
@@ -354,7 +458,7 @@ class EnhancedFileStorageService {
         };
       }
     } catch (error) {
-      logger.error(`Error getting file info for ${filename}:`, error);
+      logger.error(`Error getting file info for ${fileReference}:`, error);
       return null;
     }
   }
@@ -444,23 +548,21 @@ class EnhancedFileStorageService {
   }
 
   /**
-   * Create a readable stream for a file regardless of provider
-   * For system documents using filename-only, this will need enhancement
+   * ENTERPRISE SOLUTION: Create a readable stream with content-hash resolution
+   * This method now supports both legacy paths and modern content-hash references
    */
-  openReadStream(filename: string): NodeJS.ReadableStream {
+  async openReadStream(fileReference: string): Promise<NodeJS.ReadableStream> {
     if (this.storageProvider === 'gcs') {
-      // For system documents stored as filename-only, we need to resolve to cloud path
-      if (this.isSystemDocumentFilename(filename)) {
-        // This is a system document filename - need to resolve to actual cloud path
-        // For now, try the filename directly and let it fail gracefully
-        logger.warn(`⚠️ System document filename needs cloud path resolution: ${filename}`);
+      // Resolve content hash to actual GCS file path
+      const actualFilePath = await this.resolveFileReference(fileReference);
+      if (!actualFilePath) {
+        throw new Error(`Could not resolve file reference to GCS path: ${fileReference.substring(0, 12)}...`);
       }
       
-      // Stream directly from GCS
-      const file = this.getGCSFile(filename);
+      const file = this.getGCSFile(actualFilePath);
       return file.createReadStream();
     } else {
-      const localPath = path.join(this.uploadPath, filename);
+      const localPath = path.join(this.uploadPath, fileReference);
       return fsSync.createReadStream(localPath);
     }
   }
@@ -866,6 +968,96 @@ class EnhancedFileStorageService {
       throw new Error('GCS not configured');
     }
     return this.gcs.bucket(bucketName).file(cleanFilename);
+  }
+
+  /**
+   * CRITICAL FIX: Get circuit breaker status for monitoring
+   */
+  public getCircuitBreakerStatus(): CircuitBreakerState {
+    return { ...this.circuitBreaker };
+  }
+
+  /**
+   * CRITICAL FIX: Reset circuit breaker manually if needed
+   */
+  public resetCircuitBreaker(): void {
+    this.circuitBreaker = {
+      failures: 0,
+      lastFailure: 0,
+      state: 'CLOSED'
+    };
+    logger.info('Circuit breaker manually reset');
+  }
+
+  /**
+   * ENTERPRISE SOLUTION: Resolve file reference (content hash or path) to actual GCS file path
+   * This maintains the content-hash approach while providing proper file access
+   */
+  private async resolveFileReference(fileReference: string): Promise<string | null> {
+    try {
+      // If it's already a path, use it directly
+      if (fileReference.includes('/') || fileReference.includes('.')) {
+        return fileReference;
+      }
+
+      // It's a content hash - resolve to actual file path using enterprise service
+      const { enterpriseCloudSystemDocumentService } = await import('../services/enterpriseCloudSystemDocumentService');
+      
+      const document = await enterpriseCloudSystemDocumentService.getDocumentByContentHash(fileReference);
+      
+      if (document && document.metadata && document.metadata.cloudPath) {
+        logger.debug(`✅ Resolved content hash ${fileReference.substring(0, 12)}... → ${document.metadata.cloudPath}`);
+        return document.metadata.cloudPath;
+      }
+      
+      // Fallback: Try to find by legacy filename lookup
+      const legacyPath = await this.findLegacyDocumentPath(fileReference);
+      if (legacyPath) {
+        logger.debug(`⚠️ Resolved via legacy lookup ${fileReference.substring(0, 12)}... → ${legacyPath}`);
+        return legacyPath;
+      }
+      
+      logger.warn(`❌ Could not resolve file reference: ${fileReference.substring(0, 12)}...`);
+      return null;
+      
+    } catch (error) {
+      logger.error(`Error resolving file reference ${fileReference.substring(0, 12)}...:`, error);
+      return null;
+    }
+  }
+
+  /**
+   * ENTERPRISE FALLBACK: Legacy document path resolution for migration period
+   */
+  private async findLegacyDocumentPath(fileReference: string): Promise<string | null> {
+    try {
+      // Check if we have any system document with this content hash in a different field
+      // This is for the migration period where some references might be inconsistent
+      const SystemDocument = (await import('../models/systemDocument.model')).default;
+      const { Op } = await import('sequelize');
+      
+      const document = await SystemDocument.findOne({
+        where: {
+          [Op.or]: [
+            { 'metadata.checksum': fileReference },
+            { 'metadata.etag': fileReference },
+            { 'metadata.md5Hash': fileReference },
+            { fileReference: fileReference },
+            { 'metadata.contentHash': fileReference }
+          ],
+          isSystemDocument: true
+        }
+      });
+      
+      if (document && document.metadata && document.metadata.cloudPath) {
+        return document.metadata.cloudPath;
+      }
+      
+      return null;
+    } catch (error) {
+      logger.debug(`Legacy lookup failed for ${fileReference}:`, error);
+      return null;
+    }
   }
 
   private getBucketAndFilename(filename: string): { bucketName: string; cleanFilename: string } {

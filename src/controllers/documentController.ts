@@ -567,7 +567,7 @@ const documentController = {
 			res.setHeader('Expires', '0');
 
 			// Stream the file directly from storage
-			const fileStream = fileStorage.openReadStream(document.fileReference);
+			const fileStream = await fileStorage.openReadStream(document.fileReference);
 
 			// Handle errors during streaming
 			(fileStream as any).on('error', (err: unknown) => {
@@ -859,7 +859,7 @@ const documentController = {
 			}
 
 			// Stream the file
-			const fileStream = fileStorage.openReadStream(document.fileReference);
+			const fileStream = await fileStorage.openReadStream(document.fileReference);
 
 			(fileStream as any).on('error', (err: unknown) => {
 				console.error(

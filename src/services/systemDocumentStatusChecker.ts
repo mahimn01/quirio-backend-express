@@ -52,7 +52,7 @@ class SystemDocumentStatusChecker {
 	}
 
 	/**
-	 * Start the automatic status checker
+	 * CRITICAL FIX: Start the automatic status checker with safer scheduling
 	 */
 	public start(): void {
 		if (this.isRunning) {
@@ -60,9 +60,9 @@ class SystemDocumentStatusChecker {
 			return;
 		}
 
-		// Run every 6 hours: '0 */6 * * *'
-		// For testing, you can use '*/2 * * * *' (every 2 minutes)
-		this.cronJob = cron.schedule('0 */6 * * *', async () => {
+		// CRITICAL FIX: Run every 12 hours instead of 6 to reduce load
+		// Also disable immediate startup check to prevent memory issues on startup
+		this.cronJob = cron.schedule('0 */12 * * *', async () => {
 			await this.performScheduledStatusCheck();
 		}, {
 			timezone: 'UTC',
@@ -71,12 +71,19 @@ class SystemDocumentStatusChecker {
 		this.cronJob.start();
 		this.isRunning = true;
 
-		logger.info('Automatic status checker started - will run every 6 hours');
+		logger.info('Automatic status checker started - will run every 12 hours');
 
-		// Perform initial check after 30 seconds
-		setTimeout(() => {
-			this.performScheduledStatusCheck();
-		}, 30000);
+		// CRITICAL FIX: Delay initial check by 5 minutes and only if not in production startup
+		// to prevent overwhelming the system during deployment
+		const isProductionStartup = process.env.NODE_ENV === 'production' && process.uptime() < 60;
+		if (!isProductionStartup) {
+			setTimeout(() => {
+				logger.info('Performing delayed initial status check...');
+				this.performScheduledStatusCheck();
+			}, 300000); // 5 minutes delay
+		} else {
+			logger.info('Skipping initial status check during production startup');
+		}
 	}
 
 	/**
@@ -147,27 +154,47 @@ class SystemDocumentStatusChecker {
 	}
 
 	/**
-	 * Clean up duplicate documents
+	 * CRITICAL FIX: Clean up duplicate documents with batching to prevent memory issues
 	 */
 	public async cleanupDuplicateDocuments(): Promise<number> {
 		try {
-			logger.info('Starting duplicate cleanup...');
+			logger.info('Starting duplicate cleanup with batching...');
 
-			// Find documents with the same title and similar content
-			const allDocs = await SystemDocument.findAll({
-				where: { isSystemDocument: true },
-				order: [['createdDate', 'ASC']] // Keep the oldest one
-			});
-
-			// Group by title and sourceFile
+			// CRITICAL FIX: Use pagination to avoid loading all documents
+			const batchSize = 100;
+			let offset = 0;
+			let hasMore = true;
 			const groupedDocs = new Map<string, SystemDocument[]>();
-			
-			for (const doc of allDocs) {
-				const key = `${doc.title}_${doc.metadata.sourceFile || 'unknown'}`;
-				if (!groupedDocs.has(key)) {
-					groupedDocs.set(key, []);
+
+			while (hasMore) {
+				const batch = await SystemDocument.findAll({
+					where: { isSystemDocument: true },
+					order: [['createdDate', 'ASC']], // Keep the oldest one
+					limit: batchSize,
+					offset: offset
+				});
+
+				if (batch.length === 0) {
+					hasMore = false;
+					continue;
 				}
-				groupedDocs.get(key)!.push(doc);
+
+				// Group by title and sourceFile
+				for (const doc of batch) {
+					const key = `${doc.title}_${doc.metadata.sourceFile || 'unknown'}`;
+					if (!groupedDocs.has(key)) {
+						groupedDocs.set(key, []);
+					}
+					groupedDocs.get(key)!.push(doc);
+				}
+
+				offset += batchSize;
+				hasMore = batch.length === batchSize;
+
+				// Force garbage collection between batches
+				if (global.gc) {
+					global.gc();
+				}
 			}
 
 			let duplicatesRemoved = 0;
@@ -183,10 +210,13 @@ class SystemDocumentStatusChecker {
 
 					for (const duplicate of toRemove) {
 						try {
-							// Try to delete the file if it exists
-							const fileExists = await fileStorage.fileExists(duplicate.fileReference);
-							if (fileExists) {
+							// CRITICAL FIX: Skip expensive file existence check during cleanup
+							// Just attempt deletion and handle errors gracefully
+							try {
 								await fileStorage.deleteFile(duplicate.fileReference, false);
+							} catch (deleteError) {
+								// File might not exist, that's OK
+								logger.debug(`File deletion failed (safe to ignore): ${duplicate.fileReference}`);
 							}
 
 							// Remove from database
@@ -326,46 +356,81 @@ class SystemDocumentStatusChecker {
 	}
 
 	/**
-	 * Perform status check on all system documents
+	 * CRITICAL FIX: Perform batched status check to prevent memory exhaustion
 	 */
 	private async performSystemStatusCheck(): Promise<StatusCheckResult[]> {
 		const results: StatusCheckResult[] = [];
 
 		try {
-			const documents = await SystemDocument.findAll({
-				where: { 
-					isSystemDocument: true,
-					// Only check documents that aren't manually set to deprecated
-					status: {
-						[Op.not]: 'deprecated'
+			// CRITICAL FIX: Use pagination to avoid loading all documents at once
+			const batchSize = 20; // Process 20 documents at a time
+			let offset = 0;
+			let hasMore = true;
+
+			while (hasMore) {
+				const documents = await SystemDocument.findAll({
+					where: { 
+						isSystemDocument: true,
+						// Only check documents that aren't manually set to deprecated
+						status: {
+							[Op.not]: 'deprecated'
+						}
+					},
+					limit: batchSize,
+					offset: offset,
+					order: [['lastHealthCheck', 'ASC']] // Check oldest first
+				});
+
+				if (documents.length === 0) {
+					hasMore = false;
+					continue;
+				}
+
+				// CRITICAL FIX: Process documents sequentially to prevent GCS overload
+				for (const doc of documents) {
+					try {
+						const result = await this.checkDocumentStatus(doc);
+						results.push(result);
+
+						// Update document if status changed
+						if (result.previousStatus !== result.newStatus) {
+							await this.updateDocumentStatus(doc, result.newStatus, result.issues);
+						}
+
+						// CRITICAL FIX: Add delay between checks to prevent GCS rate limiting
+						await new Promise(resolve => setTimeout(resolve, 50)); // 50ms delay
+
+					} catch (error) {
+						logger.error(`Error checking status for document ${doc.documentId}:`, error);
+						results.push({
+							documentId: doc.documentId,
+							previousStatus: doc.status,
+							newStatus: 'offline',
+							isFileAccessible: false,
+							fileExists: false,
+							issues: [`Status check failed: ${error}`],
+							lastChecked: new Date()
+						});
 					}
 				}
-			});
 
-			for (const doc of documents) {
-				try {
-					const result = await this.checkDocumentStatus(doc);
-					results.push(result);
+				offset += batchSize;
+				hasMore = documents.length === batchSize;
 
-					// Update document if status changed
-					if (result.previousStatus !== result.newStatus) {
-						await this.updateDocumentStatus(doc, result.newStatus, result.issues);
-					}
-
-				} catch (error) {
-					logger.error(`Error checking status for document ${doc.documentId}:`, error);
-					results.push({
-						documentId: doc.documentId,
-						previousStatus: doc.status,
-						newStatus: 'offline',
-						isFileAccessible: false,
-						fileExists: false,
-						issues: [`Status check failed: ${error}`],
-						lastChecked: new Date()
-					});
+				// CRITICAL FIX: Force garbage collection between batches
+				if (global.gc) {
+					global.gc();
 				}
+
+				// Add delay between batches
+				if (hasMore) {
+					await new Promise(resolve => setTimeout(resolve, 200)); // 200ms delay
+				}
+
+				logger.info(`Processed batch of ${documents.length} documents, total so far: ${results.length}`);
 			}
 
+			logger.info(`Status check completed for ${results.length} documents`);
 			return results;
 
 		} catch (error) {

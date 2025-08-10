@@ -344,24 +344,60 @@ class DocumentRagIntegrationService {
 	}
 
 	/**
-	 * Reprocess all system documents for RAG
+	 * CRITICAL FIX: Reprocess all system documents for RAG with batching
 	 */
 	async reprocessAllSystemDocuments(): Promise<void> {
 		try {
-			logger.info('Starting reprocessing of all system documents for RAG');
+			logger.info('Starting batched reprocessing of system documents for RAG');
 
-			const systemDocuments = await SystemDocument.findAll({
-				where: { 
-					isRagEnabled: true,
-					isSystemDocument: true 
+			// CRITICAL FIX: Use pagination to avoid loading all documents at once
+			const batchSize = 50;
+			let offset = 0;
+			let hasMore = true;
+			let totalQueued = 0;
+
+			while (hasMore) {
+				const systemDocuments = await SystemDocument.findAll({
+					where: { 
+						isRagEnabled: true,
+						isSystemDocument: true 
+					},
+					limit: batchSize,
+					offset: offset,
+					order: [['createdDate', 'ASC']]
+				});
+
+				if (systemDocuments.length === 0) {
+					hasMore = false;
+					continue;
 				}
-			});
 
-			for (const doc of systemDocuments) {
-				await this.queueDocumentForRagProcessing(doc.id);
+				// Queue documents with delay to prevent overwhelming the system
+				for (const doc of systemDocuments) {
+					await this.queueDocumentForRagProcessing(doc.id);
+					totalQueued++;
+					
+					// Add small delay between queueing
+					await new Promise(resolve => setTimeout(resolve, 10));
+				}
+
+				offset += batchSize;
+				hasMore = systemDocuments.length === batchSize;
+
+				// Force garbage collection between batches
+				if (global.gc) {
+					global.gc();
+				}
+
+				// Add delay between batches
+				if (hasMore) {
+					await new Promise(resolve => setTimeout(resolve, 1000)); // 1 second delay
+				}
+
+				logger.info(`Processed batch of ${systemDocuments.length} documents, total queued: ${totalQueued}`);
 			}
 
-			logger.info(`Queued ${systemDocuments.length} system documents for RAG reprocessing`);
+			logger.info(`Queued ${totalQueued} system documents for RAG reprocessing`);
 
 		} catch (error) {
 			logger.error('Error reprocessing all system documents:', error);
@@ -984,15 +1020,14 @@ class DocumentRagIntegrationService {
 	}
 
 	/**
-	 * Check and repair RAG integration for existing documents
-	 * Useful for maintenance and ensuring consistency
+	 * CRITICAL FIX: Check and repair RAG integration with batching to prevent memory exhaustion
 	 */
 	async repairRagIntegration(): Promise<{
 		processed: number;
 		removed: number;
 		failed: number;
 	}> {
-		logger.info('Starting RAG integration repair process');
+		logger.info('Starting batched RAG integration repair process');
 
 		const stats = {
 			processed: 0,
@@ -1001,44 +1036,71 @@ class DocumentRagIntegrationService {
 		};
 
 		try {
-			// Fetch all documents
-			const documents = await Document.findAll();
-			logger.info(
-				`Found ${documents.length} documents to check for RAG integration`,
-			);
+			// CRITICAL FIX: Use pagination to avoid loading all documents at once
+			const batchSize = 100;
+			let offset = 0;
+			let hasMore = true;
+			let totalProcessed = 0;
 
-			for (const document of documents) {
-				try {
-					if (document.isRagEnabled) {
-						// Check if document needs processing
-						const needsProcessing =
-							!document.ragMetadata?.ragDocumentId ||
-							document.ragMetadata?.ragProcessingStatus ===
-								'failed';
+			while (hasMore) {
+				const documents = await Document.findAll({
+					limit: batchSize,
+					offset: offset,
+					order: [['createdAt', 'ASC']]
+				});
 
-						if (needsProcessing) {
-							await this.queueDocumentForRagProcessing(
-								document.id,
-							);
-							logger.info(
-								`Queued document ${document.id} for RAG processing repair`,
-							);
-							stats.processed++;
+				if (documents.length === 0) {
+					hasMore = false;
+					continue;
+				}
+
+				totalProcessed += documents.length;
+				logger.info(`Processing batch of ${documents.length} documents, total processed: ${totalProcessed}`);
+
+				for (const document of documents) {
+					try {
+						if (document.isRagEnabled) {
+							// Check if document needs processing
+							const needsProcessing =
+								!document.ragMetadata?.ragDocumentId ||
+								document.ragMetadata?.ragProcessingStatus ===
+									'failed';
+
+							if (needsProcessing) {
+								await this.queueDocumentForRagProcessing(
+									document.id,
+								);
+								stats.processed++;
+							}
+						} else if (document.ragMetadata?.ragDocumentId) {
+							// Document has RAG ID but is not RAG-enabled, needs removal
+							await this.queueDocumentForRagRemoval(document.id);
+							stats.removed++;
 						}
-					} else if (document.ragMetadata?.ragDocumentId) {
-						// Document has RAG ID but is not RAG-enabled, needs removal
-						await this.queueDocumentForRagRemoval(document.id);
-						logger.info(
-							`Queued document ${document.id} for RAG removal repair`,
+
+						// Add small delay between documents to prevent overwhelming
+						await new Promise(resolve => setTimeout(resolve, 5));
+
+					} catch (error) {
+						logger.error(
+							`Error repairing RAG integration for document ${document.id}:`,
+							error,
 						);
-						stats.removed++;
+						stats.failed++;
 					}
-				} catch (error) {
-					logger.error(
-						`Error repairing RAG integration for document ${document.id}:`,
-						error,
-					);
-					stats.failed++;
+				}
+
+				offset += batchSize;
+				hasMore = documents.length === batchSize;
+
+				// Force garbage collection between batches
+				if (global.gc) {
+					global.gc();
+				}
+
+				// Add delay between batches
+				if (hasMore) {
+					await new Promise(resolve => setTimeout(resolve, 500)); // 500ms delay
 				}
 			}
 
