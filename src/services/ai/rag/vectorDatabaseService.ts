@@ -471,10 +471,11 @@ class VectorDatabaseService {
 		const collection = await this.client.getCollection(this.collectionName);
 
 		// Convert to our Collection interface
+		// FIXED: Qdrant returns points_count, not vectors_count
 		return {
 			name: this.collectionName, // Use our known collection name instead
-			vectors_count: collection.vectors_count ?? undefined, // Convert null to undefined
-			points_count: collection.points_count ?? undefined, // Convert null to undefined
+			vectors_count: collection.points_count ?? collection.vectors_count ?? undefined,
+			points_count: collection.points_count ?? undefined,
 			status: collection.status,
 		};
 	}
@@ -497,6 +498,17 @@ class VectorDatabaseService {
 				return 0;
 			}
 		}
+
+	/**
+	 * PUBLIC GETTERS: For external script access
+	 */
+	public getClient(): QdrantClient {
+		return this.client;
+	}
+
+	public getCollectionName(): string {
+		return this.collectionName;
+	}
 
 	/**
 	 * Enhanced filter creation with intelligent TREC form separation and form-type prioritization

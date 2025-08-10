@@ -12,6 +12,7 @@ import { Message, MessageStatus, initMessageModel } from './message.model';
 import { SystemDocument } from './systemDocument.model';
 import { Feedback } from './feedback.model';
 import { SupportRequest } from './supportRequest.model';
+import { RagProcessingQueue } from './ragProcessingQueue.model';
 
 const env = process.env.NODE_ENV || 'development';
 console.log('Current NODE_ENV:', env);
@@ -29,9 +30,10 @@ const sequelize = new Sequelize({
     Document, 
     ClientSuggestedHomes, 
     Settings,
-  SystemDocument,
-  Feedback,
-  SupportRequest
+    SystemDocument,
+    Feedback,
+    SupportRequest,
+    RagProcessingQueue
   ],
 });
 
@@ -81,6 +83,7 @@ const db = {
   SystemDocument,
   Feedback,
   SupportRequest,
+  RagProcessingQueue,
 };
 
 export type DbType = typeof db;

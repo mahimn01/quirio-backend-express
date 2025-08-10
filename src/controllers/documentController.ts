@@ -9,7 +9,7 @@ import {
 	AccessPermissions,
 } from '../models/document.model';
 import { Op, QueryTypes } from 'sequelize';
-import documentRagIntegrationService from '../services/ai/rag/documentRagIntegrationService';
+import documentRagIntegrationService from '../services/ai/rag/documentRagIntegrationService-v2';
 
 // Extended document interface for processed results
 interface ProcessedDocument extends DocumentAttributes {

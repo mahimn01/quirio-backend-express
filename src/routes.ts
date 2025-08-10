@@ -15,7 +15,7 @@ import rateLimitController from './controllers/rateLimitController';
 import emailTestController from './controllers/emailTestController';
 import assetController from './controllers/assetController';
 import { createHandler } from './utils/routeHandler';
-import documentRagIntegrationService from './services/ai/rag/documentRagIntegrationService';
+import documentRagIntegrationService from './services/ai/rag/documentRagIntegrationService-v2';
 import enterpriseDocumentsRouter from './routes/enterpriseDocuments';
 
 // Import middleware

@@ -580,26 +580,51 @@ export class EnterpriseCloudSystemDocumentService {
                 systemDoc = upserted as any;
             }
             
-            // Process with vector database for RAG capabilities via integration service when enabled
+            // CRITICAL FIX: Queue for RAG processing WITHOUT blocking
             if (textContent && textContent.length > 100) {
                 try {
                     const ragEnabled = process.env.RAG_ENABLED !== 'false';
                     if (ragEnabled) {
-                        const ragService = (await import('./ai/rag/documentRagIntegrationService')).default;
-                        await ragService.queueDocumentForRagProcessing((systemDoc as any).id);
+                        // FIXED: Use new V2 service with non-blocking queue
+                        const ragService = (await import('./ai/rag/documentRagIntegrationService-v2')).default;
+                        
+                        // NON-BLOCKING: Queue with status tracking
+                        ragService.queueDocumentForRagProcessing((systemDoc as any).id)
+                            .then(async () => {
+                                logger.info(`✅ Successfully queued system document ${(systemDoc as any).id} for RAG processing`);
+                                // Update status to queued only after successful queueing
+                                try {
+                                    await (systemDoc as any).update({ ragProcessingStatus: 'queued' });
+                                } catch (updateError) {
+                                    logger.warn(`Failed to update status to queued for ${(systemDoc as any).id}:`, updateError);
+                                }
+                            })
+                            .catch(async (error) => {
+                                logger.warn(`⚠️ Failed to queue system document ${(systemDoc as any).id} for RAG processing:`, error);
+                                // Update status to failed if queueing fails
+                                try {
+                                    await (systemDoc as any).update({ ragProcessingStatus: 'failed' });
+                                } catch (updateError) {
+                                    logger.warn(`Failed to update status to failed for ${(systemDoc as any).id}:`, updateError);
+                                }
+                            });
+                        
+                        logger.info(`📋 Attempting to queue system document ${(systemDoc as any).id} for background RAG processing`);
                     } else {
-                        await this.processDocumentForRAG(systemDoc, textContent, metadata);
+                        logger.info('RAG is disabled; skipping vector processing');
                     }
                 } catch (e) {
-                    logger.warn('Failed to enqueue system doc into RAG; falling back to local deferred vector path');
-                    await this.processDocumentForRAG(systemDoc, textContent, metadata);
+                    logger.warn('Failed to access RAG service; skipping vector processing', e);
                 }
             }
             
-            // Update processing status
-            await (systemDoc as any).update({
-                ragProcessingStatus: 'completed'
-            });
+            // Update processing status for non-RAG cases only
+            if (!textContent || textContent.length <= 100) {
+                await (systemDoc as any).update({
+                    ragProcessingStatus: 'completed'
+                });
+            }
+            // NOTE: RAG-enabled documents get status updated in the promise handlers above
             
         } catch (error) {
             // Update failed status

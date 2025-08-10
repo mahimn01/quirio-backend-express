@@ -40,7 +40,8 @@ class DocumentProcessingService {
 	private chunkingConfig: ChunkingConfig;
 	private metadataEnhancementEnabled: boolean;
 	private llamaParse?: LlamaParseReader;
-	private llamaParseApiKey: string;
+	private llamaApiKeys: string[];
+	private currentKeyIndex: number;
 	private fallbackToPdfJs: boolean;
 	private fallbackToBasicParsing: boolean;
 
@@ -54,19 +55,21 @@ class DocumentProcessingService {
 		// Initialize API clients
 		this.openai = new OpenAI({ apiKey: openaiApiKey });
 
-		// LlamaParse configuration
-		this.llamaParseApiKey = process.env.LLAMA_CLOUD_API_KEY || '';
-		if (!this.llamaParseApiKey) {
-			logger.warn('LLAMA_CLOUD_API_KEY not found, LlamaParse will not be available');
-		}
+		// LlamaParse configuration with multiple API keys for rotation
+		this.llamaApiKeys = [
+			process.env.LLAMA_CLOUD_API_KEY_1 || process.env.LLAMA_CLOUD_API_KEY || '',
+			process.env.LLAMA_CLOUD_API_KEY_2 || '',
+			process.env.LLAMA_CLOUD_API_KEY_3 || ''
+		].filter(key => key.length > 0); // Remove empty keys
 		
-		// Initialize LlamaParse if API key is available
-		if (this.llamaParseApiKey) {
-			this.llamaParse = new LlamaParseReader({
-				apiKey: this.llamaParseApiKey,
-				resultType: "text", // "text" or "markdown"
-				verbose: false,
-			});
+		this.currentKeyIndex = 0;
+		
+		if (this.llamaApiKeys.length === 0) {
+			logger.warn('No LLAMA_CLOUD_API_KEY found, LlamaParse will not be available');
+		} else {
+			logger.info(`LlamaParse configured with ${this.llamaApiKeys.length} API key(s)`);
+			// Initialize with first key
+			this.initializeLlamaParseWithCurrentKey();
 		}
 		
 		this.fallbackToPdfJs = process.env.FALLBACK_TO_PDFJS !== 'false';
@@ -92,11 +95,81 @@ class DocumentProcessingService {
 			`Metadata enhancement: ${this.metadataEnhancementEnabled ? 'enabled' : 'disabled'}`,
 		);
 		logger.info(
-			`LlamaParse: ${this.llamaParseApiKey ? 'configured' : 'not configured'}`,
+			`LlamaParse: ${this.llamaApiKeys.length > 0 ? `configured with ${this.llamaApiKeys.length} key(s)` : 'not configured'}`,
 		);
 		logger.info(
 			`Fallbacks: PDF.js=${this.fallbackToPdfJs ? 'enabled' : 'disabled'}, Basic=${this.fallbackToBasicParsing ? 'enabled' : 'disabled'}`,
 		);
+	}
+
+	/**
+	 * Initialize LlamaParse with current API key
+	 */
+	private initializeLlamaParseWithCurrentKey(): void {
+		if (this.llamaApiKeys.length === 0) {
+			return;
+		}
+
+		const currentKey = this.llamaApiKeys[this.currentKeyIndex];
+		this.llamaParse = new LlamaParseReader({
+			apiKey: currentKey,
+			resultType: "text", // "text" or "markdown"
+			verbose: false,
+		});
+
+		logger.debug(`Initialized LlamaParse with key ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length}`);
+	}
+
+	/**
+	 * Rotate to the next API key when current one fails
+	 */
+	private rotateApiKey(): boolean {
+		if (this.llamaApiKeys.length <= 1) {
+			logger.warn('No additional LlamaParse API keys available for rotation');
+			return false;
+		}
+
+		this.currentKeyIndex = (this.currentKeyIndex + 1) % this.llamaApiKeys.length;
+		logger.warn(`Rotating to LlamaParse API key ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length}`);
+		
+		this.initializeLlamaParseWithCurrentKey();
+		return true;
+	}
+
+	/**
+	 * Attempt LlamaParse with key rotation on failure
+	 */
+	private async attemptLlamaParseWithRotation(filePath: string): Promise<{ text: string; metadata: any }> {
+		let lastError: Error | null = null;
+		const originalKeyIndex = this.currentKeyIndex;
+		
+		// Try all available keys
+		for (let attempts = 0; attempts < this.llamaApiKeys.length; attempts++) {
+			try {
+				logger.info(`Attempting LlamaParse with key ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length}`);
+				return await this.extractWithLlamaParseInternal(filePath);
+			} catch (error) {
+				lastError = error instanceof Error ? error : new Error(String(error));
+				logger.warn(`LlamaParse failed with key ${this.currentKeyIndex + 1}: ${lastError.message}`);
+				
+				// Check if it's a rate limit or auth error (try next key)
+				const errorMessage = lastError.message.toLowerCase();
+				if (errorMessage.includes('rate limit') || errorMessage.includes('unauthorized') || errorMessage.includes('quota')) {
+					if (!this.rotateApiKey()) {
+						break; // No more keys to try
+					}
+				} else {
+					// Non-auth error, don't rotate keys
+					break;
+				}
+			}
+		}
+		
+		// Reset to original key index if all failed
+		this.currentKeyIndex = originalKeyIndex;
+		this.initializeLlamaParseWithCurrentKey();
+		
+		throw lastError || new Error('All LlamaParse API keys failed');
 	}
 
 	/**
@@ -227,11 +300,22 @@ class DocumentProcessingService {
 	}
 
 	/**
-	 * Extract text from a file using LlamaParse
+	 * Extract text from a file using LlamaParse with API key rotation
 	 * @param filePath Path to the file
 	 * @returns Extracted text and metadata
 	 */
 	private async extractWithLlamaParse(
+		filePath: string,
+	): Promise<{ text: string; metadata: any }> {
+		return await this.attemptLlamaParseWithRotation(filePath);
+	}
+
+	/**
+	 * Internal LlamaParse extraction method (single attempt)
+	 * @param filePath Path to the file
+	 * @returns Extracted text and metadata
+	 */
+	private async extractWithLlamaParseInternal(
 		filePath: string,
 	): Promise<{ text: string; metadata: any }> {
 		try {
@@ -245,7 +329,7 @@ class DocumentProcessingService {
 			logger.debug(`LlamaParse request details:
 	  - File: ${filename}
 	  - File Size: ${fileStats.size} bytes
-	  - Using API Key: ${this.llamaParseApiKey ? 'Yes' : 'No'}`);
+	  - Current API Key: ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length}`);
 
 			// Use LlamaParse to extract text from the document
 			const documents = await this.llamaParse!.loadData(filePath);

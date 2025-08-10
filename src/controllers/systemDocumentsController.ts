@@ -11,7 +11,7 @@ import path from 'path';
 import * as crypto from 'crypto';
 import * as fsPromises from 'fs/promises';
 import { Op } from 'sequelize';
-import documentRagIntegrationService from '../services/ai/rag/documentRagIntegrationService';
+import documentRagIntegrationService from '../services/ai/rag/documentRagIntegrationService-v2';
 import logger from '../lib/logger';
 import * as mime from 'mime-types';
 
