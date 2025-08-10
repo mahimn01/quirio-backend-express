@@ -313,7 +313,8 @@ jobs:
         echo "Verifying deployment configuration..."
         kubectl get deployment quirio-backend-app -o jsonpath='{.spec.template.spec.containers[0].image}'
         echo ""
-        kubectl get deployment quirio-backend-app -o json | jq '.spec.template.spec.containers[0].env[] | select(.name | contains("GCP_PROJECT_ID", "SYSTEM_DOCS"))'
+  # Show a subset of env vars related to GCP project and system docs for quick verification
+  kubectl get deployment quirio-backend-app -o json | jq '.spec.template.spec.containers[0].env[] | select(.name | test("GCP_PROJECT_ID|SYSTEM_DOCS"))'
         
     - name: Post-deployment automation
       run: |
