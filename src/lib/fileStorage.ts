@@ -49,6 +49,7 @@ class EnhancedFileStorageService {
   // GCS specific
   private gcs?: Storage;
   private gcsBucketName?: string;
+  private systemDocsBucketName?: string;
 
   constructor() {
     this.storageProvider = environment.FILE_STORAGE_PROVIDER || 'local';
@@ -80,8 +81,10 @@ class EnhancedFileStorageService {
       this.gcs = new Storage({
         projectId: process.env.GCP_PROJECT_ID || undefined,
       });
-      this.gcsBucketName = process.env.GCS_BUCKET_USER_UPLOADS || process.env.SYSTEM_DOCS_BUCKET || 'quirio-user-uploads';
-      logger.info(`FileStorage using GCS bucket: ${this.gcsBucketName}`);
+      // Separate buckets for user uploads and system documents
+      this.gcsBucketName = process.env.GCS_BUCKET_USER_UPLOADS || 'quirio-user-uploads';
+      this.systemDocsBucketName = process.env.SYSTEM_DOCS_BUCKET || 'quirio-system-documents';
+      logger.info(`FileStorage using GCS buckets - User uploads: ${this.gcsBucketName}, System docs: ${this.systemDocsBucketName}`);
     }
 
     this.initializeDirectories();
@@ -797,36 +800,57 @@ class EnhancedFileStorageService {
 
   // GCS helpers
   private getGCSFile(filename: string) {
-    if (!this.gcs || !this.gcsBucketName) {
+    const { bucketName, cleanFilename } = this.getBucketAndFilename(filename);
+    if (!this.gcs || !bucketName) {
       throw new Error('GCS not configured');
     }
-    return this.gcs.bucket(this.gcsBucketName).file(filename);
+    return this.gcs.bucket(bucketName).file(cleanFilename);
+  }
+
+  private getBucketAndFilename(filename: string): { bucketName: string; cleanFilename: string } {
+    // Check if this is a system document (starts with system-documents/)
+    if (filename.startsWith('system-documents/')) {
+      // Strip the system-documents/ prefix and use system docs bucket
+      const cleanFilename = filename.replace(/^system-documents\//, '');
+      return {
+        bucketName: this.systemDocsBucketName || 'quirio-system-documents',
+        cleanFilename
+      };
+    } else {
+      // Regular user upload - use user uploads bucket
+      return {
+        bucketName: this.gcsBucketName || 'quirio-user-uploads',
+        cleanFilename: filename
+      };
+    }
   }
 
   private async uploadToGCS(localPath: string, destFilename: string, contentType?: string) {
-    if (!this.gcs || !this.gcsBucketName) {
+    const { bucketName, cleanFilename } = this.getBucketAndFilename(destFilename);
+    if (!this.gcs || !bucketName) {
       throw new Error('GCS not configured');
     }
-    const bucket = this.gcs.bucket(this.gcsBucketName);
+    const bucket = this.gcs.bucket(bucketName);
     await bucket.upload(localPath, {
-      destination: destFilename,
+      destination: cleanFilename,
       metadata: {
-        contentType: contentType || mime.lookup(path.extname(destFilename)) || undefined,
+        contentType: contentType || mime.lookup(path.extname(cleanFilename)) || undefined,
       },
       validation: 'md5',
     });
-    logger.info(`Uploaded to GCS: ${destFilename}`);
+    logger.info(`Uploaded to GCS: ${bucketName}/${cleanFilename}`);
   }
 
   private async downloadFromGCS(filename: string, localPath: string) {
-    if (!this.gcs || !this.gcsBucketName) {
+    const { bucketName, cleanFilename } = this.getBucketAndFilename(filename);
+    if (!this.gcs || !bucketName) {
       throw new Error('GCS not configured');
     }
     // Ensure directory exists
     await fs.mkdir(path.dirname(localPath), { recursive: true });
     const file = this.getGCSFile(filename);
     await file.download({ destination: localPath });
-    logger.info(`Downloaded from GCS to cache: ${filename}`);
+    logger.info(`Downloaded from GCS to cache: ${bucketName}/${cleanFilename} -> ${localPath}`);
   }
 }
 
