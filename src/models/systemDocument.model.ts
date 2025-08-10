@@ -38,6 +38,21 @@ export interface SystemDocumentMetadata {
 		reasoning: string;
 		method: string;
 	};
+	// PERFECT SOLUTION: Content-based identification fields
+	contentHash?: string; // Primary identifier (etag/md5Hash)
+	etag?: string; // GCS etag for change detection
+	md5Hash?: string; // GCS MD5 hash
+	generation?: string; // GCS generation for versioning
+	filename?: string; // Current filename
+	cloudPath?: string; // Current GCS path
+	originalPath?: string; // Path when first discovered
+	processingMode?: string; // 'content-based' or 'legacy'
+	firstProcessed?: string; // ISO date string
+	pathHistory?: string[]; // Track path changes
+	previousPath?: string; // Previous path for moved files
+	lastLocationUpdate?: string; // ISO date string
+	failureReason?: string; // For failed processing
+	failureTimestamp?: string; // ISO date string
 }
 
 export interface UptimeStats {

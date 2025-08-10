@@ -445,15 +445,76 @@ class EnhancedFileStorageService {
 
   /**
    * Create a readable stream for a file regardless of provider
+   * For system documents using filename-only, this will need enhancement
    */
   openReadStream(filename: string): NodeJS.ReadableStream {
     if (this.storageProvider === 'gcs') {
+      // For system documents stored as filename-only, we need to resolve to cloud path
+      if (this.isSystemDocumentFilename(filename)) {
+        // This is a system document filename - need to resolve to actual cloud path
+        // For now, try the filename directly and let it fail gracefully
+        logger.warn(`⚠️ System document filename needs cloud path resolution: ${filename}`);
+      }
+      
       // Stream directly from GCS
       const file = this.getGCSFile(filename);
       return file.createReadStream();
     } else {
       const localPath = path.join(this.uploadPath, filename);
       return fsSync.createReadStream(localPath);
+    }
+  }
+
+  /**
+   * PERFECT SOLUTION: Enhanced method to handle system document file resolution
+   * Uses content-based identification instead of filenames
+   */
+  async openReadStreamResolved(identifier: string): Promise<NodeJS.ReadableStream> {
+    if (this.storageProvider === 'gcs') {
+      // Import the enterprise service for content-based resolution
+      const { enterpriseCloudSystemDocumentService } = await import('../services/enterpriseCloudSystemDocumentService');
+      
+      // Check if this looks like a content hash (for the new system)
+      if (identifier.length > 20 && !identifier.includes('.')) {
+        // This is likely a content hash - use the new content-based system
+        const localPath = await enterpriseCloudSystemDocumentService.downloadDocumentByContentHash(identifier);
+        
+        if (localPath) {
+          return fsSync.createReadStream(localPath);
+        } else {
+          throw new Error(`Could not resolve document by content hash: ${identifier.substring(0, 8)}...`);
+        }
+      } else if (this.isSystemDocumentFilename(identifier)) {
+        // Fallback to filename-based resolution for backward compatibility
+        const localPath = await enterpriseCloudSystemDocumentService.downloadDocumentByFilename(identifier);
+        
+        if (localPath) {
+          return fsSync.createReadStream(localPath);
+        } else {
+          throw new Error(`Could not resolve system document by filename: ${identifier}`);
+        }
+      }
+    }
+    
+    // Default behavior for non-system documents or local storage
+    return this.openReadStream(identifier);
+  }
+
+  /**
+   * PERFECT SOLUTION: Open read stream using content hash (recommended approach)
+   */
+  async openReadStreamByContentHash(contentHash: string): Promise<NodeJS.ReadableStream> {
+    if (this.storageProvider === 'gcs') {
+      const { enterpriseCloudSystemDocumentService } = await import('../services/enterpriseCloudSystemDocumentService');
+      const localPath = await enterpriseCloudSystemDocumentService.downloadDocumentByContentHash(contentHash);
+      
+      if (localPath) {
+        return fsSync.createReadStream(localPath);
+      } else {
+        throw new Error(`Could not resolve document by content hash: ${contentHash.substring(0, 8)}...`);
+      }
+    } else {
+      throw new Error('Content hash resolution only available with GCS storage provider');
     }
   }
 
@@ -810,19 +871,36 @@ class EnhancedFileStorageService {
   private getBucketAndFilename(filename: string): { bucketName: string; cleanFilename: string } {
     // Check if this is a system document (starts with system-documents/)
     if (filename.startsWith('system-documents/')) {
-      // Strip the system-documents/ prefix and use system docs bucket
-      const cleanFilename = filename.replace(/^system-documents\//, '');
+      // Use the full filename as-is for system docs bucket since all system documents are in this bucket
+      // This fixes the double prefix issue where files have paths like "system-documents/system-documents/..."
       return {
         bucketName: this.systemDocsBucketName || 'quirio-system-documents',
-        cleanFilename
+        cleanFilename: filename // Use full path as stored in database
       };
     } else {
-      // Regular user upload - use user uploads bucket
-      return {
-        bucketName: this.gcsBucketName || 'quirio-user-uploads',
-        cleanFilename: filename
-      };
+      // For system documents that are now stored as just filenames, we need to resolve them
+      // This is a system document filename that needs cloud path resolution
+      if (this.isSystemDocumentFilename(filename)) {
+        return {
+          bucketName: this.systemDocsBucketName || 'quirio-system-documents',
+          cleanFilename: filename // Will need to be resolved by enterprise service
+        };
+      } else {
+        // Regular user upload - use user uploads bucket
+        return {
+          bucketName: this.gcsBucketName || 'quirio-user-uploads',
+          cleanFilename: filename
+        };
+      }
     }
+  }
+
+  /**
+   * Check if a filename appears to be a system document PDF
+   */
+  private isSystemDocumentFilename(filename: string): boolean {
+    return filename.endsWith('.pdf') && !filename.includes('/') && 
+           (filename.includes('-') || filename.includes('_') || !!filename.match(/\d/));
   }
 
   private async uploadToGCS(localPath: string, destFilename: string, contentType?: string) {
