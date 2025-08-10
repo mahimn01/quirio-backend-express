@@ -6,7 +6,7 @@ import logger from '../config/logger';
 import { SystemDocument } from '../models/systemDocument.model';
 import documentProcessingService from './ai/rag/documentProcessingService';
 import vectorDatabaseService from './ai/rag/vectorDatabaseService';
-import { Op } from 'sequelize';
+import { Op, Sequelize } from 'sequelize';
 
 /**
  * Enterprise Cloud-Native System Documents Service
@@ -236,10 +236,17 @@ export class EnterpriseCloudSystemDocumentService {
             }
             
             // Check if we've processed this CONTENT before (not filename!)
+            // IMPORTANT: Use proper JSONB querying for Postgres
             const existingDoc = await SystemDocument.findOne({
                 where: {
-                    'metadata.contentHash': contentHash,
-                    isSystemDocument: true
+                    [Op.and]: [
+                        Sequelize.where(
+                            // metadata->>'contentHash'
+                            Sequelize.literal("metadata->>'contentHash'"),
+                            contentHash
+                        ),
+                        { isSystemDocument: true }
+                    ]
                 }
             });
             
@@ -658,8 +665,13 @@ export class EnterpriseCloudSystemDocumentService {
         try {
             const document = await SystemDocument.findOne({
                 where: {
-                    'metadata.contentHash': contentHash,
-                    isSystemDocument: true
+                    [Op.and]: [
+                        Sequelize.where(
+                            Sequelize.literal("metadata->>'contentHash'"),
+                            contentHash
+                        ),
+                        { isSystemDocument: true }
+                    ]
                 }
             });
             
@@ -677,20 +689,89 @@ export class EnterpriseCloudSystemDocumentService {
     }
 
     /**
+     * Resolve a cloud file by content hash directly from GCS (DB-independent fallback)
+     * Supports base64 and hex md5 formats; also checks etag when present
+     */
+    private async findCloudFileByContentHash(contentHash: string): Promise<string | null> {
+        try {
+            const bucket = this.storage.bucket(this.bucketName);
+            const [files] = await bucket.getFiles();
+
+            // Normalize provided hash to both base64 and hex for robust matching
+            const normalizeToHex = (hash: string): string | null => {
+                try {
+                    // If already hex
+                    if (/^[a-f0-9]{32,}$/i.test(hash)) return hash.toLowerCase();
+                    // If base64, convert to hex
+                    const buf = Buffer.from(hash.replace(/"/g, ''), 'base64');
+                    return buf.toString('hex');
+                } catch {
+                    return null;
+                }
+            };
+            const normalizeToBase64 = (hash: string): string | null => {
+                try {
+                    // If base64-looking, return as-is (strip quotes)
+                    if (/^[A-Za-z0-9+/=]+$/.test(hash)) return hash.replace(/"/g, '');
+                    // If hex, convert to base64
+                    if (/^[a-f0-9]{32,}$/i.test(hash)) {
+                        return Buffer.from(hash, 'hex').toString('base64');
+                    }
+                    return null;
+                } catch {
+                    return null;
+                }
+            };
+
+            const targetHex = normalizeToHex(contentHash);
+            const targetB64 = normalizeToBase64(contentHash);
+
+            for (const file of files) {
+                const md5B64 = file.metadata?.md5Hash as string | undefined; // base64
+                const etag = (file.metadata?.etag as string | undefined)?.replace(/"/g, '');
+                const md5Hex = md5B64 ? Buffer.from(md5B64, 'base64').toString('hex') : undefined;
+
+                if (
+                    (targetB64 && md5B64 && targetB64 === md5B64) ||
+                    (targetHex && md5Hex && targetHex === md5Hex) ||
+                    (etag && (etag === (targetHex || '') || etag === (targetB64 || '')))
+                ) {
+                    logger.debug(`🔎 Resolved content hash to cloud path via GCS scan: ${file.name}`);
+                    return file.name;
+                }
+            }
+
+            logger.warn(`📂 Could not resolve content hash in bucket via scan: ${(contentHash || '').slice(0,8)}...`);
+            return null;
+        } catch (error) {
+            logger.error('Error scanning bucket for content hash:', error);
+            return null;
+        }
+    }
+
+    /**
      * PERFECT SOLUTION: Download document by content hash
      * Resolves content hash to current cloud path and downloads
      */
     async downloadDocumentByContentHash(contentHash: string): Promise<string | null> {
         try {
+            // First try DB mapping (fast path)
             const document = await this.getDocumentByContentHash(contentHash);
-            if (!document || !document.metadata.cloudPath) {
-                logger.warn(`📂 Could not find cloud path for content hash: ${contentHash.substring(0, 8)}...`);
-                return null;
+            if (document && document.metadata.cloudPath) {
+                const cloudPath = document.metadata.cloudPath;
+                logger.debug(`📥 Downloading by content hash (DB): ${contentHash.substring(0, 8)}... -> ${cloudPath}`);
+                return await this.downloadDocumentToCache(cloudPath);
             }
-            
-            const cloudPath = document.metadata.cloudPath;
-            logger.debug(`📥 Downloading by content hash: ${contentHash.substring(0, 8)}... -> ${cloudPath}`);
-            return await this.downloadDocumentToCache(cloudPath);
+
+            // Fallback: scan GCS directly for md5/etag match
+            const resolvedPath = await this.findCloudFileByContentHash(contentHash);
+            if (resolvedPath) {
+                logger.debug(`📥 Downloading by content hash (GCS scan): ${contentHash.substring(0, 8)}... -> ${resolvedPath}`);
+                return await this.downloadDocumentToCache(resolvedPath);
+            }
+
+            logger.warn(`📂 Could not find cloud path for content hash: ${contentHash.substring(0, 8)}...`);
+            return null;
         } catch (error) {
             logger.error(`Failed to download document by content hash ${contentHash}:`, error);
             return null;

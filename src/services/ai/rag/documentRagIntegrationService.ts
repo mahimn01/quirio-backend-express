@@ -94,17 +94,50 @@ class DocumentRagIntegrationService {
 	 * Get the correct file path for a document (handles both system docs and regular uploads)
 	 */
 		private async getDocumentFilePath(document: Document | SystemDocument): Promise<string> {
-		// Check if this is a system document
-		const isSystemDocument = 'isSystemDocument' in document ? document.isSystemDocument : false;
-		
-		if (isSystemDocument && !document.fileReference.includes('/')) {
-			// System document with relative path
-			return path.join(this.systemDocumentsDirectory, document.fileReference);
-			} else {
-				// User upload (ensure local cache if using remote storage)
+			// Determine if this is a system document (lives in GCS system docs bucket)
+			const isSystemDocument = 'isSystemDocument' in document ? document.isSystemDocument : false;
+
+			// For regular user uploads, rely on the standard storage path resolution/caching
+			if (!isSystemDocument) {
 				return await fileStorage.getLocalFilePath(document.fileReference);
 			}
-	}
+
+			// System documents: resolve using the enterprise cloud service
+			const ref = document.fileReference || '';
+			// Lazy import to avoid circular deps and only load when needed
+			const { enterpriseCloudSystemDocumentService } = await import('../../../services/enterpriseCloudSystemDocumentService');
+
+			// Helper detectors
+			const looksLikeContentHash = (val: string) =>
+				!!val && !val.includes('.') && (/[A-Za-z0-9+/=]{20,}/.test(val) || /[a-f0-9]{32,}/i.test(val)); // base64 or hex
+
+			// IMPORTANT: Check for content-hash FIRST. Base64 hashes contain '/'.
+			if (looksLikeContentHash(ref)) {
+				const local = await enterpriseCloudSystemDocumentService.downloadDocumentByContentHash(ref);
+				if (local) return local;
+			}
+
+			// If not a content hash, check if it looks like a cloud path (may include folders)
+			if (ref.includes('/')) {
+				// Use filename-based download (service resolves to current cloud path)
+				const base = path.basename(ref);
+				const localByName = await enterpriseCloudSystemDocumentService.downloadDocumentByFilename(base);
+				if (localByName) return localByName;
+				// As a very last resort, fall back to legacy local directory (dev-only)
+				return path.join(this.systemDocumentsDirectory, base);
+			}
+
+			// Legacy – a plain filename like "32-5.pdf"
+			if (ref.toLowerCase().endsWith('.pdf')) {
+				const localByName = await enterpriseCloudSystemDocumentService.downloadDocumentByFilename(ref);
+				if (localByName) return localByName;
+				// Fallback to legacy local directory
+				return path.join(this.systemDocumentsDirectory, ref);
+			}
+
+			// Default fallback (should rarely happen): try standard storage path
+			return await fileStorage.getLocalFilePath(ref);
+		}
 
 	/**
 	 * Queue a document for RAG processing
