@@ -176,6 +176,12 @@ class DocumentRagIntegrationServiceV2 {
 			logger.info(`📋 Queued ${documentType} document ${documentId} for RAG ${operation}`);
 
 		} catch (error) {
+			// Handle unique constraint violation gracefully
+			if (error instanceof Error && error.name === 'SequelizeUniqueConstraintError' && (error as any).parent?.constraint === 'idx_rag_queue_unique_active') {
+				logger.info(`⏩ Document ${documentId} already queued for ${operation} (caught race condition)`);
+				return; // Treat as success since the document is already queued
+			}
+			
 			logger.error(`❌ Error queuing document ${documentId} for RAG processing:`, error);
 			throw error;
 		}
