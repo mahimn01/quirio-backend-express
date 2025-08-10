@@ -172,15 +172,19 @@ export default function registerRoutes(): Router {
 	try {
 		const router = Router();
 
-		// Add comprehensive request logging middleware
+		// Add concise request logging middleware  
 		router.use((req: Request, res: Response, next: NextFunction) => {
-			logger.info('=== INCOMING REQUEST ===');
-			logger.info(`${req.method} ${req.url}`);
-			logger.info('Headers:', JSON.stringify(req.headers, null, 2));
-			logger.info('Body:', JSON.stringify(req.body, null, 2));
-			logger.info('Query:', JSON.stringify(req.query, null, 2));
-			logger.info('IP:', req.ip);
-			logger.info('========================');
+			// Skip health check logging to reduce noise
+			if (req.url.includes('/health') && req.method === 'GET') {
+				return next();
+			}
+
+			// Concise one-line logging for other requests
+			const userAgent = req.headers['user-agent'] || 'unknown';
+			const ip = req.ip || req.connection.remoteAddress || 'unknown';
+			const query = Object.keys(req.query).length > 0 ? ` query=${JSON.stringify(req.query)}` : '';
+			
+			logger.info(`${req.method} ${req.url} from ${ip} (${userAgent.substring(0, 50)}...)${query}`);
 			next();
 		});
 
@@ -226,7 +230,7 @@ export default function registerRoutes(): Router {
 						// Count system-doc vectors
 						const vectorDb = (await import('./services/ai/rag/vectorDatabaseService')).default;
 						systemVectorsIndexed = await vectorDb.countByFilter({
-							must: [{ key: 'metadata.isSystemDocument', match: { value: true } }]
+							must: [{ key: 'metadata.source', match: { value: 'system' } }]
 						});
 					} catch (e) {
 						logger.warn('Failed to fetch vector metrics for /health');
@@ -292,7 +296,7 @@ export default function registerRoutes(): Router {
 						vectorMetrics = await documentRagIntegrationService.getVectorMetrics();
 						const vectorDb = (await import('./services/ai/rag/vectorDatabaseService')).default;
 						systemVectorsIndexed = await vectorDb.countByFilter({
-							must: [{ key: 'metadata.isSystemDocument', match: { value: true } }]
+							must: [{ key: 'metadata.source', match: { value: 'system' } }]
 						});
 					} catch (e) {
 						logger.warn('Failed to fetch vector metrics for /health/detailed');
