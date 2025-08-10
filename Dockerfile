@@ -66,6 +66,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     make \
     g++ \
     build-essential \
+    postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /app/logs && chown -R appuser:appgroup /app/logs
@@ -84,6 +85,7 @@ COPY --from=builder --chown=appuser:appgroup /usr/src/app/node_modules ./node_mo
 RUN npm prune --omit=dev && npm cache clean --force
 
 # Clean up build tools to reduce image size
+# keep postgresql-client installed for backups
 RUN apt-get purge -y --auto-remove python3 python3-distutils make g++ build-essential && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*

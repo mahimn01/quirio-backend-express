@@ -273,7 +273,9 @@ jobs:
         IMAGE_URI="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}:sha-${COMMIT_SHA}"
         
         echo "Deploying with image: ${IMAGE_URI}"
-        
+        echo "Cleaning any previous migration job..."
+        kubectl delete job/quirio-backend-migrations --ignore-not-found=true || true
+
         echo "Applying DB migrations job..."
         # Prepare migration Job with the same image tag used for deploy
         cp k8s-simple/migration-job-sequelize.yaml k8s-simple/migration-job-temp.yaml
@@ -282,11 +284,12 @@ jobs:
         
         echo "Waiting for migrations to complete..."
         # Wait for Job completion and show logs for visibility
-        kubectl wait --for=condition=complete job/quirio-backend-migrations --timeout=300s || {
+        kubectl wait --for=condition=complete job/quirio-backend-migrations --timeout=600s || {
           echo "Migration job failed or timed out. Showing logs:";
           kubectl logs job/quirio-backend-migrations --all-containers=true --tail=200;
           exit 1;
         }
+        echo "Migration job completed successfully. Showing last logs:";
         kubectl logs job/quirio-backend-migrations --all-containers=true --tail=200 || true
         
         echo "Cleaning up migration job..."
