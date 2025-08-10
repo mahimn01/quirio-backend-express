@@ -57,10 +57,7 @@ spec:
             - name: DB_PORT
               value: "5432"
             - name: DB_NAME
-              valueFrom:
-                secretKeyRef:
-                  name: quirio-backend-secrets
-                  key: DB_NAME
+              value: "quirio_production"
             - name: DB_USERNAME
               valueFrom:
                 secretKeyRef:
