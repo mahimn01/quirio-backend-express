@@ -96,20 +96,18 @@ const systemDocumentsController = {
 
 						// Check if file exists
 						try {
-							const uploadDir =
-								await fileStorage.getUploadDirectory();
-							const filePath = path.join(
-								uploadDir,
+							docJson.fileExists = await fileStorage.fileExists(
 								doc.fileReference,
 							);
-							await fs.promises.access(
-								filePath,
-								fs.constants.F_OK,
-							);
-							docJson.fileExists = true;
+							if (!docJson.fileExists) {
+								logger.warn(
+									`File not found for document ${doc.id}: ${doc.fileReference}`,
+								);
+							}
 						} catch (error) {
 							logger.warn(
-								`File not found for document ${doc.id}: ${doc.fileReference}`,
+								`Error checking file existence for document ${doc.id}: ${doc.fileReference}`,
+								error,
 							);
 							docJson.fileExists = false;
 						}
@@ -178,12 +176,23 @@ const systemDocumentsController = {
 				docJson.fileUrl = await fileStorage.getFileUrl(
 					document.fileReference,
 				);
-
-				const uploadDir = await fileStorage.getUploadDirectory();
-				const filePath = path.join(uploadDir, document.fileReference);
-				await fs.promises.access(filePath, fs.constants.F_OK);
-				docJson.fileExists = true;
 			} catch (error) {
+				logger.warn(
+					`Could not generate file URL for ${document.fileReference}:`,
+					error,
+				);
+			}
+
+			// Check if file exists
+			try {
+				docJson.fileExists = await fileStorage.fileExists(
+					document.fileReference,
+				);
+			} catch (error) {
+				logger.warn(
+					`Error checking file existence for document ${document.id}: ${document.fileReference}`,
+					error,
+				);
 				docJson.fileExists = false;
 			}
 
@@ -681,11 +690,19 @@ async function performDocumentHealthCheck(document: SystemDocument): Promise<{
 
 	// Check if file exists
 	try {
-		const uploadDir = await fileStorage.getUploadDirectory();
-		const filePath = path.join(uploadDir, document.fileReference);
-		await fs.promises.access(filePath, fs.constants.F_OK);
+		const fileExists = await fileStorage.fileExists(
+			document.fileReference,
+		);
+		if (!fileExists) {
+			issues.push('File not found in storage');
+			isHealthy = false;
+		}
 	} catch (error) {
-		issues.push('File not found on disk');
+		logger.warn(
+			`Error checking file existence for health check on document ${document.id}: ${document.fileReference}`,
+			error,
+		);
+		issues.push('Error checking file existence');
 		isHealthy = false;
 	}
 
