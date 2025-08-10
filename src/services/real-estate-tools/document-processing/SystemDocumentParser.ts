@@ -4,6 +4,7 @@ import logger from '../../../lib/logger';
 import { FormIndex, ComplianceRule, LegalRequirement, DisclosureRule, SystemDocument, DocumentMetadata } from '../types';
 import SystemDocumentModel from '../../../models/systemDocument.model';
 import documentProcessingService from '../../ai/rag/documentProcessingService';
+import { createHash } from 'crypto';
 
 /**
  * SystemDocumentParser - Processes system documents to extract structured data
@@ -240,8 +241,7 @@ export class SystemDocumentParser {
    */
   private generateDocumentId(filePath: string): string {
     // Create a simple hash-based ID from the file path
-    const crypto = require('crypto');
-    return crypto.createHash('md5').update(filePath).digest('hex').substring(0, 16);
+  return createHash('md5').update(filePath).digest('hex').substring(0, 16);
   }
 
   /**
@@ -1053,7 +1053,7 @@ export class SystemDocumentParser {
     
     // Extract step patterns
     const stepPatterns = [
-      /step\s+\d+[:\.]?\s*(.+?)(?:\n|$)/gi,
+  /step\s+\d+[:.]?\s*(.+?)(?:\n|$)/gi,
       /\d+\.\s+(.+?)(?:\n|$)/gi,
       /first[,\s]+(.+?)(?:\n|$)/gi,
       /then[,\s]+(.+?)(?:\n|$)/gi,
@@ -1106,12 +1106,29 @@ export class SystemDocumentParser {
    * Get the actual file path for a system document
    */
   private async getDocumentFilePath(document: any): Promise<string> {
-    if (document.isSystemDocument && !document.fileReference.includes('/')) {
-      return path.join(this.documentsDirectory, document.fileReference);
-    } else {
-      // Handle uploaded documents
+    try {
+      if (document.isSystemDocument) {
+        const { enterpriseCloudSystemDocumentService } = await import('../../../services/enterpriseCloudSystemDocumentService');
+        const ref: string = document.fileReference || document.metadata?.contentHash || '';
+        // Prefer content-hash resolution first
+        const contentHash = (document.metadata?.contentHash as string) || ref;
+        if (contentHash) {
+          const local = await enterpriseCloudSystemDocumentService.downloadDocumentByContentHash(contentHash);
+          if (local) return local;
+        }
+        // Fallback to filename-based resolution via enterprise service
+        const filename = document.title || document.filename || ref;
+        const localByName = await enterpriseCloudSystemDocumentService.downloadDocumentByFilename(path.basename(filename));
+        if (localByName) return localByName;
+        throw new Error('UNRESOLVED_SYSTEM_DOC_PATH');
+      }
+
+      // Handle uploaded (non-system) documents via local uploads directory
       const uploadDir = path.join(process.cwd(), 'uploads');
       return path.join(uploadDir, document.fileReference);
+    } catch (e) {
+      logger.warn('Failed to resolve document path in SystemDocumentParser', e);
+      throw e;
     }
   }
 

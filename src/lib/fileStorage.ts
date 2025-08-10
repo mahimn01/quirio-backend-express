@@ -995,31 +995,51 @@ class EnhancedFileStorageService {
    */
   private async resolveFileReference(fileReference: string): Promise<string | null> {
     try {
-      // If it's already a path, use it directly
-      if (fileReference.includes('/') || fileReference.includes('.')) {
-        return fileReference;
+      const ref = (fileReference || '').trim();
+
+      // Heuristic: if ref looks like a hash (base64 or hex) prefer content-hash resolution first
+  const looksLikeHex32 = /^[a-f0-9]{32,}$/i.test(ref);
+  // Base64-like (allowing / and +), minimum length to avoid short path segments
+  const looksLikeBase64 = /^[A-Za-z0-9+/=]+$/.test(ref) && ref.length >= 24;
+  // Explicit cloud path: known prefixes or has an extension at the end segment
+  const isExplicitCloudPath = ref.startsWith('system-documents/') || ref.startsWith('gs://') || ref.startsWith('http') || (ref.includes('/') && /\.[A-Za-z0-9]+$/.test(ref.split('/').pop() || ''));
+  const looksLikeFilename = ref.includes('.') && !looksLikeHex32 && !looksLikeBase64 && !isExplicitCloudPath;
+
+      const { enterpriseCloudSystemDocumentService } = await import('../services/enterpriseCloudSystemDocumentService');
+
+      // 1) Hash-first resolution
+  if (looksLikeHex32 || looksLikeBase64) {
+        const cloudPath = await enterpriseCloudSystemDocumentService.resolveCloudPathByContentHash(ref);
+        if (cloudPath) {
+          logger.debug(`✅ Resolved hash ${ref.substring(0,12)}... → ${cloudPath}`);
+          return cloudPath;
+        }
       }
 
-      // It's a content hash - resolve to actual file path using enterprise service
-      const { enterpriseCloudSystemDocumentService } = await import('../services/enterpriseCloudSystemDocumentService');
-      
-      const document = await enterpriseCloudSystemDocumentService.getDocumentByContentHash(fileReference);
-      
-      if (document && document.metadata && document.metadata.cloudPath) {
-        logger.debug(`✅ Resolved content hash ${fileReference.substring(0, 12)}... → ${document.metadata.cloudPath}`);
-        return document.metadata.cloudPath;
+      // 2) If an explicit cloud path, return as-is
+  if (isExplicitCloudPath) {
+        return ref;
       }
-      
-      // Fallback: Try to find by legacy filename lookup
-      const legacyPath = await this.findLegacyDocumentPath(fileReference);
-      if (legacyPath) {
-        logger.debug(`⚠️ Resolved via legacy lookup ${fileReference.substring(0, 12)}... → ${legacyPath}`);
-        return legacyPath;
+
+      // 3) If it looks like a filename, attempt legacy resolution
+      if (looksLikeFilename) {
+        const legacyPath = await this.findLegacyDocumentPath(ref);
+        if (legacyPath) {
+          logger.debug(`⚠️ Resolved via legacy lookup ${ref} → ${legacyPath}`);
+          return legacyPath;
+        }
       }
-      
-      logger.warn(`❌ Could not resolve file reference: ${fileReference.substring(0, 12)}...`);
+
+      // 4) Final attempt: try resolving as hash again (in case heuristics misclassified)
+      const fallbackCloudPath = await enterpriseCloudSystemDocumentService.resolveCloudPathByContentHash(ref);
+      if (fallbackCloudPath) {
+        logger.debug(`✅ Resolved via fallback hash lookup ${ref.substring(0,12)}... → ${fallbackCloudPath}`);
+        return fallbackCloudPath;
+      }
+
+      logger.warn(`❌ Could not resolve file reference: ${ref.substring(0, 12)}...`);
       return null;
-      
+
     } catch (error) {
       logger.error(`Error resolving file reference ${fileReference.substring(0, 12)}...:`, error);
       return null;
@@ -1061,30 +1081,36 @@ class EnhancedFileStorageService {
   }
 
   private getBucketAndFilename(filename: string): { bucketName: string; cleanFilename: string } {
-    // Check if this is a system document (starts with system-documents/)
-    if (filename.startsWith('system-documents/')) {
-      // Use the full filename as-is for system docs bucket since all system documents are in this bucket
-      // This fixes the double prefix issue where files have paths like "system-documents/system-documents/..."
+    // Route ANY path-like name (contains '/') to the system docs bucket.
+    // Objects in the system docs bucket may have nested paths; user uploads are flat filenames.
+    if (filename.includes('/')) {
       return {
         bucketName: this.systemDocsBucketName || 'quirio-system-documents',
-        cleanFilename: filename // Use full path as stored in database
+        cleanFilename: filename
       };
-    } else {
-      // For system documents that are now stored as just filenames, we need to resolve them
-      // This is a system document filename that needs cloud path resolution
-      if (this.isSystemDocumentFilename(filename)) {
-        return {
-          bucketName: this.systemDocsBucketName || 'quirio-system-documents',
-          cleanFilename: filename // Will need to be resolved by enterprise service
-        };
-      } else {
-        // Regular user upload - use user uploads bucket
-        return {
-          bucketName: this.gcsBucketName || 'quirio-user-uploads',
-          cleanFilename: filename
-        };
-      }
     }
+
+    // If explicitly prefixed, also use system docs bucket
+    if (filename.startsWith('system-documents/')) {
+      return {
+        bucketName: this.systemDocsBucketName || 'quirio-system-documents',
+        cleanFilename: filename
+      };
+    }
+
+    // For bare filenames that look like system document PDFs, treat as system docs (legacy support)
+    if (this.isSystemDocumentFilename(filename)) {
+      return {
+        bucketName: this.systemDocsBucketName || 'quirio-system-documents',
+        cleanFilename: filename
+      };
+    }
+
+    // Otherwise, treat as user upload
+    return {
+      bucketName: this.gcsBucketName || 'quirio-user-uploads',
+      cleanFilename: filename
+    };
   }
 
   /**

@@ -479,6 +479,25 @@ class VectorDatabaseService {
 		};
 	}
 
+		/**
+		 * Count points matching a filter. Uses Qdrant count API with exact=true.
+		 */
+		async countByFilter(filter: any): Promise<number> {
+			try {
+				await this.initialize();
+				const resp = await this.client.count(this.collectionName, {
+					filter,
+					exact: true,
+				} as any);
+				// js-client may return { count: number } depending on version
+				const count = (resp as any)?.count;
+				return typeof count === 'number' ? count : 0;
+			} catch (e) {
+				logger.warn('Qdrant countByFilter failed', e);
+				return 0;
+			}
+		}
+
 	/**
 	 * Enhanced filter creation with intelligent TREC form separation and form-type prioritization
 	 * **REVISED** with comprehensive TREC form support and multi-tier filtering strategy

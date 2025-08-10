@@ -80,14 +80,31 @@ class DocumentRagIntegrationService {
 	private readonly maxRetries = 3;
 	private readonly processingInterval = 5000; // 5 seconds
 	private readonly systemDocumentsDirectory: string;
+	private readonly maxPathResolveRetries = 2;
+	private readonly pathResolveBackoffMs = 500;
 
 	constructor() {
 		this.systemDocumentsDirectory =
 			process.env.SYSTEM_DOCUMENTS_DIR ||
 			path.join(process.cwd(), 'assets', 'system-documents');
-		// Start processing queue
-		this.startQueueProcessor();
-		logger.info('DocumentRagIntegrationService initialized');
+		// Defer queue start until enterprise init completes to avoid early path resolution races
+		(async () => {
+			try {
+				const { enterpriseCloudSystemDocumentService } = await import('../../../services/enterpriseCloudSystemDocumentService');
+				const waitStart = Date.now();
+				let waited = 0;
+				while (!enterpriseCloudSystemDocumentService.isInitialized() && waited < 30000) {
+					await new Promise(r => setTimeout(r, 250));
+					waited = Date.now() - waitStart;
+				}
+				this.startQueueProcessor();
+				logger.info('DocumentRagIntegrationService initialized (queue started)');
+			} catch (e) {
+				// Fallback: still start the queue to avoid deadlock
+				this.startQueueProcessor();
+				logger.warn('Started RAG queue without enterprise init gate due to error:', e);
+			}
+		})();
 	}
 
 	/**
@@ -111,9 +128,12 @@ class DocumentRagIntegrationService {
 			const looksLikeContentHash = (val: string) =>
 				!!val && !val.includes('.') && (/[A-Za-z0-9+/=]{20,}/.test(val) || /[a-f0-9]{32,}/i.test(val)); // base64 or hex
 
-			// IMPORTANT: Check for content-hash FIRST. Base64 hashes contain '/'.
-			if (looksLikeContentHash(ref)) {
-				const local = await enterpriseCloudSystemDocumentService.downloadDocumentByContentHash(ref);
+			// IMPORTANT: Check for content-hash FIRST. Also use metadata.contentHash if available.
+			const contentHashCandidate = looksLikeContentHash(ref)
+				? ref
+				: (('metadata' in document && (document as any).metadata?.contentHash) || '');
+			if (contentHashCandidate && looksLikeContentHash(contentHashCandidate)) {
+				const local = await enterpriseCloudSystemDocumentService.downloadDocumentByContentHash(contentHashCandidate);
 				if (local) return local;
 			}
 
@@ -123,20 +143,19 @@ class DocumentRagIntegrationService {
 				const base = path.basename(ref);
 				const localByName = await enterpriseCloudSystemDocumentService.downloadDocumentByFilename(base);
 				if (localByName) return localByName;
-				// As a very last resort, fall back to legacy local directory (dev-only)
-				return path.join(this.systemDocumentsDirectory, base);
+				// Do NOT fall back to legacy local path in production; signal unresolved
+				throw new Error('UNRESOLVED_SYSTEM_DOC_PATH');
 			}
 
 			// Legacy – a plain filename like "32-5.pdf"
 			if (ref.toLowerCase().endsWith('.pdf')) {
 				const localByName = await enterpriseCloudSystemDocumentService.downloadDocumentByFilename(ref);
 				if (localByName) return localByName;
-				// Fallback to legacy local directory
-				return path.join(this.systemDocumentsDirectory, ref);
+				throw new Error('UNRESOLVED_SYSTEM_DOC_PATH');
 			}
 
-			// Default fallback (should rarely happen): try standard storage path
-			return await fileStorage.getLocalFilePath(ref);
+			// Default fallback: unresolved
+			throw new Error('UNRESOLVED_SYSTEM_DOC_PATH');
 		}
 
 	/**
@@ -145,11 +164,20 @@ class DocumentRagIntegrationService {
 	async queueDocumentForRagProcessing(documentId: string): Promise<void> {
 		try {
 			// Check if it's a regular document or system document
-			const regularDoc = await Document.findByPk(documentId);
-			const systemDoc = await SystemDocument.findByPk(documentId);
+			let regularDoc = await Document.findByPk(documentId);
+			let systemDoc = await SystemDocument.findByPk(documentId);
 
 			if (!regularDoc && !systemDoc) {
-				throw new Error(`Document not found: ${documentId}`);
+				// Fallback: support callers passing logical documentId field by looking it up and using PK
+				systemDoc = await SystemDocument.findOne({ where: { documentId } });
+				if (!systemDoc) {
+					regularDoc = await Document.findOne({ where: { documentId } as any });
+				}
+				if (!regularDoc && !systemDoc) {
+					throw new Error(`Document not found: ${documentId}`);
+				}
+				// Swap to PK for queueing
+				documentId = (regularDoc?.id || systemDoc?.id) as any;
 			}
 
 			const documentType = regularDoc ? 'regular' : 'system';
@@ -301,8 +329,8 @@ class DocumentRagIntegrationService {
 		try {
 			logger.info(`Processing system document ${document.id} for RAG`);
 
-			// Get file path using the correct path resolution method
-			const filePath = await this.getDocumentFilePath(document);
+			// Resolve path with limited retries/backoff to avoid early startup races
+			const filePath = await this.resolveWithRetry(() => this.getDocumentFilePath(document));
 
 			// Create metadata for RAG
 			const metadata: DocumentMetadata = {
@@ -354,7 +382,12 @@ class DocumentRagIntegrationService {
 				});
 			}
 
-			logger.error(`Error processing system document ${document.id} for RAG:`, error);
+			// Downgrade noisy unresolved-path errors on first attempts
+			if (error instanceof Error && error.message === 'UNRESOLVED_SYSTEM_DOC_PATH') {
+				logger.warn(`System doc ${document.id} not yet resolved; will retry via queue/backoff.`);
+			} else {
+				logger.error(`Error processing system document ${document.id} for RAG:`, error);
+			}
 			throw error;
 		}
 	}
@@ -460,10 +493,23 @@ class DocumentRagIntegrationService {
 
 	private startQueueProcessor(): void {
 		setInterval(async () => {
-			if (!this.isProcessing && this.processingQueue.length > 0) {
-				await this.processQueue();
-			}
+			if (this.isProcessing) return;
+			if (this.processingQueue.length === 0) return;
+			await this.processQueue();
 		}, this.processingInterval);
+	}
+
+	/**
+	 * Get basic vector DB metrics for health reporting
+	 */
+	async getVectorMetrics(): Promise<{ vectors?: number; points?: number }> {
+		try {
+			const info = await vectorDatabaseService.getCollectionInfo();
+			return { vectors: info.vectors_count, points: info.points_count };
+		} catch (e) {
+			logger.warn('Unable to fetch vector DB metrics', e);
+			return {};
+		}
 	}
 
 	private async processQueue(): Promise<void> {
@@ -503,6 +549,25 @@ class DocumentRagIntegrationService {
 		} finally {
 			this.isProcessing = false;
 		}
+	}
+
+	private async resolveWithRetry<T>(fn: () => Promise<T>): Promise<T> {
+		let lastErr: any;
+		for (let i = 0; i <= this.maxPathResolveRetries; i++) {
+			try {
+				return await fn();
+			} catch (e) {
+				lastErr = e;
+				if (e instanceof Error && e.message === 'UNRESOLVED_SYSTEM_DOC_PATH') {
+					if (i < this.maxPathResolveRetries) {
+						await new Promise(r => setTimeout(r, this.pathResolveBackoffMs * (i + 1)));
+						continue;
+					}
+				}
+				break;
+			}
+		}
+		throw lastErr;
 	}
 
 	private async processDocumentFromQueue(item: RagProcessingQueue): Promise<void> {
@@ -627,16 +692,18 @@ class DocumentRagIntegrationService {
 				`Updated document ${document.id} with RAG processing status: processing`,
 			);
 
-			// Get the file path using the correct path resolution method
-			const filePath = await this.getDocumentFilePath(document);
+			// Get the file path using the correct path resolution method with retry/backoff
+			const filePath = await this.resolveWithRetry(() => this.getDocumentFilePath(document));
 
-			// Check if file exists
+			// Check if file exists with one retry before warning
 			try {
 				await fs.access(filePath, fs.constants.F_OK);
 			} catch (error) {
-				logger.error(
-					`File not found for document ${document.id}: ${document.fileReference}`,
-				);
+				await new Promise(r => setTimeout(r, 500));
+				try {
+					await fs.access(filePath, fs.constants.F_OK);
+				} catch (_error) {
+					logger.warn(`File not found for document ${document.id} after retry; deferring. ref=${document.fileReference}`);
 
 				// Update document to indicate RAG processing failed
 				const errorMetadata = {
@@ -651,6 +718,7 @@ class DocumentRagIntegrationService {
 				});
 
 				return false;
+				}
 			}
 
 			// Prepare metadata for RAG - IMPORTANT: Now include access permissions

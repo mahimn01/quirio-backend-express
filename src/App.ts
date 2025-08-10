@@ -32,6 +32,7 @@ import { enterpriseCloudSystemDocumentService } from './services/enterpriseCloud
 // import SystemDocumentStatusChecker from './services/systemDocumentStatusChecker'; // DISABLED: Legacy system removed
 import { csrfSkip } from './middleware/csrfProtection';
 import backupService from './services/backupService';
+import documentRagIntegrationService from './services/ai/rag/documentRagIntegrationService';
 
 export default class App {
 	public express!: express.Application;
@@ -84,6 +85,20 @@ export default class App {
 			logger.info('🚀 Starting system documents initialization...');
 			await this.initializeSystemDocuments();
 			logger.info('✅ System documents initialization completed');
+
+			// After enterprise system-doc init, enqueue all system docs into RAG (if enabled)
+			try {
+				const ragEnabled = process.env.RAG_ENABLED !== 'false';
+				if (ragEnabled) {
+					logger.info('🔁 Queuing all system documents for RAG processing...');
+					await documentRagIntegrationService.reprocessAllSystemDocuments();
+					logger.info('✅ System documents queued for RAG');
+				} else {
+					logger.info('RAG is disabled (RAG_ENABLED=false); skipping system-doc requeue');
+				}
+			} catch (e) {
+				logger.warn('Failed to queue system documents for RAG; will proceed without blocking startup', e);
+			}
 
 			// Start automatic services
 			await this.startAutomaticServices();

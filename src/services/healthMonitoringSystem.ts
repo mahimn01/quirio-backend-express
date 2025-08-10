@@ -334,14 +334,23 @@ class HealthMonitoringService {
 		const issues: string[] = [];
 		let isHealthy = true;
 
-		// Check file existence
+		// Check file accessibility using the correct resolver per doc type
 		try {
-			const fileStorage = (await import('../lib/fileStorage')).default;
-			const uploadDir = await fileStorage.getUploadDirectory();
-			const path = await import('path');
 			const fs = await import('fs/promises');
-			
-			const filePath = path.join(uploadDir, document.fileReference);
+			const path = await import('path');
+			let filePath: string | null = null;
+			if (document.isSystemDocument) {
+				const { enterpriseCloudSystemDocumentService } = await import('../services/enterpriseCloudSystemDocumentService');
+				const contentHash = (document.metadata as any)?.contentHash || document.fileReference;
+				filePath = contentHash
+					? await enterpriseCloudSystemDocumentService.downloadDocumentByContentHash(contentHash)
+					: await enterpriseCloudSystemDocumentService.downloadDocumentByFilename(path.basename(document.fileReference));
+			} else {
+				const fileStorage = (await import('../lib/fileStorage')).default;
+				const uploadDir = await fileStorage.getUploadDirectory();
+				filePath = path.join(uploadDir, document.fileReference);
+			}
+			if (!filePath) throw new Error('Unresolved document path');
 			await fs.access(filePath);
 		} catch (error) {
 			issues.push('File not accessible');

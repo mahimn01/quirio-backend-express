@@ -26,6 +26,9 @@ export class EnterpriseCloudSystemDocumentService {
     private localCacheDir: string;
     private processingBatchSize: number = 10;
     private cacheExpirationHours: number = 24;
+    private initialized: boolean = false;
+    // Warmed cache: contentHash (md5/crc32c/etag) -> cloudPath
+    private contentHashPathCache: Map<string, string> = new Map<string, string>();
     
     constructor() {
         // Log environment variable configuration for debugging
@@ -107,7 +110,31 @@ export class EnterpriseCloudSystemDocumentService {
             await this.cleanupCache(this.cacheExpirationHours);
             logger.info('✅ Cache cleanup completed');
             
+            // Warm contentHash → path cache for fast lookups
+            try {
+                logger.info('🔥 Warming contentHash→path cache (fast lookups)');
+                const bucket = this.storage.bucket(this.bucketName);
+                const [files] = await bucket.getFiles({ autoPaginate: true });
+                let added = 0;
+                for (const f of files) {
+                    const md5 = (f.metadata?.md5Hash as string | undefined)?.replace(/"/g, '') || undefined; // base64
+                    const etag = (f.metadata?.etag as string | undefined)?.replace(/"/g, '') || undefined;
+                    const crc32c = f.metadata?.crc32c as string | undefined; // base64
+                    const keys = [md5, etag, crc32c].filter(Boolean) as string[];
+                    for (const k of keys) {
+                        if (!this.contentHashPathCache.has(k)) {
+                            this.contentHashPathCache.set(k, f.name);
+                            added++;
+                        }
+                    }
+                }
+                logger.info(`✅ Cache warmed with ${added} entries`);
+            } catch (warmErr) {
+                logger.warn('⚠️ Failed to warm contentHash→path cache (will fallback to lazy resolution)', warmErr);
+            }
+            
             logger.info('✅ Enterprise Cloud System Document Service initialized successfully');
+            this.initialized = true;
         } catch (error: unknown) {
             const err = error as Error & { code?: string };
             logger.error('❌ Failed to initialize Enterprise Cloud System Document Service:', {
@@ -118,6 +145,13 @@ export class EnterpriseCloudSystemDocumentService {
             });
             throw err;
         }
+    }
+
+    /**
+     * Returns true when the service finished initialization successfully.
+     */
+    isInitialized(): boolean {
+        return this.initialized;
     }
 
     /**
@@ -220,7 +254,8 @@ export class EnterpriseCloudSystemDocumentService {
     }> {
         try {
             // Use GCS content identifiers as the source of truth
-            const contentHash = cloudFile.etag || cloudFile.md5Hash;
+            // Canonical content hash: prefer MD5 (stable across moves/renames), then CRC32C, then ETag as last resort
+            const contentHash = cloudFile.md5Hash || cloudFile.crc32c || cloudFile.etag;
             const fileName = path.basename(cloudFile.name);
             const filePath = cloudFile.name;
             const fileSize = parseInt(String(cloudFile.size || '0'));
@@ -237,14 +272,18 @@ export class EnterpriseCloudSystemDocumentService {
             
             // Check if we've processed this CONTENT before (not filename!)
             // IMPORTANT: Use proper JSONB querying for Postgres
+            // Lookup using multiple legacy fields to avoid duplication across schema changes
             const existingDoc = await SystemDocument.findOne({
                 where: {
                     [Op.and]: [
-                        Sequelize.where(
-                            // metadata->>'contentHash'
-                            Sequelize.literal("metadata->>'contentHash'"),
-                            contentHash
-                        ),
+                        {
+                            [Op.or]: [
+                                Sequelize.where(Sequelize.literal("metadata->>'contentHash'"), contentHash),
+                                Sequelize.where(Sequelize.literal("metadata->>'md5Hash'"), contentHash),
+                                Sequelize.where(Sequelize.literal("metadata->>'checksum'"), contentHash),
+                                { fileReference: contentHash }
+                            ]
+                        },
                         { isSystemDocument: true }
                     ]
                 }
@@ -362,6 +401,9 @@ export class EnterpriseCloudSystemDocumentService {
             const pathParts = cloudFile.name.split('/');
             const category = this.inferCategoryFromPath(pathParts);
             
+            // Create a canonical content hash: MD5 > CRC32C > ETag
+            const canonicalHash = (cloudFile.md5Hash as string | undefined) || (metadata.crc32c as string | undefined) || (cloudFile.etag as string | undefined);
+
             return {
                 name: path.basename(cloudFile.name),
                 originalPath: cloudFile.name,
@@ -371,9 +413,10 @@ export class EnterpriseCloudSystemDocumentService {
                 contentType: metadata.contentType,
                 cloudPath: cloudFile.name,
                 // PERFECT SOLUTION: Use GCS content identifiers
-                contentHash: cloudFile.etag || cloudFile.md5Hash, // Primary content identifier
+                contentHash: canonicalHash, // Primary content identifier (canonical)
                 etag: cloudFile.etag, // GCS etag for change detection
-                md5Hash: cloudFile.md5Hash, // GCS MD5 hash
+                md5Hash: cloudFile.md5Hash, // GCS MD5 hash (base64)
+                crc32c: (metadata.crc32c as string | undefined), // GCS CRC32C checksum (base64)
                 generation: metadata.generation, // GCS generation for versioning
                 checksum: cloudFile.etag || cloudFile.md5Hash, // Backward compatibility
                 inferredCategory: category,
@@ -408,13 +451,81 @@ export class EnterpriseCloudSystemDocumentService {
         try {
             // Extract text content
             const textContent = await documentProcessingService.extractTextFromPdf(localPath);
+            // Log parser decision context
+            const sizeBytes = (await fs.stat(localPath)).size;
+            const useLlama = !!process.env.LLAMA_CLOUD_API_KEY && sizeBytes <= 5 * 1024 * 1024;
+            logger.info(`Parser selection: ${useLlama ? 'LlamaParse-first' : 'Fallback-first'} (size=${sizeBytes} bytes)`);
             
-            // Generate document ID
+            // Generate document ID using canonical hash
             const documentId = this.generateDocumentId(metadata);
+
+            // Try to find an existing document by any known hash/reference to avoid duplicates
+            const existingDoc = await SystemDocument.findOne({
+                where: {
+                    [Op.and]: [
+                        {
+                            [Op.or]: [
+                                Sequelize.where(Sequelize.literal("metadata->>'contentHash'"), metadata.contentHash),
+                                Sequelize.where(Sequelize.literal("metadata->>'md5Hash'"), metadata.contentHash),
+                                Sequelize.where(Sequelize.literal("metadata->>'checksum'"), metadata.contentHash),
+                                { fileReference: metadata.contentHash as string }
+                            ]
+                        },
+                        { isSystemDocument: true }
+                    ]
+                }
+            });
             
             // Create or update database record
             const now = new Date();
-            const [systemDoc] = await SystemDocument.upsert({
+            let systemDoc = existingDoc;
+            if (existingDoc) {
+                // Update existing in place, preserving original documentId
+                await existingDoc.update({
+                    title: metadata.name,
+                    description: `System document: ${metadata.name}`,
+                    documentType: 'pdf',
+                    fileReference: metadata.contentHash as string,
+                    size: metadata.size,
+                    mimetype: metadata.contentType || 'application/pdf',
+                    status: 'available',
+                    isRagEnabled: true,
+                    ragProcessingStatus: 'processing',
+                    isSystemDocument: true,
+                    priority: 1,
+                    lastHealthCheck: now,
+                    nextHealthCheck: new Date(now.getTime() + 60 * 60 * 1000),
+                    uptimeStats: {
+                        uptimePercentage: 100,
+                        totalChecks: 1,
+                        successfulChecks: 1,
+                        failedChecks: 0,
+                        downtimeEvents: []
+                    },
+                    metadata: {
+                        contentHash: metadata.contentHash,
+                        etag: metadata.etag,
+                        md5Hash: metadata.md5Hash,
+                        generation: metadata.generation,
+                        filename: metadata.name,
+                        cloudPath: metadata.cloudPath,
+                        originalPath: metadata.originalPath,
+                        category: metadata.inferredCategory,
+                        checksum: metadata.checksum,
+                        description: `Content-based processing from ${metadata.cloudPath}`,
+                        lastSynced: new Date().toISOString(),
+                        processingMode: 'content-based',
+                        firstProcessed: existingDoc.metadata?.firstProcessed || new Date().toISOString(),
+                        pathHistory: Array.from(new Set([...(existingDoc.metadata?.pathHistory || []), metadata.cloudPath])),
+                        aiCategorization: {
+                            confidence: 0.8,
+                            reasoning: `Categorized as ${metadata.inferredCategory} based on path structure`,
+                            method: 'content-aware-path-inference'
+                        }
+                    }
+                });
+            } else {
+                const [upserted] = await SystemDocument.upsert({
                 documentId: documentId,
                 title: metadata.name, // Display name (filename)
                 description: `System document: ${metadata.name}`,
@@ -465,15 +576,28 @@ export class EnterpriseCloudSystemDocumentService {
                         method: 'content-aware-path-inference'
                     }
                 }
-            });
+                });
+                systemDoc = upserted as any;
+            }
             
-            // Process with vector database for RAG capabilities
+            // Process with vector database for RAG capabilities via integration service when enabled
             if (textContent && textContent.length > 100) {
-                await this.processDocumentForRAG(systemDoc, textContent, metadata);
+                try {
+                    const ragEnabled = process.env.RAG_ENABLED !== 'false';
+                    if (ragEnabled) {
+                        const ragService = (await import('./ai/rag/documentRagIntegrationService')).default;
+                        await ragService.queueDocumentForRagProcessing((systemDoc as any).id);
+                    } else {
+                        await this.processDocumentForRAG(systemDoc, textContent, metadata);
+                    }
+                } catch (e) {
+                    logger.warn('Failed to enqueue system doc into RAG; falling back to local deferred vector path');
+                    await this.processDocumentForRAG(systemDoc, textContent, metadata);
+                }
             }
             
             // Update processing status
-            await systemDoc.update({
+            await (systemDoc as any).update({
                 ragProcessingStatus: 'completed'
             });
             
@@ -572,7 +696,7 @@ export class EnterpriseCloudSystemDocumentService {
         try {
             const bucket = this.storage.bucket(this.bucketName);
             // Remove prefix filtering - scan ALL files in bucket for PDFs
-            const [files] = await bucket.getFiles();
+            const [files] = await bucket.getFiles({ autoPaginate: true });
             
             const documentFiles = files
                 .filter(file => this.isDocumentFile(file.name))
@@ -582,6 +706,7 @@ export class EnterpriseCloudSystemDocumentService {
                     updated: file.metadata?.updated,
                     etag: file.metadata?.etag,
                     md5Hash: file.metadata?.md5Hash,
+                    crc32c: file.metadata?.crc32c,
                 }));
             
             logger.info(`📄 Found ${documentFiles.length} document files in bucket (scanning all files as requested)`);
@@ -687,15 +812,10 @@ export class EnterpriseCloudSystemDocumentService {
             return null;
         }
     }
-
-    /**
-     * Resolve a cloud file by content hash directly from GCS (DB-independent fallback)
-     * Supports base64 and hex md5 formats; also checks etag when present
-     */
     private async findCloudFileByContentHash(contentHash: string): Promise<string | null> {
         try {
             const bucket = this.storage.bucket(this.bucketName);
-            const [files] = await bucket.getFiles();
+            const [files] = await bucket.getFiles({ autoPaginate: true });
 
             // Normalize provided hash to both base64 and hex for robust matching
             const normalizeToHex = (hash: string): string | null => {
@@ -726,17 +846,30 @@ export class EnterpriseCloudSystemDocumentService {
             const targetHex = normalizeToHex(contentHash);
             const targetB64 = normalizeToBase64(contentHash);
 
+            // Fast path: warmed cache lookups
+            const direct = this.contentHashPathCache.get(contentHash.replace(/"/g, ''));
+            if (direct) {
+                logger.debug(`🔎 Resolved via warmed cache: ${direct}`);
+                return direct;
+            }
+
             for (const file of files) {
                 const md5B64 = file.metadata?.md5Hash as string | undefined; // base64
                 const etag = (file.metadata?.etag as string | undefined)?.replace(/"/g, '');
+                const crc32cB64 = file.metadata?.crc32c as string | undefined; // base64
                 const md5Hex = md5B64 ? Buffer.from(md5B64, 'base64').toString('hex') : undefined;
 
                 if (
                     (targetB64 && md5B64 && targetB64 === md5B64) ||
                     (targetHex && md5Hex && targetHex === md5Hex) ||
-                    (etag && (etag === (targetHex || '') || etag === (targetB64 || '')))
+                    (etag && (etag === (targetHex || '') || etag === (targetB64 || ''))) ||
+                    (targetB64 && crc32cB64 && targetB64 === crc32cB64)
                 ) {
                     logger.debug(`🔎 Resolved content hash to cloud path via GCS scan: ${file.name}`);
+                    // Update warmed cache for future fast resolution
+                    if (md5B64) this.contentHashPathCache.set(md5B64, file.name);
+                    if (etag) this.contentHashPathCache.set(etag, file.name);
+                    if (crc32cB64) this.contentHashPathCache.set(crc32cB64, file.name);
                     return file.name;
                 }
             }
@@ -774,6 +907,24 @@ export class EnterpriseCloudSystemDocumentService {
             return null;
         } catch (error) {
             logger.error(`Failed to download document by content hash ${contentHash}:`, error);
+            return null;
+        }
+    }
+
+    /**
+     * PUBLIC: Resolve cloud path by content hash without downloading
+     * DB-first, then GCS scan (supports md5/etag/crc32c)
+     */
+    async resolveCloudPathByContentHash(contentHash: string): Promise<string | null> {
+        try {
+            const document = await this.getDocumentByContentHash(contentHash);
+            if (document && document.metadata?.cloudPath) {
+                return document.metadata.cloudPath;
+            }
+            const resolvedPath = await this.findCloudFileByContentHash(contentHash);
+            return resolvedPath;
+        } catch (error) {
+            logger.error(`Failed to resolve cloud path by content hash ${contentHash}:`, error);
             return null;
         }
     }
@@ -970,9 +1121,12 @@ export class EnterpriseCloudSystemDocumentService {
     }
 
     private isDocumentFile(filename: string): boolean {
-        return filename.endsWith('.pdf') || 
-               filename.endsWith('.docx') || 
-               filename.endsWith('.doc');
+        const lower = filename.toLowerCase();
+        const match = lower.endsWith('.pdf') || lower.endsWith('.docx') || lower.endsWith('.doc');
+        if (!match) {
+            logger.debug(`Skipping unsupported file type in bucket: ${filename}`);
+        }
+        return match;
     }
 
     private getContentType(filePath: string): string {

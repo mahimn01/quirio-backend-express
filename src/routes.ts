@@ -15,6 +15,7 @@ import rateLimitController from './controllers/rateLimitController';
 import emailTestController from './controllers/emailTestController';
 import assetController from './controllers/assetController';
 import { createHandler } from './utils/routeHandler';
+import documentRagIntegrationService from './services/ai/rag/documentRagIntegrationService';
 import enterpriseDocumentsRouter from './routes/enterpriseDocuments';
 
 // Import middleware
@@ -216,6 +217,22 @@ export default function registerRoutes(): Router {
 					where: { isSystemDocument: true },
 				});
 
+				const ragEnabled = process.env.RAG_ENABLED !== 'false';
+				let vectorMetrics: { vectors?: number; points?: number } = {};
+				let systemVectorsIndexed: number | null = null;
+				if (ragEnabled) {
+					try {
+						vectorMetrics = await documentRagIntegrationService.getVectorMetrics();
+						// Count system-doc vectors
+						const vectorDb = (await import('./services/ai/rag/vectorDatabaseService')).default;
+						systemVectorsIndexed = await vectorDb.countByFilter({
+							must: [{ key: 'metadata.isSystemDocument', match: { value: true } }]
+						});
+					} catch (e) {
+						logger.warn('Failed to fetch vector metrics for /health');
+					}
+				}
+
 				res.json({
 					status: 'healthy',
 					timestamp: new Date().toISOString(),
@@ -226,6 +243,12 @@ export default function registerRoutes(): Router {
 							running: syncInfo.isRunning,
 							lastSync: syncInfo.lastSyncTime,
 						},
+					},
+					rag: {
+						enabled: ragEnabled,
+						vectors: vectorMetrics.vectors ?? null,
+						points: vectorMetrics.points ?? null,
+						systemVectorsIndexed
 					},
 					uptime: process.uptime(),
 					memory: process.memoryUsage(),
@@ -261,6 +284,20 @@ export default function registerRoutes(): Router {
 				]);
 
 				const [dbCheck, docsCheck, storageCheck] = checks;
+				const ragEnabled = process.env.RAG_ENABLED !== 'false';
+				let vectorMetrics: { vectors?: number; points?: number } = {};
+				let systemVectorsIndexed: number | null = null;
+				if (ragEnabled) {
+					try {
+						vectorMetrics = await documentRagIntegrationService.getVectorMetrics();
+						const vectorDb = (await import('./services/ai/rag/vectorDatabaseService')).default;
+						systemVectorsIndexed = await vectorDb.countByFilter({
+							must: [{ key: 'metadata.isSystemDocument', match: { value: true } }]
+						});
+					} catch (e) {
+						logger.warn('Failed to fetch vector metrics for /health/detailed');
+					}
+				}
 
 				// const syncInfo = SystemDocumentStatusChecker.getLastSyncInfo(); // DISABLED: Legacy system replaced
 				const syncInfo = { 
@@ -330,6 +367,7 @@ export default function registerRoutes(): Router {
 						platform: process.platform,
 						nodeVersion: process.version,
 						environment: process.env.NODE_ENV || 'development',
+						rag: { enabled: ragEnabled, vectors: vectorMetrics.vectors ?? null, points: vectorMetrics.points ?? null, systemVectorsIndexed }
 					},
 				});
 			} catch (error) {
