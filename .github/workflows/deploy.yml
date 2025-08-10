@@ -22,7 +22,8 @@ jobs:
   deploy_staging:
     name: Deploy to Staging
     runs-on: ubuntu-latest
-    environment: staging # Links to GitHub Environment 'staging'
+    environment:
+      name: "staging" # Links to GitHub Environment 'staging'
 
     steps:
     - name: Checkout Code (for K8s manifests)
@@ -162,7 +163,8 @@ jobs:
     name: Deploy to Production
     needs: deploy_staging # Production deployment depends on successful staging
     runs-on: ubuntu-latest
-    environment: production # Links to GitHub Environment 'production' (can have manual approval)
+    environment:
+      name: "production" # Links to GitHub Environment 'production' (can have manual approval)
 
     steps:
     - name: Checkout Code

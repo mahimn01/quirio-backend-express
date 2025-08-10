@@ -72,6 +72,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN mkdir -p /app/logs && chown -R appuser:appgroup /app/logs
 RUN mkdir -p /app/uploads && chown -R appuser:appgroup /app/uploads
 
+# Install sequelize-cli globally for migration jobs (no network/npm writes at runtime)
+RUN npm install -g --no-audit --no-fund sequelize-cli@^6.6.3
+
 # Copy package.json and package-lock.json from the builder stage explicitly
 COPY --from=builder --chown=appuser:appgroup /usr/src/app/package.json /app/package.json
 COPY --from=builder --chown=appuser:appgroup /usr/src/app/package-lock.json /app/package-lock.json

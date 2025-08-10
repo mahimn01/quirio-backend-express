@@ -264,6 +264,7 @@ jobs:
       
     - name: Get GKE credentials
       run: |
+        export USE_GKE_GCLOUD_AUTH_PLUGIN=True
         gcloud container clusters get-credentials quirio-cluster --zone=us-central1-a --quiet
         
     - name: Update Kubernetes deployment
@@ -312,9 +313,6 @@ jobs:
         # Verify the deployment has the correct image and environment variables
         echo "Verifying deployment configuration..."
         kubectl get deployment quirio-backend-app -o jsonpath='{.spec.template.spec.containers[0].image}'
-        echo ""
-  # Show a subset of env vars related to GCP project and system docs for quick verification
-  kubectl get deployment quirio-backend-app -o json | jq '.spec.template.spec.containers[0].env[] | select(.name | test("GCP_PROJECT_ID|SYSTEM_DOCS"))'
         
     - name: Post-deployment automation
       run: |

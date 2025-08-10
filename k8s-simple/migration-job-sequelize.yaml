@@ -19,18 +19,18 @@ spec:
             - |
               echo "Waiting for Cloud SQL Proxy on 127.0.0.1:5432..."
               node -e "const net=require('net');(async function(){for(let i=1;i<=60;i++){try{await new Promise((resolve,reject)=>{const s=new net.Socket();s.setTimeout(3000);s.connect(5432,'127.0.0.1',()=>{s.destroy();resolve();});s.on('error',reject);s.on('timeout',()=>{s.destroy();reject(new Error('timeout'));});});console.log('Proxy ready');process.exit(0);}catch(e){console.log('Waiting ('+i+'/60)');await new Promise(r=>setTimeout(r,2000));}}console.error('Cloud SQL Proxy not ready in time');process.exit(1);})();"
-
-              echo "Installing sequelize-cli..."
-              npm install --no-save --no-audit --no-fund sequelize-cli@^6.6.3
-
               echo "Running migrations (sequelize-cli db:migrate)..."
               # Use explicit config and migrations path copied into image under /app/src
-              npx sequelize-cli db:migrate \
+              sequelize db:migrate \
                 --config src/config/config.js \
                 --migrations-path src/migrations
           env:
             - name: NODE_ENV
               value: production
+            - name: HOME
+              value: "/tmp"
+            - name: NPM_CONFIG_CACHE
+              value: "/tmp/.npm"
             - name: DB_HOST
               value: "127.0.0.1"
             - name: DB_PORT
