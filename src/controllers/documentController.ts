@@ -760,16 +760,16 @@ const documentController = {
 
 			console.log('Documents found:', documents.length);
 
-			// Process documents to add URLs
-			const processedDocuments: ProcessedDocument[] = await Promise.all(
-				documents.map(async (doc) => {
-					const processedDoc = doc.toJSON() as ProcessedDocument;
-					processedDoc.fileUrl = await fileStorage.getFileUrl(
-						doc.fileReference,
-					);
-					return processedDoc;
-				}),
-			);
+			// Use GCS user uploads cache for file existence and URLs
+			const userFiles = new Set(await fileStorage.listUserUploadFiles());
+			const processedDocuments: ProcessedDocument[] = await Promise.all(documents.map(async (doc) => {
+				const processedDoc = doc.toJSON() as ProcessedDocument;
+				processedDoc.fileUrl = userFiles.has(doc.fileReference)
+					? await fileStorage.getFileUrl(doc.fileReference)
+					: undefined;
+				processedDoc.fileExists = userFiles.has(doc.fileReference);
+				return processedDoc;
+			}));
 
 			res.json(processedDocuments);
 		} catch (error) {

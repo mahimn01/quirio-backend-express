@@ -1,3 +1,5 @@
+// Module-level cache for system document stats
+const systemDocsStatsCache: { stats: any; ts: number } = { stats: null, ts: 0 };
 import { Request, Response } from 'express';
 import SystemDocument, {
 	SystemDocumentStatus,
@@ -673,6 +675,14 @@ const systemDocumentsController = {
 		req: AuthenticatedRequest,
 		res: Response,
 	): Promise<void> {
+		// Micro-cache for stats (3 seconds)
+		// Use module-level variable for cache
+		const now = Date.now();
+		if (systemDocsStatsCache.stats && now - systemDocsStatsCache.ts < 3000) {
+			res.json(systemDocsStatsCache.stats);
+			return;
+		}
+// Module-level cache variable for stats
 		try {
 			// CRITICAL FIX: Use aggregation queries instead of loading all documents
 			const [totalCount, statusCounts, sizeSums] = await Promise.all([
@@ -689,8 +699,7 @@ const systemDocumentsController = {
 				}),
 				SystemDocument.findAll({
 					attributes: [
-						[SystemDocument.sequelize!.fn('SUM', SystemDocument.sequelize!.col('size')), 'totalSize'],
-						[SystemDocument.sequelize!.fn('COUNT', SystemDocument.sequelize!.literal('CASE WHEN "isRagEnabled" = true THEN 1 END')), 'ragEnabled']
+						[SystemDocument.sequelize!.fn('SUM', SystemDocument.sequelize!.col('size')), 'totalSize']
 					],
 					where: { isSystemDocument: true },
 					raw: true
@@ -720,14 +729,14 @@ const systemDocumentsController = {
 				statusBreakdown,
 				avgUptime: 95, // Estimate to avoid heavy computation
 				totalSize: parseInt(sizeData?.totalSize || '0'),
-				ragEnabled: parseInt(sizeData?.ragEnabled || '0'),
 				recentlyUpdated: 0, // Skip to avoid heavy computation
 				documentTypes: {}, // Skip to avoid heavy computation
 				memoryOptimized: true,
 				note: 'Statistics optimized for performance - some detailed breakdowns skipped'
 			};
-
-			res.json(stats);
+		systemDocsStatsCache.stats = stats;
+		systemDocsStatsCache.ts = now;
+		res.json(stats);
 		} catch (error) {
 			logger.error('Error getting system documents stats:', error);
 			res.status(500).json({

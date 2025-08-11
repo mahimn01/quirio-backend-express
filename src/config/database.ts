@@ -23,15 +23,16 @@ const SLOW_SQL_MS = Number(process.env.DB_LOG_SLOW_MS || 500);
 const ENABLE_SQL_LOG = String(process.env.DB_LOG_SQL || '').toLowerCase() === 'true';
 const sqlLogger = ENABLE_SQL_LOG
 	? (sql: string, timing?: number) => {
-			if (typeof timing === 'number') {
-				if (timing >= SLOW_SQL_MS) {
-					console.log(`[SQL ${timing}ms] ${sql}`);
-				}
-			} else {
-				// If benchmarking disabled, still allow explicit logging when enabled
-				console.log(`[SQL] ${sql}`);
+		const truncatedSql = sql.length > 120 ? sql.substring(0, 120) + '...' : sql;
+		if (typeof timing === 'number') {
+			if (timing >= SLOW_SQL_MS) {
+				console.log(`[SQL ${timing}ms] ${truncatedSql}`);
 			}
+		} else {
+			// If benchmarking disabled, still allow explicit logging when enabled
+			console.log(`[SQL] ${truncatedSql}`);
 		}
+	}
 	: false as any;
 
 const sequelize = new Sequelize(

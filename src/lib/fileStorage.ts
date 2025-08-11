@@ -85,6 +85,30 @@ class RateLimiter {
  * CRITICAL FIX: Added circuit breaker and rate limiting to prevent memory exhaustion
  */
 class EnhancedFileStorageService {
+  /**
+   * List user-uploaded files from GCS with a short-lived cache (5s)
+   */
+  private userUploadsCache: { files: string[]; ts: number } | null = null;
+  private readonly userUploadsCacheMs = 5000;
+
+  async listUserUploadFiles(): Promise<string[]> {
+    if (this.storageProvider === 'gcs') {
+      const now = Date.now();
+      if (this.userUploadsCache && now - this.userUploadsCache.ts < this.userUploadsCacheMs) {
+        return this.userUploadsCache.files;
+      }
+      if (!this.gcs || !this.gcsBucketName) return [];
+      const bucket = this.gcs.bucket(this.gcsBucketName);
+      const [files] = await bucket.getFiles();
+      const fileNames = files.map(f => f.name);
+      this.userUploadsCache = { files: fileNames, ts: now };
+      return fileNames;
+    } else {
+      // Local: scan uploads dir
+      const uploadFiles = await this.scanDirectory(this.uploadPath);
+      return uploadFiles.map(f => f.name);
+    }
+  }
   private storageProvider: string;
   private uploadPath: string;
   private systemDocumentsPath: string;

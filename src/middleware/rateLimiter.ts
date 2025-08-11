@@ -164,18 +164,22 @@ export function getRateLimiterStatus(key: string): {
 }
 
 const apiLimiter = rateLimit({
-	windowMs: 15 * 60 * 1000, // 15 minutes
-	max: 100, // Limit each IP to 100 requests per windowMs
+  windowMs: 5 * 60 * 1000, // 5 minutes
+  max: 500, // Allow 500 requests per IP per windowMs
 	standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers
 	legacyHeaders: false, // Disable the `X-RateLimit-*` headers
   // Ensure we use Express's resolved IP (respects trust proxy setting of 1)
   keyGenerator: (req) => {
-    // req.ip is derived by Express considering trust proxy setting
-    // Fallback to connection remote address if needed
+    // Exclude health checks and static assets from rate limiting
+    if (req.url.startsWith('/api/health') || req.url.startsWith('/health') || req.url.startsWith('/favicon.ico') || req.url.startsWith('/assets/') || req.url.startsWith('/public/')) {
+      return 'health-static';
+    }
     return (req.ip || (req.socket && (req.socket as any).remoteAddress) || 'unknown') as string;
   },
-	message:
-		'Too many requests from this IP, please try again after 15 minutes',
+  handler: (req, res, next) => {
+    logger.warn(`[RATE LIMIT] Blocked IP: ${req.ip} for URL: ${req.url}`);
+    res.status(429).json({ error: 'Too many requests from this IP, please try again after 5 minutes' });
+  },
 });
 
 
