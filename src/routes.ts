@@ -251,62 +251,67 @@ export default function registerRoutes(): Router {
 					try {
 						await db.sequelize.authenticate();
 						const documentsCount = await SystemDocument.count({ where: { isSystemDocument: true } });
-						const [pendingCount, processingCount, failedCount, completedCount] = await Promise.all([
-							RagProcessingQueue.count({ where: { status: 'pending' } }),
-							RagProcessingQueue.count({ where: { status: 'processing' } }),
-							RagProcessingQueue.count({ where: { status: 'failed' } }),
-							RagProcessingQueue.count({ where: { status: 'completed' } })
-						]);
-
-						// Distinct document counts for clearer backlog picture
-						const [distinctPending, distinctPendingSystem, distinctPendingRegular] = await Promise.all([
-							db.sequelize.query<{ count: string }>(
-								"SELECT COUNT(DISTINCT document_id) AS count FROM rag_processing_queue WHERE status = 'pending'",
-								{ type: QueryTypes.SELECT }
-							),
-							db.sequelize.query<{ count: string }>(
-								"SELECT COUNT(DISTINCT document_id) AS count FROM rag_processing_queue WHERE status = 'pending' AND document_type = 'system'",
-								{ type: QueryTypes.SELECT }
-							),
-							db.sequelize.query<{ count: string }>(
-								"SELECT COUNT(DISTINCT document_id) AS count FROM rag_processing_queue WHERE status = 'pending' AND document_type = 'regular'",
-								{ type: QueryTypes.SELECT }
-							)
-						]).then(results => results.map(r => parseInt((r[0]?.count || '0') as any, 10)) as [number, number, number]);
-
-						// Cloud vs DB counts (helps reconcile expectations)
-						let cloudVsDb: any = null;
-						try {
-							const cloudSvc = (await import('./services/enterpriseCloudSystemDocumentService')).enterpriseCloudSystemDocumentService;
-							cloudVsDb = await cloudSvc.getCloudVsDbCounts();
-						} catch { /* ignore */ }
-						const ragEnabled = process.env.RAG_ENABLED !== 'false';
-						let vectorMetrics: { vectors?: number; points?: number } = {};
-						if (ragEnabled) {
-							try {
-								vectorMetrics = await documentRagIntegrationService.getVectorMetrics();
-							} catch { /* ignore */ }
-						}
 						base.database = 'connected';
 						base.systemDocuments.count = documentsCount;
-						base.rag = {
-							enabled: ragEnabled,
-							vectors: vectorMetrics.vectors ?? null,
-							points: vectorMetrics.points ?? null,
-							processingQueue: {
-								pending: pendingCount,
-								processing: processingCount,
-								failed: failedCount,
-								completed: completedCount,
-								total: pendingCount + processingCount + failedCount + completedCount,
-								activeTotal: pendingCount + processingCount,
-								lifetimeTotal: pendingCount + processingCount + failedCount + completedCount,
-								distinctDocumentsPending: distinctPending,
-								distinctSystemDocumentsPending: distinctPendingSystem,
-								distinctRegularDocumentsPending: distinctPendingRegular
-							},
-							cloudVsDb
-						};
+
+						// Optional heavy RAG stats (enable with ?rag=true). Cache for 5s.
+						const wantRag = (req.query.rag as string) === 'true';
+						const nowTs = Date.now();
+						interface RagCacheShape { ts: number; data: any }
+						const globalAny: any = global as any;
+						if (wantRag) {
+							if (!globalAny.__RAG_HEALTH_CACHE || (nowTs - (globalAny.__RAG_HEALTH_CACHE as RagCacheShape).ts) > 5000) {
+								// Single grouped query for all counts & distincts
+								const [row] = await db.sequelize.query<any>(
+									`SELECT 
+										COUNT(*) FILTER (WHERE status='pending') AS pending,
+										COUNT(*) FILTER (WHERE status='processing') AS processing,
+										COUNT(*) FILTER (WHERE status='failed') AS failed,
+										COUNT(*) FILTER (WHERE status='completed') AS completed,
+										COUNT(DISTINCT CASE WHEN status='pending' THEN document_id END) AS distinct_pending,
+										COUNT(DISTINCT CASE WHEN status='pending' AND document_type='system' THEN document_id END) AS distinct_pending_system,
+										COUNT(DISTINCT CASE WHEN status='pending' AND document_type='regular' THEN document_id END) AS distinct_pending_regular
+									FROM rag_processing_queue`,
+									{ type: QueryTypes.SELECT }
+								) as any[];
+
+								const ragEnabled = process.env.RAG_ENABLED !== 'false';
+								let vectorMetrics: { vectors?: number; points?: number } = {};
+								if (ragEnabled) {
+									try {
+										vectorMetrics = await documentRagIntegrationService.getVectorMetrics();
+									} catch { /* ignore vector metrics errors */ }
+								}
+
+								// Cloud vs DB counts (helps reconcile expectations)
+								let cloudVsDb: any = null;
+								try {
+									const cloudSvc = (await import('./services/enterpriseCloudSystemDocumentService')).enterpriseCloudSystemDocumentService;
+									cloudVsDb = await cloudSvc.getCloudVsDbCounts();
+								} catch { /* ignore */ }
+
+								const ragData = {
+									enabled: process.env.RAG_ENABLED !== 'false',
+									vectors: vectorMetrics.vectors ?? null,
+									points: vectorMetrics.points ?? null,
+									processingQueue: {
+										pending: Number(row?.pending || 0),
+										processing: Number(row?.processing || 0),
+										failed: Number(row?.failed || 0),
+										completed: Number(row?.completed || 0),
+										total: Number(row?.pending || 0) + Number(row?.processing || 0) + Number(row?.failed || 0) + Number(row?.completed || 0),
+										activeTotal: Number(row?.pending || 0) + Number(row?.processing || 0),
+										lifetimeTotal: Number(row?.pending || 0) + Number(row?.processing || 0) + Number(row?.failed || 0) + Number(row?.completed || 0),
+										distinctDocumentsPending: Number(row?.distinct_pending || 0),
+										distinctSystemDocumentsPending: Number(row?.distinct_pending_system || 0),
+										distinctRegularDocumentsPending: Number(row?.distinct_pending_regular || 0)
+									},
+									cloudVsDb
+								};
+								globalAny.__RAG_HEALTH_CACHE = { ts: nowTs, data: ragData } as RagCacheShape;
+							}
+							base.rag = globalAny.__RAG_HEALTH_CACHE.data;
+						}
 					} catch (e) {
 						base.database = 'degraded';
 					}
