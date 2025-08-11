@@ -89,24 +89,36 @@ class EnhancedFileStorageService {
    * List user-uploaded files from GCS with a short-lived cache (5s)
    */
   private userUploadsCache: { files: string[]; ts: number } | null = null;
-  private readonly userUploadsCacheMs = 5000;
+  private readonly userUploadsCacheMs = 30000; // 30 seconds
 
-  async listUserUploadFiles(): Promise<string[]> {
+  /**
+   * List user-uploaded files from GCS with pagination
+   * @param page Page number (1-based)
+   * @param pageSize Number of files per page
+   */
+  async listUserUploadFiles(page: number = 1, pageSize: number = 20): Promise<{ files: string[]; total: number }> {
     if (this.storageProvider === 'gcs') {
       const now = Date.now();
       if (this.userUploadsCache && now - this.userUploadsCache.ts < this.userUploadsCacheMs) {
-        return this.userUploadsCache.files;
+        const start = (page - 1) * pageSize;
+        const end = start + pageSize;
+        return { files: this.userUploadsCache.files.slice(start, end), total: this.userUploadsCache.files.length };
       }
-      if (!this.gcs || !this.gcsBucketName) return [];
+      if (!this.gcs || !this.gcsBucketName) return { files: [], total: 0 };
       const bucket = this.gcs.bucket(this.gcsBucketName);
       const [files] = await bucket.getFiles();
       const fileNames = files.map(f => f.name);
       this.userUploadsCache = { files: fileNames, ts: now };
-      return fileNames;
+      const start = (page - 1) * pageSize;
+      const end = start + pageSize;
+      return { files: fileNames.slice(start, end), total: fileNames.length };
     } else {
       // Local: scan uploads dir
       const uploadFiles = await this.scanDirectory(this.uploadPath);
-      return uploadFiles.map(f => f.name);
+      const fileNames = uploadFiles.map(f => f.name);
+      const start = (page - 1) * pageSize;
+      const end = start + pageSize;
+      return { files: fileNames.slice(start, end), total: fileNames.length };
     }
   }
   private storageProvider: string;

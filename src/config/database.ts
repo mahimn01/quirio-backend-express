@@ -19,10 +19,12 @@ console.log('Database connection details:', {
 });
 
 // Configure conditional SQL logging (logs only slow queries if enabled)
-const SLOW_SQL_MS = Number(process.env.DB_LOG_SLOW_MS || 500);
+const SLOW_SQL_MS = Number(process.env.DB_LOG_SLOW_MS || 2000);
 const ENABLE_SQL_LOG = String(process.env.DB_LOG_SQL || '').toLowerCase() === 'true';
 const sqlLogger = ENABLE_SQL_LOG
 	? (sql: string, timing?: number) => {
+		// Suppress SELECT 1+1 health checks unless debugging
+		if (sql.includes('SELECT 1+1')) return;
 		const truncatedSql = sql.length > 120 ? sql.substring(0, 120) + '...' : sql;
 		if (typeof timing === 'number') {
 			if (timing >= SLOW_SQL_MS) {

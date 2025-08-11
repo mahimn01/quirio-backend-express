@@ -760,9 +760,14 @@ const documentController = {
 
 			console.log('Documents found:', documents.length);
 
-			// Use GCS user uploads cache for file existence and URLs
-			const userFiles = new Set(await fileStorage.listUserUploadFiles());
-			const processedDocuments: ProcessedDocument[] = await Promise.all(documents.map(async (doc) => {
+			// Pagination support
+			const page = parseInt(req.query.page as string) || 1;
+			const pageSize = parseInt(req.query.pageSize as string) || 20;
+			const { files: userFileRefs, total: totalFiles } = await fileStorage.listUserUploadFiles(page, pageSize);
+			const userFiles = new Set(userFileRefs);
+			// Only include documents that are in the current page of user files
+			const pagedDocuments = documents.filter(doc => userFiles.has(doc.fileReference));
+			const processedDocuments: ProcessedDocument[] = await Promise.all(pagedDocuments.map(async (doc) => {
 				const processedDoc = doc.toJSON() as ProcessedDocument;
 				processedDoc.fileUrl = userFiles.has(doc.fileReference)
 					? await fileStorage.getFileUrl(doc.fileReference)
@@ -771,7 +776,7 @@ const documentController = {
 				return processedDoc;
 			}));
 
-			res.json(processedDocuments);
+			res.json({ files: processedDocuments, total: totalFiles, page, pageSize });
 		} catch (error) {
 			console.error('Error fetching documents for user:', error);
 			res.status(500).json({
