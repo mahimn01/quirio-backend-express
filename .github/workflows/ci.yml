@@ -241,83 +241,12 @@ jobs:
         echo "uri=${IMAGE_URI}" >> $GITHUB_OUTPUT
         echo "Built image: ${IMAGE_URI}"
 
-  deploy_to_kubernetes:
-    name: Deploy to GKE
-    needs: [build_and_push_docker]
-    runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/develop' # Only deploy develop branch
-    
-    steps:
-    - name: Checkout Code
-      uses: actions/checkout@v4
-      
-    - name: Authenticate to Google Cloud
-      uses: google-github-actions/auth@v2
-      with:
-        credentials_json: ${{ secrets.GCP_SA_KEY_STAGING }}
-        
-    - name: Setup gcloud SDK
-      uses: google-github-actions/setup-gcloud@v2
-      
-    - name: Install GKE auth plugin
-      run: gcloud components install gke-gcloud-auth-plugin
-      
-    - name: Get GKE credentials
-      run: |
-        export USE_GKE_GCLOUD_AUTH_PLUGIN=True
-        gcloud container clusters get-credentials quirio-cluster --zone=us-central1-a --quiet
-        
-    - name: Update Kubernetes deployment
-      run: |
-        export USE_GKE_GCLOUD_AUTH_PLUGIN=True
-        COMMIT_SHA=$(git rev-parse --short HEAD)
-        IMAGE_URI="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}:sha-${COMMIT_SHA}"
-        
-        echo "Deploying with image: ${IMAGE_URI}"
-        echo "Cleaning any previous migration job..."
-        kubectl delete job/quirio-backend-migrations --ignore-not-found=true || true
-
-        echo "Applying DB migrations job..."
-        # Prepare migration Job with the same image tag used for deploy
-        cp k8s-simple/migration-job-sequelize.yaml k8s-simple/migration-job-temp.yaml
-        sed -i "s|sha-placeholder|sha-${COMMIT_SHA}|g" k8s-simple/migration-job-temp.yaml
-        kubectl apply -f k8s-simple/migration-job-temp.yaml
-        
-        echo "Waiting for migrations to complete..."
-        # Wait for Job completion and show logs for visibility
-        kubectl wait --for=condition=complete job/quirio-backend-migrations --timeout=600s || {
-          echo "Migration job failed or timed out. Showing logs:";
-          kubectl logs job/quirio-backend-migrations --all-containers=true --tail=200;
-          exit 1;
-        }
-        echo "Migration job completed successfully. Showing last logs:";
-        kubectl logs job/quirio-backend-migrations --all-containers=true --tail=200 || true
-        
-        echo "Cleaning up migration job..."
-        kubectl delete job/quirio-backend-migrations --ignore-not-found=true
-        rm k8s-simple/migration-job-temp.yaml
-
-        # Create a temporary deployment file with the correct image tag
-        cp k8s-simple/deployment-complete.yaml k8s-simple/deployment-temp.yaml
-        sed -i "s|sha-placeholder|sha-${COMMIT_SHA}|g" k8s-simple/deployment-temp.yaml
-        
-        # Apply the complete deployment configuration (includes GCS environment variables)
-        kubectl apply -f k8s-simple/deployment-temp.yaml
-        
-        # Clean up temporary file
-        rm k8s-simple/deployment-temp.yaml
-        
-        # Wait for rollout to complete
-        kubectl rollout status deployment/quirio-backend-app --timeout=300s
-        
-        # Verify the deployment has the correct image and environment variables
-        echo "Verifying deployment configuration..."
-        kubectl get deployment quirio-backend-app -o jsonpath='{.spec.template.spec.containers[0].image}'
-        
-    - name: Post-deployment automation
-      run: |
-        chmod +x ./scripts/post-deploy-automation.sh
-        ./scripts/post-deploy-automation.sh
+  # DISABLED: OLD DEPLOYMENT JOB - NOW USING AUTOPILOT WORKFLOW
+  # deploy_to_kubernetes:
+  #   name: Deploy to GKE
+  #   needs: [build_and_push_docker]  
+  #   runs-on: ubuntu-latest
+  #   if: github.ref == 'refs/heads/develop'
 
   # Keep your existing security scan jobs (CodeQL, Snyk, NJSCAN if desired)
   # They can run in parallel to build_and_lint or depend on it.

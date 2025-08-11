@@ -63,6 +63,35 @@ jobs:
         cp k8s-simple/deployment-autopilot.yaml k8s-simple/deployment-autopilot-temp.yaml
         sed -i "s|sha-placeholder|sha-${COMMIT_SHA}|g" k8s-simple/deployment-autopilot-temp.yaml
         
+    # Run database migrations first
+    - name: Run Database Migrations
+      run: |
+        export USE_GKE_GCLOUD_AUTH_PLUGIN=True
+        COMMIT_SHA=$(git rev-parse --short HEAD)
+        
+        echo "Cleaning any previous migration job..."
+        kubectl delete job/quirio-backend-migrations --ignore-not-found=true || true
+
+        echo "Applying DB migrations job..."
+        # Prepare migration Job with the same image tag used for deploy
+        cp k8s-simple/migration-job-sequelize.yaml k8s-simple/migration-job-temp.yaml
+        sed -i "s|sha-placeholder|sha-${COMMIT_SHA}|g" k8s-simple/migration-job-temp.yaml
+        kubectl apply -f k8s-simple/migration-job-temp.yaml
+        
+        echo "Waiting for migrations to complete..."
+        # Wait for Job completion and show logs for visibility
+        kubectl wait --for=condition=complete job/quirio-backend-migrations --timeout=600s || {
+          echo "Migration job failed or timed out. Showing logs:";
+          kubectl logs job/quirio-backend-migrations --all-containers=true --tail=200;
+          exit 1;
+        }
+        echo "Migration job completed successfully. Showing last logs:";
+        kubectl logs job/quirio-backend-migrations --all-containers=true --tail=200 || true
+        
+        echo "Cleaning up migration job..."
+        kubectl delete job/quirio-backend-migrations --ignore-not-found=true
+        rm k8s-simple/migration-job-temp.yaml
+
     # CHANGE 4: Apply the autopilot deployment
     - name: Deploy to Autopilot
       run: |
