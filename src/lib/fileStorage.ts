@@ -1021,17 +1021,22 @@ class EnhancedFileStorageService {
         return ref;
       }
 
-      // 3) If it looks like a filename, attempt legacy resolution
+      // 3) If it looks like a filename, prefer direct object name for user uploads.
+      //    Only attempt legacy system-doc resolution for filenames that look like system documents.
       if (looksLikeFilename) {
-        const legacyPath = await this.findLegacyDocumentPath(ref);
-        if (legacyPath) {
-          logger.debug(`⚠️ Resolved via legacy lookup ${ref} → ${legacyPath}`);
-          return legacyPath;
+        if (this.isSystemDocumentFilename(ref)) {
+          const legacyPath = await this.findLegacyDocumentPath(ref);
+          if (legacyPath) {
+            logger.debug(`⚠️ Resolved via legacy lookup ${ref} → ${legacyPath}`);
+            return legacyPath;
+          }
         }
+        // Direct filename reference; bucket will be chosen by getBucketAndFilename()
+        return ref;
       }
 
       // 4) Final attempt: try resolving as hash again (in case heuristics misclassified)
-      const fallbackCloudPath = await enterpriseCloudSystemDocumentService.resolveCloudPathByContentHash(ref);
+  const fallbackCloudPath = await enterpriseCloudSystemDocumentService.resolveCloudPathByContentHash(ref);
       if (fallbackCloudPath) {
         logger.debug(`✅ Resolved via fallback hash lookup ${ref.substring(0,12)}... → ${fallbackCloudPath}`);
         return fallbackCloudPath;
