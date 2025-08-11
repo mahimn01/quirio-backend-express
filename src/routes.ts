@@ -327,6 +327,79 @@ export default function registerRoutes(): Router {
 			}
 		});
 
+		// NEW: Tool health endpoint - executes sample invocations for all tools EXCEPT the property tool
+		healthRouter.get('/tools', async (_req: Request, res: Response) => {
+			try {
+				// Lazy import to avoid adding weight to cold start
+				const { UI_CONTROL_TOOL, CLIENT_INFO_TOOL, DOCUMENT_TOOL, TAVILY_SEARCH_TOOL, TREC_FORM_LOOKUP_TOOL, COMPLIANCE_CHECKER_TOOL, LEGAL_REQUIREMENT_TOOL, PROPERTY_DISCLOSURE_TOOL, USER_DOCUMENTS_TOOL, USER_DOCUMENTS_SEARCH_TOOL } = await import('./services/ai/tools/definitions');
+				// Property tool intentionally excluded per requirements
+				// Build a catalog of sample inputs (fast, side-effect free)
+				const samples: Record<string, any> = {
+					[UI_CONTROL_TOOL.function.name]: { commands: [{ type: 'TOGGLE_SIDEBAR', state: true }] },
+					[CLIENT_INFO_TOOL.function.name]: { action: 'get_client_details', clientId: '00000000-0000-0000-0000-000000000000' },
+					[DOCUMENT_TOOL.function.name]: { documentId: '00000000-0000-0000-0000-000000000000' },
+					[TAVILY_SEARCH_TOOL.function.name]: { query: 'ping test', search_depth: 'basic', max_results: 1 },
+					[TREC_FORM_LOOKUP_TOOL.function.name]: { query: 'list all', includeChanges: false, includeRelated: false },
+					[COMPLIANCE_CHECKER_TOOL.function.name]: { scenario: 'residential sale', propertyType: 'residential', jurisdiction: 'federal', agentRole: 'buyer_agent' },
+					[LEGAL_REQUIREMENT_TOOL.function.name]: { query: 'fair housing basics', jurisdiction: 'federal' },
+					[PROPERTY_DISCLOSURE_TOOL.function.name]: { propertyAge: 10, propertyType: 'residential' },
+					[USER_DOCUMENTS_TOOL.function.name]: { action: 'list_documents', limit: 1 },
+					[USER_DOCUMENTS_SEARCH_TOOL.function.name]: { query: 'test', limit: 1 }
+				};
+
+				// Helper to execute a single tool with timeout
+				const runWithTimeout = async (fn: () => Promise<any>, ms = 4000) => {
+					return await Promise.race([
+						fn(),
+						new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms)),
+					]);
+				};
+
+				const start = Date.now();
+				const results: any[] = [];
+				for (const toolName of Object.keys(samples)) {
+					const started = Date.now();
+					let status: 'ok' | 'error' | 'timeout' = 'ok';
+					let error: string | undefined;
+					let outputSnippet: string | undefined;
+					try {
+						// Re-use existing handler pipeline for fidelity
+						// handlers.ts exports default; use default property from dynamic import
+						const { default: handleToolCalls } = await import('./services/ai/tools/handlers');
+						const toolCalls = [{ id: `health-${toolName}`, name: toolName, input: samples[toolName], type: 'tool_use' as const }];
+						const execResult = await runWithTimeout(() => handleToolCalls(toolCalls, [], '', {}, undefined), 4000);
+						const first = execResult.toolResults?.[0];
+						if (first?.output) {
+							outputSnippet = first.output.substring(0, 200);
+						}
+					} catch (e: any) {
+						if (e?.message === 'timeout') status = 'timeout'; else status = 'error';
+						error = e instanceof Error ? e.message : String(e);
+					}
+					results.push({
+						tool: toolName,
+						status,
+						latencyMs: Date.now() - started,
+						input: samples[toolName],
+						outputSnippet,
+						error,
+					});
+				}
+
+				const summary = {
+					total: results.length,
+					success: results.filter(r => r.status === 'ok').length,
+					errors: results.filter(r => r.status === 'error').length,
+					timeouts: results.filter(r => r.status === 'timeout').length,
+					totalLatencyMs: Date.now() - start,
+				};
+
+				res.json({ status: summary.errors === 0 && summary.timeouts === 0 ? 'healthy' : 'degraded', generatedAt: new Date().toISOString(), summary, results });
+			} catch (err) {
+				res.status(500).json({ status: 'error', error: err instanceof Error ? err.message : 'Unknown error' });
+			}
+		});
+
 		// Extra-light endpoint for liveness/startup probes: never hits DB
 		healthRouter.get('/basic', (req: Request, res: Response) => {
 			res.json({ status: 'ok', ts: new Date().toISOString() });

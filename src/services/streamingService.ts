@@ -87,6 +87,10 @@ interface ActiveStream {
 		timestamp: number;
 		sequence: number;
 	}[];
+
+	// Cancellation flags (added to fix TS build errors for dynamic properties)
+	cancelled?: boolean;
+	cancelling?: boolean;
 }
 
 /**
@@ -2057,6 +2061,15 @@ class StreamingService extends EventEmitter {
 			let stream = this.activeStreams.get(messageId);
 			const now = Date.now();
 
+			// --- CANCELLATION GUARD ---
+			// If the message has been cancelled (stream flagged or status updated) drop incoming chunks.
+			if (stream && ((stream as any).cancelling || (stream as any).cancelled || stream.status === MessageStatus.CANCELLED)) {
+				logger.debug(
+					`[STREAM] Dropping chunk for cancelled message ${messageId} (sequence ignored, size=${chunk?.length || 0})`,
+				);
+				return; // Do not process further
+			}
+
 			// Initialize stream state if it doesn't exist
 			if (!stream) {
 				// ... (Initialization logic - same as before) ...
@@ -2083,12 +2096,19 @@ class StreamingService extends EventEmitter {
 					contentBlocks: new Map(),
 					homeDataResults: [],
 					webSearchResults: [],
+					cancelled: false,
 				};
 				this.activeStreams.set(messageId, stream);
 			}
 
 			// --- Iteration Detection ---
 			let isNewIteration = false;
+			if (!stream) {
+				// Should not happen, but guard for TS and runtime safety
+				logger.error(`[STREAM] Stream unexpectedly undefined after initialization for ${messageId}`);
+				return;
+			}
+
 			if (requestId && requestId !== stream.currentRequestId) {
 				if (stream.text && stream.text.trim().length > 0) {
 					isNewIteration = true;
@@ -3769,6 +3789,13 @@ class StreamingService extends EventEmitter {
 			logger.warn(
 				`[STREAM] [${requestId}] Could not lock stream ${messageId} for cancellation - may already be completing`,
 			);
+		}
+
+		// Mark the in-memory stream (if present) as cancelled early to gate further chunks
+		const activeStream = this.activeStreams.get(messageId);
+		if (activeStream) {
+			(activeStream as any).cancelled = true;
+			this.activeStreams.set(messageId, activeStream);
 		}
 
 		// RACE CONDITION FIX 3: Get current message state for Claude request ID

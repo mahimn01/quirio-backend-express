@@ -29,6 +29,18 @@ import type {
 	OwnerCriteria,
 } from '../../property/types';
 
+// --- Defensive Utility -----------------------------------------------------
+// Normalize potentially non-array returns from propertySearchService to avoid
+// runtime errors like `properties.map is not a function`.
+function ensureArray<T = any>(val: any): T[] {
+	if (Array.isArray(val)) return val as T[];
+	if (!val) return [];
+	if (typeof val === 'object' && Array.isArray((val as any).data)) {
+		return (val as any).data as T[];
+	}
+	return [val as T];
+}
+
 // --- Define the structured return type ---
 interface PropertyHandlerResult {
 	tool_call_id: string;
@@ -512,11 +524,11 @@ async function handlePropertyDataToolCall(
 						max: args.options.maxPrice,
 					};
 				}
-				properties = await propertySearchService.getActiveListings(
+				properties = ensureArray(await propertySearchService.getActiveListings(
 					location,
 					priceRange,
 					options,
-				);
+				));
 				payload = {
 					success: true,
 					location,
@@ -542,18 +554,17 @@ async function handlePropertyDataToolCall(
 					args.quicklist,
 				);
 				if (normalizedQuicklist === 'not-vacant-not-owner-occupied') {
-					properties =
-						await propertySearchService.searchByMultipleQuicklists(
-							['not-vacant', 'not-owner-occupied'],
-							location,
-							options,
-						);
+					properties = ensureArray(await propertySearchService.searchByMultipleQuicklists(
+						['not-vacant', 'not-owner-occupied'],
+						location,
+						options,
+					));
 				} else {
-					properties = await propertySearchService.searchByQuicklist(
+					properties = ensureArray(await propertySearchService.searchByQuicklist(
 						normalizedQuicklist,
 						location,
 						options,
-					);
+					));
 				}
 					// **ENHANCED RESPONSE WITH COORDINATION**
 	payload = createEnhancedPropertyResponse(
@@ -596,12 +607,11 @@ async function handlePropertyDataToolCall(
 				const normalizedQuicklists = normalizeAndValidateQuickListArray(
 					args.quicklists,
 				);
-				properties =
-					await propertySearchService.searchByMultipleQuicklists(
-						normalizedQuicklists,
-						location,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.searchByMultipleQuicklists(
+					normalizedQuicklists,
+					location,
+					options,
+				));
 					// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
 					properties,
@@ -644,11 +654,11 @@ async function handlePropertyDataToolCall(
 					longitude: args.longitude,
 				};
 				const radiusMiles = args.radiusMiles || 1;
-				properties = await propertySearchService.searchByRadius(
+				properties = ensureArray(await propertySearchService.searchByRadius(
 					geoPoint,
 					radiusMiles,
 					options,
-				);
+				));
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
 					properties,
@@ -683,13 +693,12 @@ async function handlePropertyDataToolCall(
 				}
 				const minCount = args.minPropertyCount ?? 1;
 				const maxCount = args.maxPropertyCount ?? 100;
-				properties =
-					await propertySearchService.searchByOwnerPropertyCount(
-						location,
-						minCount,
-						maxCount,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.searchByOwnerPropertyCount(
+					location,
+					minCount,
+					maxCount,
+					options,
+				));
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
 					properties,
@@ -748,11 +757,11 @@ async function handlePropertyDataToolCall(
 							: [args.mlsStatus],
 					};
 				}
-				properties = await propertySearchService.searchByMLS(
+				properties = ensureArray(await propertySearchService.searchByMLS(
 					location,
 					mlsCriteria,
 					options,
-				);
+				));
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
 					properties,
@@ -785,11 +794,11 @@ async function handlePropertyDataToolCall(
 					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				const maxDaysOnMarket = args.maxDaysOnMarket ?? 7;
-				properties = await propertySearchService.getRecentListings(
+				properties = ensureArray(await propertySearchService.getRecentListings(
 					location,
 					maxDaysOnMarket,
 					options,
-				);
+				));
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
 					properties,
@@ -821,10 +830,10 @@ async function handlePropertyDataToolCall(
 				if (!location) {
 					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
-				properties = await propertySearchService.getPreForeclosures(
+				properties = ensureArray(await propertySearchService.getPreForeclosures(
 					location,
 					options,
-				);
+				));
 
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
@@ -864,13 +873,12 @@ async function handlePropertyDataToolCall(
 				}
 				const startDate = new Date(args.startDate);
 				const endDate = new Date(args.endDate);
-				properties =
-					await propertySearchService.getNoticeOfDefaultProperties(
-						startDate,
-						endDate,
-						location,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.getNoticeOfDefaultProperties(
+					startDate,
+					endDate,
+					location,
+					options,
+				));
 				
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
@@ -911,13 +919,12 @@ async function handlePropertyDataToolCall(
 				}
 				const startDate = new Date(args.startDate);
 				const endDate = new Date(args.endDate);
-				properties =
-					await propertySearchService.getPropertiesWithAuctionDates(
-						startDate,
-						endDate,
-						location,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.getPropertiesWithAuctionDates(
+					startDate,
+					endDate,
+					location,
+					options,
+				));
 				
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
@@ -951,10 +958,10 @@ async function handlePropertyDataToolCall(
 				if (!location) {
 					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
-				properties = await propertySearchService.getVacantProperties(
+				properties = ensureArray(await propertySearchService.getVacantProperties(
 					location,
 					options,
-				);
+				));
 
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
@@ -987,11 +994,10 @@ async function handlePropertyDataToolCall(
 				if (!location) {
 					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
-				properties =
-					await propertySearchService.getNotVacantNotOwnerOccupiedProperties(
-						location,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.getNotVacantNotOwnerOccupiedProperties(
+					location,
+					options,
+				));
 
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
@@ -1024,11 +1030,10 @@ async function handlePropertyDataToolCall(
 				if (!location) {
 					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
-				properties =
-					await propertySearchService.getResidentialVacantLandProperties(
-						location,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.getResidentialVacantLandProperties(
+					location,
+					options,
+				));
 
 
 				// **ENHANCED RESPONSE WITH COORDINATION**
@@ -1071,12 +1076,11 @@ async function handlePropertyDataToolCall(
 				if (!location) {
 					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
-				properties =
-					await propertySearchService.getPropertiesWithSpecificLoanTypes(
-						args.loanTypes,
-						location,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.getPropertiesWithSpecificLoanTypes(
+					args.loanTypes,
+					location,
+					options,
+				));
 
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
@@ -1118,12 +1122,11 @@ async function handlePropertyDataToolCall(
 				if (!location) {
 					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
-				properties =
-					await propertySearchService.getOffMarketPropertiesWithSpecificLoanTypes(
-						args.loanTypes,
-						location,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.getOffMarketPropertiesWithSpecificLoanTypes(
+					args.loanTypes,
+					location,
+					options,
+				));
 
 					// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
@@ -1156,11 +1159,10 @@ async function handlePropertyDataToolCall(
 				if (!location) {
 					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
-				properties =
-					await propertySearchService.getSingleFamilyProperties(
-						location,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.getSingleFamilyProperties(
+					location,
+					options,
+				));
 
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
@@ -1193,11 +1195,10 @@ async function handlePropertyDataToolCall(
 				if (!location) {
 					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
-				properties =
-					await propertySearchService.getMultiFamilyProperties(
-						location,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.getMultiFamilyProperties(
+					location,
+					options,
+				));
 
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
@@ -1231,12 +1232,11 @@ async function handlePropertyDataToolCall(
 					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				const maxInterestRate = args.maxInterestRate || 3;
-				properties =
-					await propertySearchService.getOffMarketSubjectToProperties(
-						maxInterestRate,
-						location,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.getOffMarketSubjectToProperties(
+					maxInterestRate,
+					location,
+					options,
+				));
 
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
@@ -1271,13 +1271,12 @@ async function handlePropertyDataToolCall(
 				}
 				const minDaysOnMarket = args.minDaysOnMarket || 90;
 				const maxInterestRate = args.maxInterestRate || 3;
-				properties =
-					await propertySearchService.getOnMarketLongListingProperties(
-						minDaysOnMarket,
-						maxInterestRate,
-						location,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.getOnMarketLongListingProperties(
+					minDaysOnMarket,
+					maxInterestRate,
+					location,
+					options,
+				));
 
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
@@ -1311,11 +1310,10 @@ async function handlePropertyDataToolCall(
 				if (!location) {
 					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
-				properties =
-					await propertySearchService.getVacantPreForeclosures(
-						location,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.getVacantPreForeclosures(
+					location,
+					options,
+				));
 
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
@@ -1352,13 +1350,12 @@ async function handlePropertyDataToolCall(
 				const maxRecordingDate = args.endDate
 					? new Date(args.endDate)
 					: new Date();
-				properties =
-					await propertySearchService.getOlderPreForeclosures(
-						maxYearBuilt,
-						maxRecordingDate,
-						location,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.getOlderPreForeclosures(
+					maxYearBuilt,
+					maxRecordingDate,
+					location,
+					options,
+				));
 				
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
@@ -1397,16 +1394,15 @@ async function handlePropertyDataToolCall(
 				const minOwnershipYears = args.minOwnershipYears || 5;
 				const maxPrice = args.maxPrice || 200000;
 				const minEquityPercent = args.minEquityPercent || 50;
-				properties =
-					await propertySearchService.getSmallVacantProperties(
-						maxYearBuilt,
-						maxSqFt,
-						minOwnershipYears,
-						maxPrice,
-						minEquityPercent,
-						location,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.getSmallVacantProperties(
+					maxYearBuilt,
+					maxSqFt,
+					minOwnershipYears,
+					maxPrice,
+					minEquityPercent,
+					location,
+					options,
+				));
 				
 					// **ENHANCED RESPONSE WITH COORDINATION**
 					payload = createEnhancedPropertyResponse(
@@ -1444,14 +1440,13 @@ async function handlePropertyDataToolCall(
 				const minBedrooms = args.minBedrooms || 3;
 				const minBathrooms = args.minBathrooms || 2;
 				const minOwnershipYears = args.minOwnershipYears || 5;
-				properties =
-					await propertySearchService.getMidRangeVacantProperties(
-						minBedrooms,
-						minBathrooms,
-						minOwnershipYears,
-						location,
-						options,
-					);
+				properties = ensureArray(await propertySearchService.getMidRangeVacantProperties(
+					minBedrooms,
+					minBathrooms,
+					minOwnershipYears,
+					location,
+					options,
+				));
 					
 					
 					// **ENHANCED RESPONSE WITH COORDINATION**
@@ -1487,17 +1482,15 @@ async function handlePropertyDataToolCall(
 				}
 				const ownerType = args.ownerType || 'Individual';
 				if (ownerType === 'Individual') {
-					properties =
-						await propertySearchService.getCashBuyerIndividualProperties(
-							location,
-							options,
-						);
+					properties = ensureArray(await propertySearchService.getCashBuyerIndividualProperties(
+						location,
+						options,
+					));
 				} else if (ownerType === 'Company Owned') {
-					properties =
-						await propertySearchService.getCashBuyerCorporateProperties(
-							location,
-							options,
-						);
+					properties = ensureArray(await propertySearchService.getCashBuyerCorporateProperties(
+						location,
+						options,
+					));
 				} else {
 					throw new Error(
 						`Invalid owner type: ${ownerType}. Must be 'Individual' or 'Company Owned'.`,
@@ -1563,7 +1556,7 @@ async function handlePropertyDataToolCall(
 					);
 				}
 
-				properties = await propertySearchService.buildComplexSearch(
+				properties = ensureArray(await propertySearchService.buildComplexSearch(
 					location,
 					propertyType,
 					buildingCriteria,
@@ -1576,7 +1569,7 @@ async function handlePropertyDataToolCall(
 					lotCriteria,
 					quicklists,
 					options,
-				);
+				));
 
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(

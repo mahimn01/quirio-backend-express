@@ -112,10 +112,16 @@ class RagDocumentStatusChecker {
      */
     private async checkVectorsExist(documentId: string): Promise<boolean> {
         try {
-            const count = await vectorDatabaseService.countByFilter({
-                must: [{ key: 'documentId', match: { value: documentId } }]
+            // Support both legacy and namespaced metadata key layouts
+            // Primary: metadata.documentId stored as field 'metadata.documentId' in Qdrant filter usage via vectorDatabaseService helpers
+            // Some inserts may have used metadata.originalDocumentId only (especially doc-level vectors)
+            const primaryCount = await vectorDatabaseService.countByFilter({
+                should: [
+                    { key: 'metadata.documentId', match: { value: documentId } },
+                    { key: 'metadata.originalDocumentId', match: { value: documentId } },
+                ],
             });
-            return count > 0;
+            return primaryCount > 0;
         } catch (error) {
             logger.warn(`Could not check vector existence for document ${documentId}:`, error);
             return false;
