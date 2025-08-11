@@ -3,14 +3,13 @@
 name: Deploy Backend to GKE Autopilot
 
 on:
-  push:
+  workflow_run:
+    workflows: ["Backend CI, Build & Release"]
+    types:
+      - completed
     branches:
       - main
       - develop
-    tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
-      - 'v[0-9]+.[0-9]+.[0-9]+-dev.[0-9]+'
-      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
 
 env:
   GCP_PROJECT_ID: quirio
@@ -25,6 +24,7 @@ jobs:
   deploy:
     name: Deploy to Autopilot
     runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
     permissions:
       contents: read
       id-token: write  # Required for Workload Identity Federation
