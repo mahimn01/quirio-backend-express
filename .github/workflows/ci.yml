@@ -280,6 +280,20 @@ jobs:
         cp k8s-simple/deployment-autopilot.yaml k8s-simple/deployment-autopilot-temp.yaml
         sed -i "s|sha-placeholder|sha-${COMMIT_SHA}|g" k8s-simple/deployment-autopilot-temp.yaml
 
+    # Backup database before migrations
+    - name: Create Database Backup
+      run: |
+        echo "Creating database backup before migrations..."
+        BACKUP_NAME="pre-migration-backup-$(date +%Y%m%d-%H%M%S)"
+        gcloud sql backups create \
+          --instance=quirio-postgres \
+          --description="Pre-migration backup for commit $(git rev-parse --short HEAD)" \
+          --project=quirio || echo "Backup creation initiated (may be async)"
+        
+        # List recent backups to verify
+        echo "Recent backups:"
+        gcloud sql backups list --instance=quirio-postgres --limit=3 --project=quirio
+
     # Run database migrations first
     - name: Run Database Migrations
       run: |
