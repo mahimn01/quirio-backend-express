@@ -688,8 +688,18 @@ class DocumentRagIntegrationServiceV2 {
 
 			// Extract text content (tries LlamaParse first, then fallback methods)
 			const textContent = await documentProcessingService.extractTextFromPdfWithLlamaParse(tempPath);
-			if (!textContent || textContent.length < 100) {
-				throw new Error('Insufficient text content extracted');
+			const minChars = parseInt(process.env.MIN_RAG_TEXT_CHARS || '100', 10);
+			const acceptShort = String(process.env.RAG_ACCEPT_SHORT_DOCS || '').toLowerCase() === 'true';
+			if (!textContent || textContent.trim().length === 0) {
+				throw new Error('Insufficient text content extracted (0 chars)');
+			}
+			if (textContent.length < minChars) {
+				if (acceptShort && textContent.length >= Math.min(25, minChars * 0.25)) {
+					// Accept short content but tag metadata later via contentError flag
+					logger.warn(`⚠️ Accepting short document ${documentId}: ${textContent.length} < ${minChars} (RAG_ACCEPT_SHORT_DOCS=true)`);
+				} else {
+					throw new Error(`Insufficient text content extracted (${textContent.length} < ${minChars})`);
+				}
 			}
 
 			// Process with vector database

@@ -44,6 +44,7 @@ class DocumentProcessingService {
 	private currentKeyIndex: number;
 	private fallbackToPdfJs: boolean;
 	private fallbackToBasicParsing: boolean;
+	private minExtractedChars: number;
 
 	constructor() {
 		// Get API keys from environment
@@ -58,15 +59,11 @@ class DocumentProcessingService {
 		// LlamaParse configuration with multiple API keys for rotation
 		// Prefer dedicated LlamaParse keys if provided, then fall back to Llama Cloud keys.
 		this.llamaApiKeys = [
-			process.env.LLAMAPARSE_API_KEY || '',
-			process.env.LLAMAPARSE_API_KEY_1 || '',
-			process.env.LLAMAPARSE_API_KEY_2 || '',
-			process.env.LLAMAPARSE_API_KEY_3 || '',
 			process.env.LLAMA_CLOUD_API_KEY || '',
 			process.env.LLAMA_CLOUD_API_KEY_1 || '',
 			process.env.LLAMA_CLOUD_API_KEY_2 || '',
 			process.env.LLAMA_CLOUD_API_KEY_3 || ''
-		].filter(key => key.length > 0); // Remove empty keys
+		].filter(key => key.length > 0); // Remove empty keys (Cloud keys only per configuration)
 		
 		this.currentKeyIndex = 0;
 		
@@ -81,6 +78,9 @@ class DocumentProcessingService {
 		this.fallbackToPdfJs = process.env.FALLBACK_TO_PDFJS !== 'false';
 		this.fallbackToBasicParsing =
 			process.env.FALLBACK_TO_BASIC_PARSING !== 'false';
+
+		// Minimum characters required for a document to be considered valid (configurable)
+		this.minExtractedChars = parseInt(process.env.MIN_RAG_TEXT_CHARS || '100', 10);
 
 		// Initialize chunking config
 		this.chunkingConfig = {
@@ -103,9 +103,31 @@ class DocumentProcessingService {
 		logger.info(
 			`LlamaParse: ${this.llamaApiKeys.length > 0 ? `configured with ${this.llamaApiKeys.length} key(s)` : 'not configured'}`,
 		);
+		logger.info(`Min extracted chars threshold: ${this.minExtractedChars}`);
 		logger.info(
 			`Fallbacks: PDF.js=${this.fallbackToPdfJs ? 'enabled' : 'disabled'}, Basic=${this.fallbackToBasicParsing ? 'enabled' : 'disabled'}`,
 		);
+	}
+
+	/**
+	 * Refresh LlamaParse API keys from current process.env (after secrets load)
+	 */
+	public refreshLlamaParseKeys(): void {
+		const previousCount = this.llamaApiKeys?.length || 0;
+		this.llamaApiKeys = [
+			process.env.LLAMA_CLOUD_API_KEY || '',
+			process.env.LLAMA_CLOUD_API_KEY_1 || '',
+			process.env.LLAMA_CLOUD_API_KEY_2 || '',
+			process.env.LLAMA_CLOUD_API_KEY_3 || ''
+		].filter(k => k.length > 0);
+		if (this.llamaApiKeys.length === 0) {
+			logger.warn('refreshLlamaParseKeys: No LLAMA_CLOUD_API_KEY* values present');
+			this.llamaParse = undefined;
+			return;
+		}
+		if (this.currentKeyIndex >= this.llamaApiKeys.length) this.currentKeyIndex = 0;
+		this.initializeLlamaParseWithCurrentKey();
+		logger.info(`🔄 Refreshed LlamaParse API keys (cloud only): now have ${this.llamaApiKeys.length} (was ${previousCount})`);
 	}
 
 	/**
@@ -144,9 +166,9 @@ class DocumentProcessingService {
 			return false;
 		}
 
+		const prevIndex = this.currentKeyIndex;
 		this.currentKeyIndex = (this.currentKeyIndex + 1) % this.llamaApiKeys.length;
-		logger.warn(`Rotating to LlamaParse API key ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length}`);
-		
+		logger.warn(`Rotating LlamaParse API key ${prevIndex + 1} -> ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length}`);
 		this.initializeLlamaParseWithCurrentKey();
 		return true;
 	}

@@ -148,6 +148,7 @@ class SecretsManager {
       
       // LlamaParse API Keys (3 keys for rotation)
       'LLAMA_CLOUD_API_KEY',
+  'LLAMA_CLOUD_API_KEY_1',
       'LLAMA_CLOUD_API_KEY_2',
       'LLAMA_CLOUD_API_KEY_3',
       

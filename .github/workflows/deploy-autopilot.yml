@@ -1,0 +1,76 @@
+# .github/workflows/deploy-autopilot.yml
+# AUTOPILOT VERSION - Minimal changes from original!
+name: Deploy Backend to GKE Autopilot
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-dev.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
+
+env:
+  GCP_PROJECT_ID: quirio
+  GCP_REGION: us-central1
+  GAR_REPO: quirio
+  GAR_IMAGE_NAME: quirio-backend-express
+  # CHANGE 1: Use Autopilot cluster
+  GKE_CLUSTER: quirio-autopilot
+  GKE_REGION: us-central1
+
+jobs:
+  deploy:
+    name: Deploy to Autopilot
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Authenticate to Google Cloud
+      uses: google-github-actions/auth@v2
+      with:
+        workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        service_account: ${{ secrets.GCP_CI_DEPLOYER_SA }}
+
+    - name: Setup gcloud SDK
+      uses: google-github-actions/setup-gcloud@v2
+
+    # CHANGE 2: Use region instead of zone for Autopilot
+    - name: Get GKE credentials
+      run: |
+        gcloud container clusters get-credentials ${{ env.GKE_CLUSTER }} \
+          --region=${{ env.GKE_REGION }} \
+          --project=${{ env.GCP_PROJECT_ID }}
+
+    - name: Get image tag
+      id: get_tag
+      run: |
+        if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+          echo "TAG=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+        else
+          echo "TAG=sha-${GITHUB_SHA::7}" >> $GITHUB_OUTPUT
+        fi
+
+    - name: Update deployment image
+      run: |
+        IMAGE="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}:${{ steps.get_tag.outputs.TAG }}"
+        
+        # CHANGE 3: Use the autopilot deployment file
+        sed -i "s|image: .*quirio-backend-express:.*|image: ${IMAGE}|g" k8s-simple/deployment-autopilot.yaml
+        
+    # CHANGE 4: Apply the autopilot deployment
+    - name: Deploy to Autopilot
+      run: |
+        kubectl apply -f k8s-simple/deployment-autopilot.yaml
+        kubectl apply -f k8s-simple/service.yaml
+        kubectl apply -f k8s-simple/redis-deployment.yaml
+        
+    - name: Verify deployment
+      run: |
+        kubectl rollout status deployment/quirio-backend-app --timeout=5m
+        kubectl get pods
+        kubectl get hpa

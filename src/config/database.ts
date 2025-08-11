@@ -121,6 +121,16 @@ const connectDB = async (): Promise<void> => {
 		// Initialize secrets from Google Cloud Secret Manager first (production/staging only)
 		await initializeSecrets();
 
+		// After secrets are loaded, refresh LlamaParse keys (if service already imported as singleton elsewhere)
+		try {
+			const { default: documentProcessingService } = await import('../services/ai/rag/documentProcessingService');
+			if (typeof (documentProcessingService as any).refreshLlamaParseKeys === 'function') {
+				(documentProcessingService as any).refreshLlamaParseKeys();
+			}
+		} catch (e) {
+			console.log('Could not refresh LlamaParse keys (service may not be imported yet):', e instanceof Error ? e.message : e);
+		}
+
 		// Test connection with timeout
 		const connectionTimeout = setTimeout(() => {
 			throw new Error('Database connection timeout after 30 seconds');
