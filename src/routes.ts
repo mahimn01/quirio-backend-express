@@ -51,6 +51,7 @@ import feedbackValidators from './validators/feedbackValidators';
 import fileStorage from './lib/fileStorage';
 import SystemDocument from './models/systemDocument.model';
 import db from './models';
+import { QueryTypes } from 'sequelize';
 import homeSaveService from './services/homeSaveService';
 import systemDocumentLoadingState from './services/systemDocumentLoadingState';
 import { getStatusCacheStats } from './services/ai/tools/standardErrorResponses';
@@ -246,6 +247,29 @@ export default function registerRoutes(): Router {
 							RagProcessingQueue.count({ where: { status: 'failed' } }),
 							RagProcessingQueue.count({ where: { status: 'completed' } })
 						]);
+
+						// Distinct document counts for clearer backlog picture
+						const [distinctPending, distinctPendingSystem, distinctPendingRegular] = await Promise.all([
+							db.sequelize.query<{ count: string }>(
+								"SELECT COUNT(DISTINCT document_id) AS count FROM rag_processing_queue WHERE status = 'pending'",
+								{ type: QueryTypes.SELECT }
+							),
+							db.sequelize.query<{ count: string }>(
+								"SELECT COUNT(DISTINCT document_id) AS count FROM rag_processing_queue WHERE status = 'pending' AND document_type = 'system'",
+								{ type: QueryTypes.SELECT }
+							),
+							db.sequelize.query<{ count: string }>(
+								"SELECT COUNT(DISTINCT document_id) AS count FROM rag_processing_queue WHERE status = 'pending' AND document_type = 'regular'",
+								{ type: QueryTypes.SELECT }
+							)
+						]).then(results => results.map(r => parseInt((r[0]?.count || '0') as any, 10)) as [number, number, number]);
+
+						// Cloud vs DB counts (helps reconcile expectations)
+						let cloudVsDb: any = null;
+						try {
+							const cloudSvc = (await import('./services/enterpriseCloudSystemDocumentService')).enterpriseCloudSystemDocumentService;
+							cloudVsDb = await cloudSvc.getCloudVsDbCounts();
+						} catch { /* ignore */ }
 						const ragEnabled = process.env.RAG_ENABLED !== 'false';
 						let vectorMetrics: { vectors?: number; points?: number } = {};
 						if (ragEnabled) {
@@ -264,8 +288,12 @@ export default function registerRoutes(): Router {
 								processing: processingCount,
 								failed: failedCount,
 								completed: completedCount,
-								total: pendingCount + processingCount + failedCount + completedCount
-							}
+								total: pendingCount + processingCount + failedCount + completedCount,
+								distinctDocumentsPending: distinctPending,
+								distinctSystemDocumentsPending: distinctPendingSystem,
+								distinctRegularDocumentsPending: distinctPendingRegular
+							},
+							cloudVsDb
 						};
 					} catch (e) {
 						base.database = 'degraded';
@@ -418,6 +446,54 @@ export default function registerRoutes(): Router {
 				res.json({ count: failures.length, failures });
 			} catch (e) {
 				res.status(500).json({ error: 'Unable to fetch failures' });
+			}
+		});
+
+		// Diagnostics: RAG queue detailed stats (active vs lifetime, per type/op)
+		router.get('/api/ops/rag-queue/stats', async (_req: Request, res: Response) => {
+			try {
+				const [activeCounts, lifetimeCounts, distinctPendingByType, byOperation] = await Promise.all([
+					db.sequelize.query(
+						`SELECT status, COUNT(*)::int AS count
+						 FROM rag_processing_queue
+						 WHERE status IN ('pending','processing')
+						 GROUP BY status`,
+						{ type: QueryTypes.SELECT }
+					),
+					db.sequelize.query(
+						`SELECT status, COUNT(*)::int AS count
+						 FROM rag_processing_queue
+						 GROUP BY status`,
+						{ type: QueryTypes.SELECT }
+					),
+					db.sequelize.query(
+						`SELECT document_type, COUNT(DISTINCT document_id)::int AS count
+						 FROM rag_processing_queue
+						 WHERE status = 'pending'
+						 GROUP BY document_type`,
+						{ type: QueryTypes.SELECT }
+					),
+					db.sequelize.query(
+						`SELECT operation, status, COUNT(*)::int AS count
+						 FROM rag_processing_queue
+						 GROUP BY operation, status
+						 ORDER BY operation, status`,
+						{ type: QueryTypes.SELECT }
+					)
+				]);
+
+				const normalize = (rows: any[], key: string) => rows.reduce((acc: any, r: any) => { acc[r[key]] = r.count; return acc; }, {});
+				const response = {
+					active: normalize(activeCounts as any[], 'status'),
+					lifetime: normalize(lifetimeCounts as any[], 'status'),
+					distinctPendingByType: normalize(distinctPendingByType as any[], 'document_type'),
+					byOperation: (byOperation as any[]),
+				};
+
+				res.json(response);
+			} catch (e) {
+				logger.error('Unable to compute rag-queue stats:', e);
+				res.status(500).json({ error: 'Unable to compute rag-queue stats' });
 			}
 		});
 
