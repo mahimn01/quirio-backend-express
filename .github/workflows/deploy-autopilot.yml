@@ -36,44 +36,50 @@ jobs:
     - name: Authenticate to Google Cloud
       uses: google-github-actions/auth@v2
       with:
-        workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-        service_account: ${{ secrets.GCP_CI_DEPLOYER_SA }}
+        credentials_json: ${{ secrets.GCP_SA_KEY_STAGING }}
 
     - name: Setup gcloud SDK
       uses: google-github-actions/setup-gcloud@v2
+    
+    - name: Install GKE auth plugin
+      run: gcloud components install gke-gcloud-auth-plugin
 
     # CHANGE 2: Use region instead of zone for Autopilot
     - name: Get GKE credentials
       run: |
+        export USE_GKE_GCLOUD_AUTH_PLUGIN=True
         gcloud container clusters get-credentials ${{ env.GKE_CLUSTER }} \
           --region=${{ env.GKE_REGION }} \
           --project=${{ env.GCP_PROJECT_ID }}
 
-    - name: Get image tag
-      id: get_tag
-      run: |
-        if [[ "${{ github.ref }}" == refs/tags/* ]]; then
-          echo "TAG=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-        else
-          echo "TAG=sha-${GITHUB_SHA::7}" >> $GITHUB_OUTPUT
-        fi
-
     - name: Update deployment image
       run: |
-        IMAGE="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}:${{ steps.get_tag.outputs.TAG }}"
+        COMMIT_SHA=$(git rev-parse --short HEAD)
+        IMAGE="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}:sha-${COMMIT_SHA}"
         
-        # CHANGE 3: Use the autopilot deployment file
-        sed -i "s|image: .*quirio-backend-express:.*|image: ${IMAGE}|g" k8s-simple/deployment-autopilot.yaml
+        echo "Deploying image: ${IMAGE}"
+        
+        # Create a temporary deployment file with the correct image tag
+        cp k8s-simple/deployment-autopilot.yaml k8s-simple/deployment-autopilot-temp.yaml
+        sed -i "s|sha-placeholder|sha-${COMMIT_SHA}|g" k8s-simple/deployment-autopilot-temp.yaml
         
     # CHANGE 4: Apply the autopilot deployment
     - name: Deploy to Autopilot
       run: |
-        kubectl apply -f k8s-simple/deployment-autopilot.yaml
+        export USE_GKE_GCLOUD_AUTH_PLUGIN=True
+        kubectl apply -f k8s-simple/deployment-autopilot-temp.yaml
         kubectl apply -f k8s-simple/service.yaml
         kubectl apply -f k8s-simple/redis-deployment.yaml
         
+        # Clean up temporary file
+        rm k8s-simple/deployment-autopilot-temp.yaml
+        
     - name: Verify deployment
       run: |
+        export USE_GKE_GCLOUD_AUTH_PLUGIN=True
         kubectl rollout status deployment/quirio-backend-app --timeout=5m
         kubectl get pods
         kubectl get hpa
+        
+        echo "Verifying deployment image..."
+        kubectl get deployment quirio-backend-app -o jsonpath='{.spec.template.spec.containers[0].image}'
