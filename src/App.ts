@@ -68,9 +68,8 @@ export default class App {
 			// Register all routes
 			this.routes();
 
-			// Add error handling middleware
+			// Add error handling middleware (must be last)
 			this.express.use(addErrorHandler);
-			this.express.use(apiLimiter);
 
 			// Setup Swagger in development/test
 			if (NODE_ENV && NODE_ENV !== 'prod') {
@@ -429,8 +428,9 @@ export default class App {
 	 * Apply middleware
 	 */
 	private middleware(): void {
-		// Trust proxy for GKE load balancer (fixes rate limiting X-Forwarded-For errors)
-		this.express.set('trust proxy', true);
+		// Trust only the first proxy hop (e.g., GCLB/ingress) to avoid permissive trust proxy
+		// This prevents IP spoofing for rate-limits while still honoring X-Forwarded-For
+		this.express.set('trust proxy', 1);
 
 		// Ultra-light health probes mounted BEFORE any heavy middleware to bypass parsing, CORS, helmet, etc.
 		// These endpoints must never touch DB or other services and must not call next().
@@ -441,6 +441,10 @@ export default class App {
 			res.status(200).json({ status: 'ok', ts: new Date().toISOString() });
 		});
 		
+		// Global rate limiting (placed early to minimize work on rejected requests)
+		// Note: Ultra-light health endpoints above terminate the response and thus bypass this limiter.
+		this.express.use(apiLimiter);
+
 		// Request ID for tracing
 		this.express.use(requestIdHeader);
 		

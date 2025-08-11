@@ -56,8 +56,14 @@ class DocumentProcessingService {
 		this.openai = new OpenAI({ apiKey: openaiApiKey });
 
 		// LlamaParse configuration with multiple API keys for rotation
+		// Prefer dedicated LlamaParse keys if provided, then fall back to Llama Cloud keys.
 		this.llamaApiKeys = [
-			process.env.LLAMA_CLOUD_API_KEY_1 || process.env.LLAMA_CLOUD_API_KEY || '',
+			process.env.LLAMAPARSE_API_KEY || '',
+			process.env.LLAMAPARSE_API_KEY_1 || '',
+			process.env.LLAMAPARSE_API_KEY_2 || '',
+			process.env.LLAMAPARSE_API_KEY_3 || '',
+			process.env.LLAMA_CLOUD_API_KEY || '',
+			process.env.LLAMA_CLOUD_API_KEY_1 || '',
 			process.env.LLAMA_CLOUD_API_KEY_2 || '',
 			process.env.LLAMA_CLOUD_API_KEY_3 || ''
 		].filter(key => key.length > 0); // Remove empty keys
@@ -111,13 +117,22 @@ class DocumentProcessingService {
 		}
 
 		const currentKey = this.llamaApiKeys[this.currentKeyIndex];
+		// Prefer explicit LlamaParse API base URL to avoid accidentally using LlamaCloud endpoints
+		// which can cause "Invalid authentication token" if the token type is for LlamaParse.
+		const llamaParseBaseUrl = process.env.LLAMAPARSE_BASE_URL?.trim() ||
+			process.env.LLAMA_PARSE_BASE_URL?.trim() ||
+			"https://api.llamaparse.com"; // known public endpoint for LlamaParse
+
 		this.llamaParse = new LlamaParseReader({
 			apiKey: currentKey,
 			resultType: "text", // "text" or "markdown"
 			verbose: false,
+			// Many versions of LlamaIndex's LlamaParseReader accept baseUrl; provide it explicitly
+			// so we don't hit the wrong service domain with a valid token.
+			baseUrl: llamaParseBaseUrl as any,
 		});
 
-		logger.debug(`Initialized LlamaParse with key ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length}`);
+		logger.debug(`Initialized LlamaParse with key ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length} (baseUrl=${llamaParseBaseUrl})`);
 	}
 
 	/**
@@ -144,7 +159,7 @@ class DocumentProcessingService {
 		const originalKeyIndex = this.currentKeyIndex;
 		
 		// Try all available keys
-		for (let attempts = 0; attempts < this.llamaApiKeys.length; attempts++) {
+		for (const _ of this.llamaApiKeys) {
 			try {
 				logger.info(`Attempting LlamaParse with key ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length}`);
 				return await this.extractWithLlamaParseInternal(filePath);
@@ -152,9 +167,15 @@ class DocumentProcessingService {
 				lastError = error instanceof Error ? error : new Error(String(error));
 				logger.warn(`LlamaParse failed with key ${this.currentKeyIndex + 1}: ${lastError.message}`);
 				
-				// Check if it's a rate limit or auth error (try next key)
+				// Check if it's an auth/quota/rate-limit error (try next key)
 				const errorMessage = lastError.message.toLowerCase();
-				if (errorMessage.includes('rate limit') || errorMessage.includes('unauthorized') || errorMessage.includes('quota')) {
+				const isAuthLike = errorMessage.includes('unauthorized') ||
+					errorMessage.includes('forbidden') ||
+					errorMessage.includes('invalid authentication token') ||
+					errorMessage.includes('invalid token') ||
+					errorMessage.includes('authentication');
+				const isThrottle = errorMessage.includes('rate limit') || errorMessage.includes('quota');
+				if (isAuthLike || isThrottle) {
 					if (!this.rotateApiKey()) {
 						break; // No more keys to try
 					}
@@ -597,7 +618,9 @@ class DocumentProcessingService {
 					const text = await fs.readFile(textFilePath, 'utf-8');
 
 					// Clean up
-					await fs.unlink(textFilePath).catch(() => {});
+					await fs.unlink(textFilePath).catch((err) => {
+						logger.debug(`Failed to remove temp file ${textFilePath}: ${err instanceof Error ? err.message : String(err)}`);
+					});
 
 					logger.info(
 						`Extracted ${text.length} characters using pdftotext`,

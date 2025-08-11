@@ -168,6 +168,12 @@ const apiLimiter = rateLimit({
 	max: 100, // Limit each IP to 100 requests per windowMs
 	standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers
 	legacyHeaders: false, // Disable the `X-RateLimit-*` headers
+  // Ensure we use Express's resolved IP (respects trust proxy setting of 1)
+  keyGenerator: (req) => {
+    // req.ip is derived by Express considering trust proxy setting
+    // Fallback to connection remote address if needed
+    return (req.ip || (req.socket && (req.socket as any).remoteAddress) || 'unknown') as string;
+  },
 	message:
 		'Too many requests from this IP, please try again after 15 minutes',
 });

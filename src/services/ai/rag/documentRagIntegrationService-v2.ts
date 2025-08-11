@@ -44,7 +44,7 @@ class DocumentRagIntegrationServiceV2 {
 	private readonly BATCH_SIZE = Math.max(1, parseInt(process.env.RAG_BATCH_SIZE || '', 10) || 1); // Default 1 to minimize DB load
 	private readonly PROCESSING_INTERVAL = Math.max(1000, parseInt(process.env.RAG_PROCESSING_INTERVAL_MS || '', 10) || 10000); // Default 10s
 	private readonly CLEANUP_INTERVAL = 3600000; // 1 hour
-	private readonly MAX_PROCESSING_TIME = 1800000; // 30 minutes timeout for recovery of stuck items
+	private readonly MAX_PROCESSING_TIME = Math.max(300000, parseInt(process.env.RAG_MAX_PROCESSING_MS || '', 10) || 1800000); // default 30m, min 5m
 	private readonly OPERATION_TIMEOUT_MS = Math.max(60000, parseInt(process.env.RAG_OPERATION_TIMEOUT_MS || '', 10) || 300000); // 5 minutes per item
 	private readonly MAX_RSS_MB = Math.max(0, parseInt(process.env.RAG_MAX_RSS_MB || '', 10) || 0); // 0 = disabled
 	
@@ -56,6 +56,8 @@ class DocumentRagIntegrationServiceV2 {
 	private lastDbCheckAt: number = 0;
 	private lastDbCheckOk: boolean = false;
 	private lastMemoryWarnAt: number = 0;
+	private lastRecoveryCheckAt: number = 0;
+	private readonly RECOVERY_CHECK_INTERVAL_MS = Math.max(60000, parseInt(process.env.RAG_RECOVERY_CHECK_INTERVAL_MS || '', 10) || 300000); // 5 min
 
 	/**
 	 * Initialize the service
@@ -109,15 +111,20 @@ class DocumentRagIntegrationServiceV2 {
 
 		if (stuckItems.length > 0) {
 			logger.warn(`🔄 Recovering ${stuckItems.length} stuck processing items`);
-			
 			for (const item of stuckItems) {
-				await item.update({
-					status: 'pending',
-					processingStartedAt: undefined,
-					lastError: 'Recovered from stuck processing state'
-				});
+				try {
+					await item.update({
+						status: 'failed',
+						lastError: 'Recovered from stuck processing state (timeout)',
+						processingCompletedAt: new Date()
+					});
+					if (item.canRetry()) {
+						await item.resetForRetry();
+					}
+				} catch (e) {
+					logger.warn(`Failed to recover stuck item ${item.id}`, e);
+				}
 			}
-			
 			logger.info(`✅ Recovered ${stuckItems.length} stuck items`);
 		}
 	}
@@ -207,7 +214,10 @@ class DocumentRagIntegrationServiceV2 {
 	private async checkVectorsExist(documentId: string): Promise<boolean> {
 		try {
 			const count = await vectorDatabaseService.countByFilter({
-				must: [{ key: 'documentId', match: { value: documentId } }]
+				should: [
+					{ key: 'metadata.documentId', match: { value: documentId } },
+					{ key: 'metadata.originalDocumentId', match: { value: documentId } }
+				]
 			});
 			return count > 0;
 		} catch (error) {
@@ -248,6 +258,12 @@ class DocumentRagIntegrationServiceV2 {
 					this.pauseOnDbDown('DB not available during queue tick');
 					return;
 				}
+
+				// Periodically recover stuck 'processing' items so they don't accumulate and cause endless active counts
+				if (Date.now() - this.lastRecoveryCheckAt > this.RECOVERY_CHECK_INTERVAL_MS) {
+					await this.recoverStuckProcessingItems();
+					this.lastRecoveryCheckAt = Date.now();
+				}
 				await this.processQueueBatch();
 			} catch (error) {
 				logger.error('Error in queue processor:', error);
@@ -269,6 +285,8 @@ class DocumentRagIntegrationServiceV2 {
 			// Atomically claim next batch of pending items to avoid races across pods
 			const claimed = await this.claimPendingBatch(this.BATCH_SIZE);
 			if (claimed.length === 0) {
+				// Nothing to do: short idle backoff to avoid tight loop at tail
+				await new Promise(r => setTimeout(r, Math.min(2000, this.PROCESSING_INTERVAL)));
 				return;
 			}
 
@@ -297,6 +315,20 @@ class DocumentRagIntegrationServiceV2 {
 
 		try {
 			logger.info(`🔄 Processing ${queueItem.documentType} document ${queueItem.documentId} (${queueItem.operation})`);
+
+			// If this is a normal 'process' and vectors already exist, no work needed.
+			if (queueItem.operation === 'process') {
+				try {
+					const exists = await this.checkVectorsExist(queueItem.documentId);
+					if (exists) {
+						logger.info(`⏭️ Skipping processing for ${queueItem.documentId} as vectors already exist`);
+						await queueItem.markAsCompleted();
+						return;
+					}
+				} catch (e) {
+					logger.debug('Vector existence re-check failed (non-fatal), proceeding with processing', e);
+				}
+			}
 
 			// Execute the operation with a timeout guard
 			const op = (async () => {
@@ -341,6 +373,9 @@ class DocumentRagIntegrationServiceV2 {
 				logger.info(`🔄 Scheduling retry for document ${queueItem.documentId} (attempt ${attempt}) after ${retryDelay}ms`);
 				setTimeout(async () => {
 					try {
+						// Stamp a not-before to avoid immediate re-claiming by other pods
+						const notBefore = Date.now() + Math.floor(retryDelay / 2);
+						queueItem.metadata = { ...(queueItem.metadata || {}), notBeforeTs: notBefore };
 						await queueItem.resetForRetry();
 					} catch (retryError) {
 						logger.error(`Failed to schedule retry for document ${queueItem.documentId}:`, retryError);
@@ -361,6 +396,7 @@ class DocumentRagIntegrationServiceV2 {
 					SELECT p.id
 					FROM rag_processing_queue p
 					WHERE p.status = 'pending'
+					  AND (p.metadata->>'notBeforeTs' IS NULL OR (p.metadata->>'notBeforeTs')::bigint <= EXTRACT(EPOCH FROM NOW())*1000)
 					  AND NOT EXISTS (
 						SELECT 1
 						FROM rag_processing_queue x
@@ -682,6 +718,20 @@ class DocumentRagIntegrationServiceV2 {
 			const count = parseInt(stat.count, 10);
 			result[stat.status as keyof ProcessingStats] = count;
 			result.total += count;
+		}
+
+		// Add extra observability for tail behavior: oldest processing age and count over MAX_PROCESSING_TIME
+		try {
+			const [row] = await db.sequelize.query(
+				`SELECT COALESCE(EXTRACT(EPOCH FROM (NOW() - MIN(processing_started_at)))::int, 0) AS oldest_processing_age_s,
+					SUM(CASE WHEN processing_started_at IS NOT NULL AND NOW() - processing_started_at > INTERVAL '1 second' * :maxAge THEN 1 ELSE 0 END)::int AS over_age
+				 FROM rag_processing_queue WHERE status = 'processing'`,
+				{ replacements: { maxAge: Math.floor(this.MAX_PROCESSING_TIME / 1000) }, type: QueryTypes.SELECT }
+			) as any[];
+			(result as any).oldestProcessingAgeSeconds = row?.oldest_processing_age_s ?? 0;
+			(result as any).processingOverAge = row?.over_age ?? 0;
+		} catch (e) {
+			logger.debug('Unable to compute extended processing stats (non-fatal)', e);
 		}
 
 		return result;
