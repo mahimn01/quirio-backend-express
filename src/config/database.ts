@@ -1,4 +1,10 @@
 // config/database.ts - FIXED VERSION with Secrets Manager Integration
+//
+// RECOMMENDATION: Disable verbose SQL logging in production by setting DB_LOG_SQL=false in your environment.
+// For performance and security, only enable SQL logging for debugging or slow query analysis (set DB_LOG_SLOW_MS to e.g. 2000).
+// Example (production .env):
+//   DB_LOG_SQL=false
+//   DB_LOG_SLOW_MS=2000
 import { Sequelize } from 'sequelize';
 import environment, { initializeSecrets } from './environment';
 import { getDatabaseSSLConfig } from './ssl';

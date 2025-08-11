@@ -997,18 +997,23 @@ class EnhancedFileStorageService {
     try {
       const ref = (fileReference || '').trim();
 
+      // If it's a bare filename (no slash, not a hash, not a system doc), resolve directly for user uploads
+      const isBareFilename = !ref.includes('/') && !ref.startsWith('system-documents/') && !/^[a-f0-9]{32,}$/i.test(ref) && !/^[A-Za-z0-9+/=]+$/.test(ref) && ref.includes('.');
+      if (isBareFilename) {
+        // Direct filename reference; bucket will be chosen by getBucketAndFilename()
+        return ref;
+      }
+
       // Heuristic: if ref looks like a hash (base64 or hex) prefer content-hash resolution first
-  const looksLikeHex32 = /^[a-f0-9]{32,}$/i.test(ref);
-  // Base64-like (allowing / and +), minimum length to avoid short path segments
-  const looksLikeBase64 = /^[A-Za-z0-9+/=]+$/.test(ref) && ref.length >= 24;
-  // Explicit cloud path: known prefixes or has an extension at the end segment
-  const isExplicitCloudPath = ref.startsWith('system-documents/') || ref.startsWith('gs://') || ref.startsWith('http') || (ref.includes('/') && /\.[A-Za-z0-9]+$/.test(ref.split('/').pop() || ''));
-  const looksLikeFilename = ref.includes('.') && !looksLikeHex32 && !looksLikeBase64 && !isExplicitCloudPath;
+      const looksLikeHex32 = /^[a-f0-9]{32,}$/i.test(ref);
+      const looksLikeBase64 = /^[A-Za-z0-9+/=]+$/.test(ref) && ref.length >= 24;
+      const isExplicitCloudPath = ref.startsWith('system-documents/') || ref.startsWith('gs://') || ref.startsWith('http') || (ref.includes('/') && /\.[A-Za-z0-9]+$/.test(ref.split('/').pop() || ''));
+      const looksLikeFilename = ref.includes('.') && !looksLikeHex32 && !looksLikeBase64 && !isExplicitCloudPath;
 
       const { enterpriseCloudSystemDocumentService } = await import('../services/enterpriseCloudSystemDocumentService');
 
       // 1) Hash-first resolution
-  if (looksLikeHex32 || looksLikeBase64) {
+      if (looksLikeHex32 || looksLikeBase64) {
         const cloudPath = await enterpriseCloudSystemDocumentService.resolveCloudPathByContentHash(ref);
         if (cloudPath) {
           logger.debug(`✅ Resolved hash ${ref.substring(0,12)}... → ${cloudPath}`);
@@ -1017,7 +1022,7 @@ class EnhancedFileStorageService {
       }
 
       // 2) If an explicit cloud path, return as-is
-  if (isExplicitCloudPath) {
+      if (isExplicitCloudPath) {
         return ref;
       }
 
@@ -1036,7 +1041,7 @@ class EnhancedFileStorageService {
       }
 
       // 4) Final attempt: try resolving as hash again (in case heuristics misclassified)
-  const fallbackCloudPath = await enterpriseCloudSystemDocumentService.resolveCloudPathByContentHash(ref);
+      const fallbackCloudPath = await enterpriseCloudSystemDocumentService.resolveCloudPathByContentHash(ref);
       if (fallbackCloudPath) {
         logger.debug(`✅ Resolved via fallback hash lookup ${ref.substring(0,12)}... → ${fallbackCloudPath}`);
         return fallbackCloudPath;
