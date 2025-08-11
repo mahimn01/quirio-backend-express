@@ -449,12 +449,11 @@ export class EnterpriseCloudSystemDocumentService {
      */
     private async processSystemDocument(localPath: string, metadata: any, cloudFile: any): Promise<void> {
         try {
-            // Extract text content
-            const textContent = await documentProcessingService.extractTextFromPdf(localPath);
+            // Extract text content (tries LlamaParse first, then fallback methods)
+            const textContent = await documentProcessingService.extractTextFromPdfWithLlamaParse(localPath);
             // Log parser decision context
             const sizeBytes = (await fs.stat(localPath)).size;
-            const useLlama = !!process.env.LLAMA_CLOUD_API_KEY && sizeBytes <= 5 * 1024 * 1024;
-            logger.info(`Parser selection: ${useLlama ? 'LlamaParse-first' : 'Fallback-first'} (size=${sizeBytes} bytes)`);
+            logger.info(`Document processed with LlamaParse-first approach (size=${sizeBytes} bytes)`);
             
             // Generate document ID using canonical hash
             const documentId = this.generateDocumentId(metadata);
@@ -1111,6 +1110,22 @@ export class EnterpriseCloudSystemDocumentService {
             };
         } catch (error) {
             logger.error('Failed to get processing stats:', error);
+            return null;
+        }
+    }
+
+    /**
+     * Public stats for ops: fetch counts from cloud bucket and DB.
+     */
+    async getCloudVsDbCounts(): Promise<{ cloudTotal: number; dbTotal: number } | null> {
+        try {
+            const bucket = this.storage.bucket(this.bucketName);
+            const [files] = await bucket.getFiles({ autoPaginate: true });
+            const cloudTotal = files.filter(f => this.isDocumentFile(f.name)).length;
+            const dbTotal = await SystemDocument.count({ where: { isSystemDocument: true } });
+            return { cloudTotal, dbTotal };
+        } catch (error) {
+            logger.error('Failed to compute cloud vs db counts:', error);
             return null;
         }
     }

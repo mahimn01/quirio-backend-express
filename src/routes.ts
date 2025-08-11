@@ -204,76 +204,26 @@ export default function registerRoutes(): Router {
 
 		/**
 		 * GET /health
-		 * Basic health check endpoint
+		 * Lightweight health check endpoint with micro-cache and optional DB metrics.
+		 * Use query param db=true to include DB/queue stats; default is DB-less for probes.
 		 */
+		const healthCache: { last?: any; ts?: number } = {} as any;
 		healthRouter.get('/', async (req: Request, res: Response) => {
 			try {
-				// Check database connection
-				await db.sequelize.authenticate();
+				const includeDb = (req.query.db as string) === 'true';
+				const now = Date.now();
+				if (!includeDb && healthCache.last && healthCache.ts && now - healthCache.ts < 2000) {
+					return res.json(healthCache.last);
+				}
 
-				// Get basic system info
-				// const syncInfo = SystemDocumentStatusChecker.getLastSyncInfo(); // DISABLED: Legacy system replaced
-				const syncInfo = { 
-					status: 'Enterprise Cloud System Active', 
-					lastSync: new Date(), 
-					documentsInSync: true,
-					isRunning: true,
-					lastSyncTime: new Date(),
-					nextRunTime: null
-				};
-				const documentsCount = await SystemDocument.count({
-					where: { isSystemDocument: true },
-				});
-
-				// Get system document loading state
 				const systemLoadingStatus = systemDocumentLoadingState.getStatus();
-
-				// Get RAG queue statistics
-				let ragQueueStats: any = {};
-				try {
-					const pendingCount = await RagProcessingQueue.count({ where: { status: 'pending' } });
-					const processingCount = await RagProcessingQueue.count({ where: { status: 'processing' } });
-					const failedCount = await RagProcessingQueue.count({ where: { status: 'failed' } });
-					const completedCount = await RagProcessingQueue.count({ where: { status: 'completed' } });
-
-					ragQueueStats = {
-						pending: pendingCount,
-						processing: processingCount,
-						failed: failedCount,
-						completed: completedCount,
-						total: pendingCount + processingCount + failedCount + completedCount
-					};
-				} catch (e) {
-					logger.warn('Failed to fetch RAG queue stats for /health');
-					ragQueueStats = { error: 'Unable to fetch queue stats' };
-				}
-
-				const ragEnabled = process.env.RAG_ENABLED !== 'false';
-				let vectorMetrics: { vectors?: number; points?: number } = {};
-				let systemVectorsIndexed: number | null = null;
-				if (ragEnabled) {
-					try {
-						vectorMetrics = await documentRagIntegrationService.getVectorMetrics();
-						// Count system-doc vectors
-						const vectorDb = (await import('./services/ai/rag/vectorDatabaseService')).default;
-						systemVectorsIndexed = await vectorDb.countByFilter({
-							must: [{ key: 'metadata.source', match: { value: 'system' } }]
-						});
-					} catch (e) {
-						logger.warn('Failed to fetch vector metrics for /health');
-					}
-				}
-
-				res.json({
+				const base: any = {
 					status: 'healthy',
 					timestamp: new Date().toISOString(),
-					database: 'connected',
+					uptime: process.uptime(),
+					memory: process.memoryUsage(),
+					version: process.env.npm_package_version || '1.0.0',
 					systemDocuments: {
-						count: documentsCount,
-						statusChecker: {
-							running: syncInfo.isRunning,
-							lastSync: syncInfo.lastSyncTime,
-						},
 						loadingState: {
 							isLoading: systemLoadingStatus.isLoading,
 							loadedDocuments: systemLoadingStatus.loadedDocuments,
@@ -283,51 +233,58 @@ export default function registerRoutes(): Router {
 							estimatedTimeRemaining: systemDocumentLoadingState.getEstimatedTimeRemainingMs(),
 							isStuck: systemDocumentLoadingState.isLoadingStuck()
 						}
-					},
-					rag: {
-						enabled: ragEnabled,
-						vectors: vectorMetrics.vectors ?? null,
-						points: vectorMetrics.points ?? null,
-						systemVectorsIndexed,
-						processingQueue: ragQueueStats
-					},
-					aiTools: {
-						realEstateTools: {
-							available: !systemLoadingStatus.isLoading,
-							maintenanceMode: systemLoadingStatus.isLoading,
-							maintenanceMessage: systemLoadingStatus.isLoading 
-								? systemDocumentLoadingState.getMaintenanceMessage() 
-								: null
-						},
-						ragSearchTools: {
-							available: !systemLoadingStatus.isLoading,
-							degradedMode: systemLoadingStatus.isLoading,
-							queueHealth: {
-								hasQueue: ragQueueStats.total > 0,
-								backlog: (ragQueueStats.pending || 0) + (ragQueueStats.processing || 0),
-								failureRate: ragQueueStats.total > 0 
-									? Math.round(((ragQueueStats.failed || 0) / ragQueueStats.total) * 100) 
-									: 0
-							}
+					}
+				};
+
+				if (includeDb) {
+					try {
+						await db.sequelize.authenticate();
+						const documentsCount = await SystemDocument.count({ where: { isSystemDocument: true } });
+						const [pendingCount, processingCount, failedCount, completedCount] = await Promise.all([
+							RagProcessingQueue.count({ where: { status: 'pending' } }),
+							RagProcessingQueue.count({ where: { status: 'processing' } }),
+							RagProcessingQueue.count({ where: { status: 'failed' } }),
+							RagProcessingQueue.count({ where: { status: 'completed' } })
+						]);
+						const ragEnabled = process.env.RAG_ENABLED !== 'false';
+						let vectorMetrics: { vectors?: number; points?: number } = {};
+						if (ragEnabled) {
+							try {
+								vectorMetrics = await documentRagIntegrationService.getVectorMetrics();
+							} catch { /* ignore */ }
 						}
-					},
-					cache: {
-						statusChecks: getStatusCacheStats()
-					},
-					uptime: process.uptime(),
-					memory: process.memoryUsage(),
-					version: process.env.npm_package_version || '1.0.0',
-				});
+						base.database = 'connected';
+						base.systemDocuments.count = documentsCount;
+						base.rag = {
+							enabled: ragEnabled,
+							vectors: vectorMetrics.vectors ?? null,
+							points: vectorMetrics.points ?? null,
+							processingQueue: {
+								pending: pendingCount,
+								processing: processingCount,
+								failed: failedCount,
+								completed: completedCount,
+								total: pendingCount + processingCount + failedCount + completedCount
+							}
+						};
+					} catch (e) {
+						base.database = 'degraded';
+					}
+				} else {
+					// cache DB-less response for 2s
+					healthCache.last = base;
+					healthCache.ts = now;
+				}
+
+				res.json(base);
 			} catch (error) {
-				res.status(503).json({
-					status: 'unhealthy',
-					timestamp: new Date().toISOString(),
-					error:
-						error instanceof Error
-							? error.message
-							: 'Unknown error',
-				});
+				res.status(503).json({ status: 'unhealthy', timestamp: new Date().toISOString(), error: error instanceof Error ? error.message : 'Unknown error' });
 			}
+		});
+
+		// Extra-light endpoint for liveness/startup probes: never hits DB
+		healthRouter.get('/basic', (req: Request, res: Response) => {
+			res.json({ status: 'ok', ts: new Date().toISOString() });
 		});
 
 		/**
@@ -449,6 +406,33 @@ export default function registerRoutes(): Router {
 		router.use('/health', healthRouter);
 		// Alias for Kubernetes probes expecting /api/health
 		router.use('/api/health', healthRouter);
+
+		// Diagnostics: list recent RAG failures (for ops)
+		router.get('/api/ops/rag-failures', async (_req: Request, res: Response) => {
+			try {
+				const failures = await RagProcessingQueue.findAll({
+					where: { status: 'failed' },
+					order: [['updatedAt', 'DESC']],
+					limit: 50
+				});
+				res.json({ count: failures.length, failures });
+			} catch (e) {
+				res.status(500).json({ error: 'Unable to fetch failures' });
+			}
+		});
+
+		// Diagnostics: compare cloud bucket vs DB system-doc counts
+		router.get('/api/ops/system-docs/stats', async (_req: Request, res: Response) => {
+			try {
+				const cloudSvc = (await import('./services/enterpriseCloudSystemDocumentService')).enterpriseCloudSystemDocumentService;
+				const counts = await cloudSvc.getCloudVsDbCounts();
+				if (!counts) return res.status(500).json({ error: 'Unable to compute stats' });
+				res.json({ ...counts, difference: counts.cloudTotal - counts.dbTotal });
+			} catch (e) {
+				logger.warn('Failed to compute cloud-vs-db stats:', e);
+				res.status(500).json({ error: 'Unable to compute stats' });
+			}
+		});
 
 		// Register SystemStatusController routes
 		const systemStatusController = new SystemStatusController();

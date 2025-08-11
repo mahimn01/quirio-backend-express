@@ -1140,7 +1140,7 @@ export class SystemDocumentParser {
       const fileExtension = path.extname(filePath).toLowerCase();
       
       if (fileExtension === '.pdf') {
-        return await documentProcessingService.extractTextFromPdf(filePath);
+        return await documentProcessingService.extractTextFromPdfWithLlamaParse(filePath);
       } else if (fileExtension === '.html' || fileExtension === '.htm') {
         const html = await fs.readFile(filePath, 'utf-8');
         return documentProcessingService.extractTextFromHtmlString(html);

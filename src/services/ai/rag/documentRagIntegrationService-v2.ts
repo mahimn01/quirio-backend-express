@@ -41,10 +41,11 @@ interface ProcessingStats {
  * 7. MEMORY OPTIMIZED - Batched processing with cleanup
  */
 class DocumentRagIntegrationServiceV2 {
-	private readonly BATCH_SIZE = 5; // Process 5 documents at once
-	private readonly PROCESSING_INTERVAL = 10000; // 10 seconds
+	private readonly BATCH_SIZE = Math.max(1, parseInt(process.env.RAG_BATCH_SIZE || '', 10) || 2); // Default 2 for lower DB load
+	private readonly PROCESSING_INTERVAL = Math.max(1000, parseInt(process.env.RAG_PROCESSING_INTERVAL_MS || '', 10) || 10000); // Default 10s
 	private readonly CLEANUP_INTERVAL = 3600000; // 1 hour
-	private readonly MAX_PROCESSING_TIME = 1800000; // 30 minutes timeout
+	private readonly MAX_PROCESSING_TIME = 1800000; // 30 minutes timeout for recovery of stuck items
+	private readonly OPERATION_TIMEOUT_MS = Math.max(60000, parseInt(process.env.RAG_OPERATION_TIMEOUT_MS || '', 10) || 300000); // 5 minutes per item
 	
 	private processingTimer?: NodeJS.Timeout;
 	private cleanupTimer?: NodeJS.Timeout;
@@ -259,34 +260,41 @@ class DocumentRagIntegrationServiceV2 {
 	 * INDIVIDUAL ITEM PROCESSING: Handle single queue item
 	 */
 	private async processQueueItem(queueItem: RagProcessingQueue): Promise<void> {
-		const transaction: Transaction = await db.sequelize.transaction();
+		// Removed transaction to avoid extra connection usage
+		// const transaction: Transaction = await db.sequelize.transaction();
 
 		try {
 			// Mark as processing
 			await queueItem.markAsProcessing();
-			await transaction.commit();
 
 			logger.info(`🔄 Processing ${queueItem.documentType} document ${queueItem.documentId} (${queueItem.operation})`);
 
-			// Execute the operation
-			switch (queueItem.operation) {
-				case 'process':
-				case 'reprocess':
-					await this.processDocumentVectors(queueItem.documentId, queueItem.documentType);
-					break;
-				case 'remove':
-					await this.removeDocumentVectors(queueItem.documentId);
-					break;
-				default:
-					throw new Error(`Unknown operation: ${queueItem.operation}`);
-			}
+			// Execute the operation with a timeout guard
+			const op = (async () => {
+				switch (queueItem.operation) {
+					case 'process':
+					case 'reprocess':
+						await this.processDocumentVectors(queueItem.documentId, queueItem.documentType);
+						break;
+					case 'remove':
+						await this.removeDocumentVectors(queueItem.documentId);
+						break;
+					default:
+						throw new Error(`Unknown operation: ${queueItem.operation}`);
+				}
+			})();
+
+			await Promise.race([
+				op,
+				new Promise((_, reject) => setTimeout(() => reject(new Error('Operation timeout')), this.OPERATION_TIMEOUT_MS))
+			]);
 
 			// Mark as completed
 			await queueItem.markAsCompleted();
 			logger.info(`✅ Completed ${queueItem.operation} for document ${queueItem.documentId}`);
 
 		} catch (error) {
-			await transaction.rollback();
+			// Removed transaction rollback
 			
 			const errorMessage = error instanceof Error ? error.message : 'Unknown error';
 			logger.error(`❌ Failed to process document ${queueItem.documentId}:`, error);
@@ -348,8 +356,8 @@ class DocumentRagIntegrationServiceV2 {
 			}
 			await writeStream.close();
 
-			// Extract text content
-			const textContent = await documentProcessingService.extractTextFromPdf(tempPath);
+			// Extract text content (tries LlamaParse first, then fallback methods)
+			const textContent = await documentProcessingService.extractTextFromPdfWithLlamaParse(tempPath);
 			if (!textContent || textContent.length < 100) {
 				throw new Error('Insufficient text content extracted');
 			}
@@ -447,7 +455,8 @@ class DocumentRagIntegrationServiceV2 {
 		const batchSize = 50;
 		let offset = 0;
 
-		while (true) {
+		// Iterate in pages until no results
+		for (;;) {
 			const systemDocuments = await SystemDocument.findAll({
 				where: {
 					isRagEnabled: true,

@@ -24,11 +24,12 @@ const sequelize = new Sequelize(
 		
 		// Optimized connection pooling for 200+ concurrent users + RAG processing
 		pool: {
-			max: environment.NODE_ENV === 'development' ? 300 : 250,  // High ceiling for scale
-			min: environment.NODE_ENV === 'development' ? 20 : 15,    // Conservative start - only creates as needed
-			acquire: 45000,    // Maximum time to get connection (45 seconds) - increased for high load
-			idle: environment.NODE_ENV === 'development' ? 30000 : 15000,  // Longer idle for local dev
-			evict: 2000        // Time to run eviction to free up connections (2 seconds)
+			// Safer defaults; can override via DB_POOL_MAX/MIN
+			max: Number(process.env.DB_POOL_MAX) || (environment.NODE_ENV === 'development' ? 50 : 20),
+			min: Number(process.env.DB_POOL_MIN) || (environment.NODE_ENV === 'development' ? 5 : 5),
+			acquire: 45000,
+			idle: environment.NODE_ENV === 'development' ? 30000 : 15000,
+			evict: 2000
 		},
 		
 		// Connection timeout and retry settings - optimized for high concurrency

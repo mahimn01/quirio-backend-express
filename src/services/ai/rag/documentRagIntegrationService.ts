@@ -811,7 +811,7 @@ class DocumentRagIntegrationService {
 
 					if (fileExtension === '.pdf') {
 						extractedText =
-							await documentProcessingService.extractTextFromPdf(
+							await documentProcessingService.extractTextFromPdfWithLlamaParse(
 								filePath,
 							);
 					} else if (
@@ -1009,7 +1009,7 @@ class DocumentRagIntegrationService {
 
 				if (fileExtension === '.pdf') {
 					extractedText =
-						await documentProcessingService.extractTextFromPdf(
+						await documentProcessingService.extractTextFromPdfWithLlamaParse(
 							filePath,
 						);
 				} else if (

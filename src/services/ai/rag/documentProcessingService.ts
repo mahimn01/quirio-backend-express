@@ -506,7 +506,58 @@ class DocumentProcessingService {
 	}
 
 	/**
-	 * Alternative method to extract text from a PDF file
+	 * Extract text from PDF with LlamaParse-first approach (proper method)
+	 * This should be used instead of extractTextFromPdf() to get better results
+	 */
+	async extractTextFromPdfWithLlamaParse(filePath: string): Promise<string> {
+		try {
+			// Get file stats to check size
+			const stats = await fs.stat(filePath);
+			const fileSize = stats.size;
+			const extension = path.extname(filePath).toLowerCase();
+
+			// Skip LlamaParse for very large files (>5MB) to avoid timeouts
+			const isLargeFile = fileSize > 5 * 1024 * 1024;
+
+			// Try LlamaParse first if configured and file is not too large
+			if (this.llamaParse && !isLargeFile) {
+				try {
+					logger.info(
+						`Attempting to extract text using LlamaParse for ${path.basename(filePath)}`,
+					);
+					const extractionResult = await this.extractWithLlamaParse(filePath);
+					const text = extractionResult.text;
+					logger.info(
+						`Successfully extracted ${text.length} characters using LlamaParse`,
+					);
+					return text;
+				} catch (llamaParseError) {
+					logger.warn(
+						`LlamaParse extraction failed: ${llamaParseError instanceof Error ? llamaParseError.message : String(llamaParseError)}`,
+					);
+					// Fall back to other methods below
+				}
+			} else if (isLargeFile) {
+				logger.info(
+					`Skipping LlamaParse for large file (${fileSize} bytes), using fallback methods`,
+				);
+			}
+
+			// Use fallback methods
+			const fallbackResult = await this.extractWithFallbackMethods(filePath, extension);
+			return fallbackResult.text;
+
+		} catch (error) {
+			logger.error(
+				`Failed to extract text from PDF ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+			);
+			// Fall back to the old method as last resort
+			return await this.extractTextFromPdf(filePath);
+		}
+	}
+
+	/**
+	 * Alternative method to extract text from a PDF file (fallback only - use extractTextFromPdfWithLlamaParse instead)
 	 */
 	async extractTextFromPdf(filePath: string): Promise<string> {
 		try {

@@ -146,6 +146,11 @@ class SecretsManager {
       'GITHUB_TOKEN',
       'PROPERTY_API_TOKEN',
       
+      // LlamaParse API Keys (3 keys for rotation)
+      'LLAMA_CLOUD_API_KEY',
+      'LLAMA_CLOUD_API_KEY_2',
+      'LLAMA_CLOUD_API_KEY_3',
+      
       // Third-party APIs
       'ATTOM_API_KEY',
       'ATTOM_API_BASE_URL',
