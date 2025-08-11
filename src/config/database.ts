@@ -21,17 +21,19 @@ console.log('Database connection details:', {
 // Configure conditional SQL logging (logs only slow queries if enabled)
 const SLOW_SQL_MS = Number(process.env.DB_LOG_SLOW_MS || 2000);
 const ENABLE_SQL_LOG = String(process.env.DB_LOG_SQL || '').toLowerCase() === 'true';
+const ENABLE_RAG_SQL_LOG = String(process.env.DB_LOG_RAG || '').toLowerCase() === 'true';
 const sqlLogger = ENABLE_SQL_LOG
 	? (sql: string, timing?: number) => {
-		// Suppress SELECT 1+1 health checks unless debugging
+		// Suppress connection keep-alives
 		if (sql.includes('SELECT 1+1')) return;
-		const truncatedSql = sql.length > 120 ? sql.substring(0, 120) + '...' : sql;
+		// Suppress RAG queue maintenance queries unless explicitly enabled
+		if (!ENABLE_RAG_SQL_LOG && /rag_processing_queue/.test(sql)) return;
+		const truncatedSql = sql.length > 160 ? sql.substring(0, 160) + '...' : sql;
 		if (typeof timing === 'number') {
 			if (timing >= SLOW_SQL_MS) {
 				console.log(`[SQL ${timing}ms] ${truncatedSql}`);
 			}
 		} else {
-			// If benchmarking disabled, still allow explicit logging when enabled
 			console.log(`[SQL] ${truncatedSql}`);
 		}
 	}

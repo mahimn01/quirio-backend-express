@@ -20,9 +20,28 @@ const dbConfig = config[env];
 
 console.log('Using database configuration:', dbConfig);
 
+// Conditional logging (this instance is what the RAG service uses)
+const ENABLE_SQL_LOG = String(process.env.DB_LOG_SQL || '').toLowerCase() === 'true';
+const ENABLE_RAG_SQL_LOG = String(process.env.DB_LOG_RAG || '').toLowerCase() === 'true';
+const SLOW_SQL_MS = Number(process.env.DB_LOG_SLOW_MS || 2000);
+const loggingFn = ENABLE_SQL_LOG
+  ? (sql: string, timing?: number) => {
+      if (sql.includes('SELECT 1+1')) return; // suppress keepalive
+      if (!ENABLE_RAG_SQL_LOG && /rag_processing_queue/.test(sql)) return; // suppress noisy RAG maintenance
+      const truncated = sql.length > 160 ? sql.slice(0, 160) + '...' : sql;
+      if (typeof timing === 'number') {
+        if (timing >= SLOW_SQL_MS) console.log(`[SQL ${timing}ms] ${truncated}`);
+      } else {
+        console.log(`[SQL] ${truncated}`);
+      }
+    }
+  : false;
+
 // Initialize the Sequelize instance
 const sequelize = new Sequelize({
   ...dbConfig,
+  logging: loggingFn,
+  benchmark: ENABLE_SQL_LOG,
   models: [
     User, 
     Home, 

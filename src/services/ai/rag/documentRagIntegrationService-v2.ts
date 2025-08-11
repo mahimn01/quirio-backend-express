@@ -47,6 +47,9 @@ class DocumentRagIntegrationServiceV2 {
 	private readonly MAX_PROCESSING_TIME = Math.max(300000, parseInt(process.env.RAG_MAX_PROCESSING_MS || '', 10) || 1800000); // default 30m, min 5m
 	private readonly OPERATION_TIMEOUT_MS = Math.max(60000, parseInt(process.env.RAG_OPERATION_TIMEOUT_MS || '', 10) || 300000); // 5 minutes per item
 	private readonly MAX_RSS_MB = Math.max(0, parseInt(process.env.RAG_MAX_RSS_MB || '', 10) || 0); // 0 = disabled
+	private readonly VECTOR_CACHE_TTL_MS = Math.max(10000, parseInt(process.env.RAG_VECTOR_CACHE_TTL_MS || '', 10) || 60000); // 60s default
+	private readonly STATS_CACHE_TTL_MS = Math.max(1000, parseInt(process.env.RAG_STATS_CACHE_TTL_MS || '', 10) || 5000); // 5s default
+	private readonly MAX_RETRY_TIMERS = Math.max(1000, parseInt(process.env.RAG_MAX_RETRY_TIMERS || '', 10) || 5000); // safety cap
 	
 	private processingTimer?: NodeJS.Timeout;
 	private cleanupTimer?: NodeJS.Timeout;
@@ -58,6 +61,11 @@ class DocumentRagIntegrationServiceV2 {
 	private lastMemoryWarnAt: number = 0;
 	private lastRecoveryCheckAt: number = 0;
 	private readonly RECOVERY_CHECK_INTERVAL_MS = Math.max(60000, parseInt(process.env.RAG_RECOVERY_CHECK_INTERVAL_MS || '', 10) || 300000); // 5 min
+	// Optimization state
+	private lastDedupeMeta?: { lastRun: number; lastPending: number };
+	private vectorExistenceCache = new Map<string, { exists: boolean; expires: number }>();
+	private lastStatsCache?: { at: number; stats: ProcessingStats };
+	private retryTimers = new Set<NodeJS.Timeout>();
 
 	/**
 	 * Initialize the service
@@ -69,8 +77,9 @@ class DocumentRagIntegrationServiceV2 {
 
 		logger.info('🚀 Initializing Enterprise RAG Integration Service V2');
 
-		// Ensure database table exists
+		// Ensure database table & indexes exist
 		await this.ensureQueueTableExists();
+		await this.ensurePerformanceIndexes();
 
 		// Recover any stuck processing items
 		await this.recoverStuckProcessingItems();
@@ -93,6 +102,31 @@ class DocumentRagIntegrationServiceV2 {
 		} catch (error) {
 			logger.error('❌ RAG processing queue table not found - migration required!', error);
 			throw new Error('RAG processing queue table missing - run migrations');
+		}
+	}
+
+	/**
+	 * PERFORMANCE: Ensure helpful indexes exist (idempotent CREATE INDEX IF NOT EXISTS not available pre PG 9.5 so guard with catalog check)
+	 */
+	private async ensurePerformanceIndexes(): Promise<void> {
+		try {
+			// Only check occasionally to avoid startup storms if multiple pods boot simultaneously
+			await db.sequelize.query(`DO $$
+DECLARE
+    idx_count int;
+BEGIN
+    SELECT COUNT(1) INTO idx_count FROM pg_indexes WHERE tablename='rag_processing_queue' AND indexname='idx_rag_queue_status_priority_created';
+    IF idx_count = 0 THEN
+        EXECUTE 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_rag_queue_status_priority_created ON rag_processing_queue(status, priority DESC, created_at ASC)';
+    END IF;
+    SELECT COUNT(1) INTO idx_count FROM pg_indexes WHERE tablename='rag_processing_queue' AND indexname='idx_rag_queue_notbefore_status';
+    IF idx_count = 0 THEN
+        EXECUTE 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_rag_queue_notbefore_status ON rag_processing_queue((metadata->>''notBeforeTs''), status)';
+    END IF;
+END $$;`);
+			logger.info('✅ Verified/created RAG performance indexes');
+		} catch (e) {
+			logger.warn('Could not ensure RAG performance indexes (non-fatal)', e);
 		}
 	}
 
@@ -212,6 +246,13 @@ class DocumentRagIntegrationServiceV2 {
 	 * VECTOR EXISTENCE CHECK: Prevent duplicate processing
 	 */
 	private async checkVectorsExist(documentId: string): Promise<boolean> {
+		// Optimization #2: lightweight in-memory cache to reduce duplicate existence checks
+		const cacheKey = documentId;
+		const cached = this.vectorExistenceCache.get(cacheKey);
+		const now = Date.now();
+		if (cached && cached.expires > now) {
+			return cached.exists;
+		}
 		try {
 			const count = await vectorDatabaseService.countByFilter({
 				should: [
@@ -219,7 +260,15 @@ class DocumentRagIntegrationServiceV2 {
 					{ key: 'metadata.originalDocumentId', match: { value: documentId } }
 				]
 			});
-			return count > 0;
+			const exists = count > 0;
+			this.vectorExistenceCache.set(cacheKey, { exists, expires: now + this.VECTOR_CACHE_TTL_MS });
+			// Trim cache opportunistically if it becomes large
+			if (this.vectorExistenceCache.size > 5000) {
+				for (const [k, v] of this.vectorExistenceCache) {
+					if (v.expires <= now) this.vectorExistenceCache.delete(k);
+				}
+			}
+			return exists;
 		} catch (error) {
 			logger.warn(`Could not check vector existence for document ${documentId}:`, error);
 			return false; // Assume vectors don't exist on error
@@ -281,7 +330,29 @@ class DocumentRagIntegrationServiceV2 {
 
 		try {
 			// Opportunistically dedupe queue to avoid unique violations and wasted work
-			await this.dedupeQueue();
+			// Optimization #1: Skip expensive dedupe when queue is small or unchanged since last run
+			const now = Date.now();
+			if (!this.lastDedupeMeta) this.lastDedupeMeta = { lastRun: 0, lastPending: 0 };
+			let shouldDedupe = true;
+			try {
+				// Lightweight pending count using cached heuristic: only every 5s
+				if (now - this.lastDedupeMeta.lastRun < 5000) {
+					shouldDedupe = false; // too soon
+				} else {
+					const [pendingCountRow]: any = await db.sequelize.query("SELECT COUNT(1)::int AS c FROM rag_processing_queue WHERE status='pending'", { type: QueryTypes.SELECT });
+					const pendingCount = pendingCountRow?.c || 0;
+					if (pendingCount < 10 && this.lastDedupeMeta.lastPending === pendingCount) {
+						shouldDedupe = false; // stable, small queue
+					}
+					this.lastDedupeMeta.lastPending = pendingCount;
+				}
+			} catch (_) {
+				shouldDedupe = true; // if count fails, fall back to attempting dedupe silently
+			}
+			if (shouldDedupe) {
+				await this.dedupeQueue();
+				this.lastDedupeMeta.lastRun = now;
+			}
 			// Atomically claim next batch of pending items to avoid races across pods
 			const claimed = await this.claimPendingBatch(this.BATCH_SIZE);
 			if (claimed.length === 0) {
@@ -371,16 +442,26 @@ class DocumentRagIntegrationServiceV2 {
 				const jitter = base * 0.2;
 				const retryDelay = Math.max(5000, Math.floor(base - jitter / 2 + Math.random() * jitter));
 				logger.info(`🔄 Scheduling retry for document ${queueItem.documentId} (attempt ${attempt}) after ${retryDelay}ms`);
-				setTimeout(async () => {
+				if (this.retryTimers.size > this.MAX_RETRY_TIMERS) {
+					// Drop the oldest timer to prevent unbounded growth
+					const first = this.retryTimers.values().next().value as NodeJS.Timeout | undefined;
+					if (first) {
+						clearTimeout(first);
+						this.retryTimers.delete(first);
+					}
+				}
+				const handle = setTimeout(async () => {
 					try {
-						// Stamp a not-before to avoid immediate re-claiming by other pods
 						const notBefore = Date.now() + Math.floor(retryDelay / 2);
 						queueItem.metadata = { ...(queueItem.metadata || {}), notBeforeTs: notBefore };
 						await queueItem.resetForRetry();
 					} catch (retryError) {
 						logger.error(`Failed to schedule retry for document ${queueItem.documentId}:`, retryError);
+					} finally {
+						this.retryTimers.delete(handle);
 					}
 				}, retryDelay);
+				this.retryTimers.add(handle);
 			}
 		}
 	}
@@ -391,6 +472,7 @@ class DocumentRagIntegrationServiceV2 {
 	 */
 	private async claimPendingBatch(limit: number): Promise<RagProcessingQueue[]> {
 		try {
+			// Optimization #3: Return full row set in single round-trip, build model instances directly
 			const rows = await db.sequelize.query(
 				`WITH candidates AS (
 					SELECT p.id
@@ -428,14 +510,28 @@ class DocumentRagIntegrationServiceV2 {
 				      AND x.status = 'processing'
 				      AND x.id <> q.id
 				  )
-				RETURNING q.id`,
+				RETURNING q.*`,
 				{ replacements: { limit }, type: QueryTypes.SELECT }
-			) as { id: string }[];
+			) as any[];
 
 			if (!rows || rows.length === 0) return [];
-			const ids = rows.map(r => r.id);
-			const items = await RagProcessingQueue.findAll({ where: { id: ids as any } as any });
-			return items;
+			// Build model instances without second query
+			return rows.map(r => RagProcessingQueue.build({
+				id: r.id,
+				documentId: r.document_id,
+				documentType: r.document_type,
+				operation: r.operation,
+				status: r.status,
+				priority: r.priority,
+				retryCount: r.retry_count,
+				maxRetries: r.max_retries,
+				lastError: r.last_error,
+				processingStartedAt: r.processing_started_at,
+				processingCompletedAt: r.processing_completed_at,
+				metadata: r.metadata,
+				createdAt: r.created_at,
+				updatedAt: r.updated_at
+			}, { isNewRecord: false }));
 		} catch (e: any) {
 			// Benign race: someone else claimed a conflicting (document_id,operation,status)
 			if (e?.parent?.constraint === 'idx_rag_queue_unique_active' || e?.original?.constraint === 'idx_rag_queue_unique_active') {
@@ -542,12 +638,19 @@ class DocumentRagIntegrationServiceV2 {
 		const tempPath = `/tmp/rag-processing-${documentId}-${Date.now()}.pdf`;
 		
 		try {
-			// Save to temp file for processing
-			const writeStream = await fs.open(tempPath, 'w');
-			for await (const chunk of fileStream) {
-				await writeStream.write(chunk as Buffer);
+			// Optimization #4 & #6: Stream to disk with cleanup + error handling; remove lingering temp files
+			const writeStreamHandle = await fs.open(tempPath, 'w');
+			try {
+				for await (const chunk of fileStream) {
+					// Guard against pathological huge chunks (shouldn't happen, but safety)
+					if ((chunk as Buffer).length > 32 * 1024 * 1024) {
+						throw new Error('Aborting: single chunk exceeds 32MB safety threshold');
+					}
+					await writeStreamHandle.write(chunk as Buffer);
+				}
+			} finally {
+				await writeStreamHandle.close();
 			}
-			await writeStream.close();
 
 			// Extract text content (tries LlamaParse first, then fallback methods)
 			const textContent = await documentProcessingService.extractTextFromPdfWithLlamaParse(tempPath);
@@ -697,6 +800,11 @@ class DocumentRagIntegrationServiceV2 {
 	 * MONITORING: Get processing statistics
 	 */
 	async getProcessingStats(): Promise<ProcessingStats> {
+		// Optimization #5: cache stats briefly to protect DB under rapid polling
+		const now = Date.now();
+		if (this.lastStatsCache && (now - this.lastStatsCache.at) < this.STATS_CACHE_TTL_MS) {
+			return this.lastStatsCache.stats;
+		}
 		const stats = await RagProcessingQueue.findAll({
 			attributes: [
 				'status',
@@ -734,6 +842,7 @@ class DocumentRagIntegrationServiceV2 {
 			logger.debug('Unable to compute extended processing stats (non-fatal)', e);
 		}
 
+		this.lastStatsCache = { at: now, stats: result };
 		return result;
 	}
 
@@ -803,6 +912,9 @@ class DocumentRagIntegrationServiceV2 {
 			attempts++;
 		}
 
+		// Clear any pending retry timers
+		for (const t of this.retryTimers) clearTimeout(t);
+		this.retryTimers.clear();
 		this.isInitialized = false;
 		logger.info('✅ RAG Integration Service V2 shutdown complete');
 	}
