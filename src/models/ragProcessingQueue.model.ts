@@ -148,7 +148,6 @@ export class RagProcessingQueue extends Model<RagProcessingQueueAttributes, RagP
         await this.update({
             status: 'failed',
             lastError: error,
-            retryCount: this.retryCount + 1,
             processingCompletedAt: new Date()
         });
     }
@@ -184,7 +183,7 @@ export class RagProcessingQueue extends Model<RagProcessingQueueAttributes, RagP
                 return;
             }
             
-            // Safe to update to pending status
+            // Safe to update to pending status; increment retryCount when scheduling retry
             await this.update({
                 status: 'pending',
                 processingStartedAt: undefined,

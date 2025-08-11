@@ -289,6 +289,8 @@ export default function registerRoutes(): Router {
 								failed: failedCount,
 								completed: completedCount,
 								total: pendingCount + processingCount + failedCount + completedCount,
+								activeTotal: pendingCount + processingCount,
+								lifetimeTotal: pendingCount + processingCount + failedCount + completedCount,
 								distinctDocumentsPending: distinctPending,
 								distinctSystemDocumentsPending: distinctPendingSystem,
 								distinctRegularDocumentsPending: distinctPendingRegular

@@ -4,7 +4,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { v4 as uuidv4 } from 'uuid';
-import { Op, Transaction } from 'sequelize';
+import { Op, QueryTypes } from 'sequelize';
 import logger from '../../../lib/logger';
 import documentManagementService, {
 	DocumentInfo,
@@ -51,6 +51,9 @@ class DocumentRagIntegrationServiceV2 {
 	private cleanupTimer?: NodeJS.Timeout;
 	private isInitialized = false;
 	private isProcessing = false;
+	private dbPauseUntil: number = 0;
+	private lastDbCheckAt: number = 0;
+	private lastDbCheckOk: boolean = false;
 
 	/**
 	 * Initialize the service
@@ -148,17 +151,25 @@ class DocumentRagIntegrationServiceV2 {
 				return;
 			}
 
-			// Check for existing queue entry
-			const existingEntry = await RagProcessingQueue.findOne({
+			// Check for existing active queue entry for this document (any operation)
+			const existingActive = await RagProcessingQueue.findOne({
 				where: {
 					documentId,
-					operation,
 					status: ['pending', 'processing']
 				}
 			});
 
-			if (existingEntry) {
-				logger.info(`⏩ Document ${documentId} already queued for ${operation}`);
+			// Operation precedence: remove > reprocess > process
+			const precedence: Record<'remove' | 'reprocess' | 'process', number> = { remove: 3, reprocess: 2, process: 1 };
+			if (existingActive) {
+				const existingOp = existingActive.operation as 'remove' | 'reprocess' | 'process';
+				if (existingActive.status === 'pending' && precedence[operation] > precedence[existingOp]) {
+					// Upgrade existing pending entry instead of adding another
+					await existingActive.update({ operation, priority: operation === 'remove' ? 9 : operation === 'reprocess' ? 8 : 5 });
+					logger.info(`🔼 Upgraded existing queue entry for ${documentId} from ${existingOp} → ${operation}`);
+					return;
+				}
+				logger.info(`⏩ Document ${documentId} already has active queue entry (${existingActive.status}:${existingOp}), skipping new ${operation}`);
 				return;
 			}
 
@@ -213,6 +224,16 @@ class DocumentRagIntegrationServiceV2 {
 			}
 
 			try {
+				// Pause if DB deemed unavailable recently
+				if (Date.now() < this.dbPauseUntil) {
+					return;
+				}
+
+				// Light DB readiness check at most every 15s
+				if (!(await this.isDbAvailable())) {
+					this.pauseOnDbDown('DB not available during queue tick');
+					return;
+				}
 				await this.processQueueBatch();
 			} catch (error) {
 				logger.error('Error in queue processor:', error);
@@ -229,21 +250,16 @@ class DocumentRagIntegrationServiceV2 {
 		this.isProcessing = true;
 
 		try {
-			// Get next batch of pending items
-			const queueItems = await RagProcessingQueue.findAll({
-				where: { status: 'pending' },
-				order: [['priority', 'DESC'], ['createdAt', 'ASC']],
-				limit: this.BATCH_SIZE
-			});
-
-			if (queueItems.length === 0) {
+			// Atomically claim next batch of pending items to avoid races across pods
+			const claimed = await this.claimPendingBatch(this.BATCH_SIZE);
+			if (claimed.length === 0) {
 				return;
 			}
 
-			logger.info(`🔄 Processing batch of ${queueItems.length} RAG queue items`);
+			logger.info(`🔄 Processing batch of ${claimed.length} RAG queue items`);
 
 			// Process items in parallel for maximum throughput
-			const processingPromises = queueItems.map(item => this.processQueueItem(item));
+			const processingPromises = claimed.map(item => this.processQueueItem(item));
 			await Promise.allSettled(processingPromises);
 
 			// Force garbage collection after batch
@@ -264,9 +280,6 @@ class DocumentRagIntegrationServiceV2 {
 		// const transaction: Transaction = await db.sequelize.transaction();
 
 		try {
-			// Mark as processing
-			await queueItem.markAsProcessing();
-
 			logger.info(`🔄 Processing ${queueItem.documentType} document ${queueItem.documentId} (${queueItem.operation})`);
 
 			// Execute the operation with a timeout guard
@@ -304,10 +317,12 @@ class DocumentRagIntegrationServiceV2 {
 
 			// Schedule retry if possible
 			if (queueItem.canRetry()) {
-				logger.info(`🔄 Scheduling retry for document ${queueItem.documentId} (attempt ${queueItem.retryCount + 1})`);
-				
-				// Add delay before retry (exponential backoff)
-				const retryDelay = Math.min(60000 * Math.pow(2, queueItem.retryCount), 300000); // Max 5 minutes
+				const attempt = queueItem.retryCount + 1; // next attempt number
+				// Exponential backoff with ±20% jitter
+				const base = Math.min(60000 * Math.pow(2, queueItem.retryCount), 300000);
+				const jitter = base * 0.2;
+				const retryDelay = Math.max(5000, Math.floor(base - jitter / 2 + Math.random() * jitter));
+				logger.info(`🔄 Scheduling retry for document ${queueItem.documentId} (attempt ${attempt}) after ${retryDelay}ms`);
 				setTimeout(async () => {
 					try {
 						await queueItem.resetForRetry();
@@ -317,6 +332,62 @@ class DocumentRagIntegrationServiceV2 {
 				}, retryDelay);
 			}
 		}
+	}
+
+	/**
+	 * Atomically claim next batch of pending items using UPDATE ... RETURNING.
+	 * Ensures only one pod processes a given item.
+	 */
+	private async claimPendingBatch(limit: number): Promise<RagProcessingQueue[]> {
+		try {
+			const rows = await db.sequelize.query(
+				`WITH cte AS (
+					SELECT id
+					FROM rag_processing_queue
+					WHERE status = 'pending'
+					ORDER BY priority DESC, created_at ASC
+					FOR UPDATE SKIP LOCKED
+					LIMIT :limit
+				)
+				UPDATE rag_processing_queue q
+				SET status = 'processing', processing_started_at = NOW()
+				FROM cte
+				WHERE q.id = cte.id
+				RETURNING q.id`,
+				{ replacements: { limit }, type: QueryTypes.SELECT }
+			) as { id: string }[];
+
+			if (!rows || rows.length === 0) return [];
+			const ids = rows.map(r => r.id);
+			const items = await RagProcessingQueue.findAll({ where: { id: ids as any } as any });
+			return items;
+		} catch (e) {
+			logger.error('Failed to claim pending batch:', e);
+			// If we failed to query DB, pause further attempts briefly
+			this.pauseOnDbDown('Failed to claim pending batch');
+			return [];
+		}
+	}
+
+	private async isDbAvailable(): Promise<boolean> {
+		try {
+			const now = Date.now();
+			if (now - this.lastDbCheckAt < 15000) {
+				return this.lastDbCheckOk;
+			}
+			this.lastDbCheckAt = now;
+			await db.sequelize.authenticate();
+			this.lastDbCheckOk = true;
+			return true;
+		} catch (e: any) {
+			this.lastDbCheckOk = false;
+			return false;
+		}
+	}
+
+	private pauseOnDbDown(reason: string): void {
+		this.dbPauseUntil = Date.now() + 30000; // pause 30s
+		logger.warn(`⏸️ Pausing RAG queue processing for 30s: ${reason}`);
 	}
 
 	/**
