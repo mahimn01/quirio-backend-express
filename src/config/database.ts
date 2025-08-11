@@ -1,6 +1,6 @@
-// config/database.ts - FIXED VERSION
+// config/database.ts - FIXED VERSION with Secrets Manager Integration
 import { Sequelize } from 'sequelize';
-import environment from './environment';
+import environment, { initializeSecrets } from './environment';
 import { getDatabaseSSLConfig } from './ssl';
 
 console.log('Current NODE_ENV:', environment.NODE_ENV);
@@ -22,40 +22,51 @@ const sequelize = new Sequelize(
 		dialect: environment.DB_DIALECT as 'postgres',
 		logging: environment.NODE_ENV === 'test' ? false : console.log,
 		
-		// Production-ready connection pooling
+		// Optimized connection pooling for 200+ concurrent users + RAG processing
 		pool: {
-			max: 25,           // Maximum number of connections in pool
-			min: 5,            // Minimum number of connections in pool
-			acquire: 60000,    // Maximum time to get connection (60 seconds)
-			idle: 10000,       // Maximum time connection can be idle before release (10 seconds)
-			evict: 1000        // Time to run eviction to free up connections (1 second)
+			max: environment.NODE_ENV === 'development' ? 300 : 250,  // High ceiling for scale
+			min: environment.NODE_ENV === 'development' ? 20 : 15,    // Conservative start - only creates as needed
+			acquire: 45000,    // Maximum time to get connection (45 seconds) - increased for high load
+			idle: environment.NODE_ENV === 'development' ? 30000 : 15000,  // Longer idle for local dev
+			evict: 2000        // Time to run eviction to free up connections (2 seconds)
 		},
 		
-		// Connection timeout and retry settings
+		// Connection timeout and retry settings - optimized for high concurrency
 		retry: {
-			max: 3,            // Maximum retry attempts
-			timeout: 60000,    // Timeout for connection attempts
-			backoffBase: 1000, // Base time for exponential backoff
-			backoffExponent: 2 // Exponent for exponential backoff
+			max: 5,            // Maximum retry attempts (increased for high load)
+			timeout: 90000,    // Timeout for connection attempts (90 seconds)
+			backoffBase: 500,  // Faster initial retry (500ms)
+			backoffExponent: 1.5 // Gentler exponential backoff
 		},
 		
 		// SSL and security settings
 		dialectOptions: {
 			ssl: getDatabaseSSLConfig(),
 			
-			// Connection timeouts
-			connectTimeout: 60000,       // Connection timeout (60 seconds)
-			acquireTimeout: 60000,       // Query timeout (60 seconds)
-			timeout: 60000,              // Query execution timeout
+			// Connection timeouts - optimized for 100+ users
+			connectTimeout: 90000,       // Connection timeout (90 seconds)
+			acquireTimeout: 90000,       // Query timeout (90 seconds)
+			timeout: 90000,              // Query execution timeout
 			
-			// Keep alive settings
+			// Keep alive settings - optimized for high concurrency
 			keepAlive: true,
 			keepAliveInitialDelayMillis: 0,
 			
-			// Statement timeouts for safety
-			statement_timeout: 30000,             // 30 second statement timeout
-			query_timeout: 30000,                 // 30 second query timeout
-			idle_in_transaction_session_timeout: 30000, // 30 second idle transaction timeout
+			// Statement timeouts - balanced for performance vs safety
+			statement_timeout: environment.NODE_ENV === 'development' ? 60000 : 45000,  // Longer for local dev
+			query_timeout: environment.NODE_ENV === 'development' ? 60000 : 45000,      // Longer for local dev
+			idle_in_transaction_session_timeout: 45000, // 45 second idle transaction timeout
+			
+			// Additional performance settings for high concurrency
+			application_name: 'quirio-backend',
+			...(environment.NODE_ENV === 'development' && {
+				// Local development optimizations
+				shared_preload_libraries: 'pg_stat_statements',
+				log_min_duration_statement: 1000, // Log slow queries (1s+)
+				tcp_keepalives_idle: 600,          // Keep connections alive
+				tcp_keepalives_interval: 30,
+				tcp_keepalives_count: 3
+			})
 		},
 		
 		// Additional Sequelize options for production
@@ -74,11 +85,13 @@ const sequelize = new Sequelize(
 		
 		// Timezone handling
 		timezone: '+00:00', // Use UTC
-	},
-);
+	});
 
 const connectDB = async (): Promise<void> => {
 	try {
+		// Initialize secrets from Google Cloud Secret Manager first (production/staging only)
+		await initializeSecrets();
+
 		// Test connection with timeout
 		const connectionTimeout = setTimeout(() => {
 			throw new Error('Database connection timeout after 30 seconds');
@@ -160,20 +173,20 @@ function setupConnectionPoolMonitoring(): void {
 		if (connectionManager && connectionManager.pool) {
 			const pool = connectionManager.pool;
 			
-			// Log pool statistics every 30 seconds in development
+			// Enhanced pool monitoring for development and high-load scenarios
 			if (environment.NODE_ENV === 'development') {
+				// Detailed health report every 30 seconds in development
 				setInterval(() => {
-					try {
-						console.log('Connection Pool Stats:', {
-							size: pool.size || 0,
-							available: pool.available || 0,
-							using: pool.using || 0,
-							waiting: pool.waiting || 0
-						});
-					} catch (statsError) {
-						console.log('Could not get pool stats:', statsError instanceof Error ? statsError.message : String(statsError));
-					}
+					logConnectionPoolHealth();
 				}, 30000);
+			} else {
+				// Basic monitoring every 60 seconds in production/staging
+				setInterval(() => {
+					const stats = getConnectionPoolStats();
+					if (stats.health === 'warning' || stats.health === 'critical') {
+						logConnectionPoolHealth();
+					}
+				}, 60000);
 			}
 			
 			// Set up pool event handlers safely
@@ -201,31 +214,95 @@ function setupConnectionPoolMonitoring(): void {
 }
 
 /**
- * Get current connection pool statistics
+ * Get current connection pool statistics with enhanced metrics
  */
 function getConnectionPoolStats(): {
 	size: number;
 	available: number;
 	using: number;
 	waiting: number;
+	utilization: string;
+	health: 'excellent' | 'good' | 'warning' | 'critical';
 } {
 	try {
 		const connectionManager = (sequelize as any).connectionManager;
 		const pool = connectionManager?.pool;
 		
 		if (!pool) {
-			return { size: 0, available: 0, using: 0, waiting: 0 };
+			return { 
+				size: 0, 
+				available: 0, 
+				using: 0, 
+				waiting: 0, 
+				utilization: '0%',
+				health: 'critical' 
+			};
+		}
+		
+		const size = pool.size || 0;
+		const available = pool.available || 0;
+		const using = pool.using || 0;
+		const waiting = pool.waiting || 0;
+		
+		// Calculate utilization percentage
+		const maxConnections = environment.NODE_ENV === 'development' ? 300 : 250;
+		const utilization = size > 0 ? Math.round((using / maxConnections) * 100) : 0;
+		
+		// Determine health status
+		let health: 'excellent' | 'good' | 'warning' | 'critical';
+		if (waiting > 10 || utilization > 90) {
+			health = 'critical';
+		} else if (waiting > 5 || utilization > 75) {
+			health = 'warning';
+		} else if (utilization > 50) {
+			health = 'good';
+		} else {
+			health = 'excellent';
 		}
 		
 		return {
-			size: pool.size || 0,
-			available: pool.available || 0,
-			using: pool.using || 0,
-			waiting: pool.waiting || 0
+			size,
+			available,
+			using,
+			waiting,
+			utilization: `${utilization}%`,
+			health
 		};
 	} catch (error) {
 		console.log('Error getting connection pool stats:', error instanceof Error ? error.message : String(error));
-		return { size: 0, available: 0, using: 0, waiting: 0 };
+		return { 
+			size: 0, 
+			available: 0, 
+			using: 0, 
+			waiting: 0, 
+			utilization: '0%',
+			health: 'critical' 
+		};
+	}
+}
+
+/**
+ * Log detailed connection pool health report
+ */
+function logConnectionPoolHealth(): void {
+	const stats = getConnectionPoolStats();
+	const maxConnections = environment.NODE_ENV === 'development' ? 300 : 250;
+	const minConnections = environment.NODE_ENV === 'development' ? 20 : 15;
+	
+	const healthEmoji = {
+		excellent: '💚',
+		good: '💛',
+		warning: '🧡',
+		critical: '🔴'
+	}[stats.health];
+	
+	console.log(`${healthEmoji} Connection Pool Health: ${stats.health.toUpperCase()}`);
+	console.log(`📊 Pool Stats: ${stats.using}/${maxConnections} active (${stats.utilization}), ${stats.available} available, ${stats.waiting} waiting`);
+	console.log(`⚙️  Pool Config: min=${minConnections}, max=${maxConnections}, env=${environment.NODE_ENV}`);
+	
+	if (stats.health === 'warning' || stats.health === 'critical') {
+		console.warn('⚠️  High connection pool usage detected!');
+		console.warn('💡 Consider scaling or optimizing queries if this persists');
 	}
 }
 
@@ -242,4 +319,4 @@ async function closeDatabase(): Promise<void> {
 	}
 }
 
-export { sequelize, connectDB, getConnectionPoolStats, closeDatabase };
+export { sequelize, connectDB, getConnectionPoolStats, logConnectionPoolHealth, closeDatabase };

@@ -1,5 +1,6 @@
 import { DataTypes, Optional } from 'sequelize';
 import { Table, Column, Model, PrimaryKey, Default, AllowNull, Index, CreatedAt, UpdatedAt } from 'sequelize-typescript';
+import logger from '../lib/logger';
 
 export interface RagProcessingQueueAttributes {
     id: string;
@@ -153,17 +154,57 @@ export class RagProcessingQueue extends Model<RagProcessingQueueAttributes, RagP
     }
 
     /**
-     * Reset for retry
+     * Reset for retry with duplicate prevention
+     * Handles the unique constraint idx_rag_queue_unique_active (document_id, operation, status)
      */
     async resetForRetry(): Promise<void> {
         if (!this.canRetry()) {
             throw new Error('Cannot retry: max retries reached');
         }
         
-        await this.update({
-            status: 'pending',
-            processingStartedAt: undefined,
-            processingCompletedAt: undefined
-        });
+        try {
+            // Check if there's already a pending entry for this document
+            const existingPending = await RagProcessingQueue.findOne({
+                where: {
+                    documentId: this.documentId,
+                    operation: this.operation,
+                    status: 'pending'
+                }
+            });
+            
+            if (existingPending && existingPending.id !== this.id) {
+                // Another pending entry exists - remove this failed one instead of retrying
+                logger.warn(`[RAG_RETRY_DEDUP] Removing duplicate failed entry for document ${this.documentId}`, {
+                    duplicateId: this.id,
+                    existingPendingId: existingPending.id,
+                    documentId: this.documentId,
+                    operation: this.operation
+                });
+                await this.destroy();
+                return;
+            }
+            
+            // Safe to update to pending status
+            await this.update({
+                status: 'pending',
+                processingStartedAt: undefined,
+                processingCompletedAt: undefined,
+                retryCount: this.retryCount + 1
+            });
+            
+        } catch (error) {
+            if (error instanceof Error && error.message.includes('idx_rag_queue_unique_active')) {
+                // Constraint violation - another process beat us to creating pending entry
+                logger.warn(`[RAG_RETRY_CONSTRAINT] Removing duplicate entry due to unique constraint for document ${this.documentId}`, {
+                    entryId: this.id,
+                    documentId: this.documentId,
+                    operation: this.operation,
+                    error: error.message
+                });
+                await this.destroy();
+                return;
+            }
+            throw error;
+        }
     }
 }

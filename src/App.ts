@@ -216,7 +216,7 @@ export default class App {
 				},
 			);
 
-			const existingTables = results.map(r => Array.isArray(r) ? r[0] : r.table_name);
+			const existingTables = results.map((r: any) => Array.isArray(r) ? r[0] : r.table_name);
 			const missingTables = requiredTables.filter(table => !existingTables.includes(table));
 			
 			return {
@@ -421,6 +421,9 @@ export default class App {
 	 * Apply middleware
 	 */
 	private middleware(): void {
+		// Trust proxy for GKE load balancer (fixes rate limiting X-Forwarded-For errors)
+		this.express.set('trust proxy', true);
+		
 		// Request ID for tracing
 		this.express.use(requestIdHeader);
 		

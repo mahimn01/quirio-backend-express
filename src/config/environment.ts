@@ -1,15 +1,74 @@
 import dotenvSafe from 'dotenv-safe';
 import fs from 'fs';
 import path from 'path';
+import secretsManager from './secretsManager';
 
-// Check if .env file exists, if not use .env.example
-const envFile = fs.existsSync('.env') ? '.env' : '.env.example';
+// Determine which environment file to load based on NODE_ENV
+const nodeEnv = process.env.NODE_ENV || 'development';
+let envFile: string;
 
-dotenvSafe.config({
-	allowEmptyValues: true,
-	example: path.resolve('.env.example'),
-	path: path.resolve(envFile),
-});
+// Priority order: environment-specific file > .env > .env.example
+if (nodeEnv === 'production' && fs.existsSync('.env.production')) {
+	envFile = '.env.production';
+} else if (nodeEnv === 'staging' && fs.existsSync('.env.staging')) {
+	envFile = '.env.staging';
+} else if (fs.existsSync('.env')) {
+	envFile = '.env';
+} else {
+	envFile = '.env.example';
+}
+
+console.log(`Loading environment configuration from: ${envFile} (NODE_ENV: ${nodeEnv})`);
+
+// For production/staging, load secrets FIRST, then validate with dotenv-safe
+// For development, use standard dotenv-safe validation
+if (nodeEnv === 'production' || nodeEnv === 'staging') {
+	// Load basic environment file without strict validation
+	// eslint-disable-next-line @typescript-eslint/no-var-requires
+	require('dotenv').config({
+		path: path.resolve(envFile),
+	});
+} else {
+	// Development: use strict validation
+	dotenvSafe.config({
+		allowEmptyValues: true,
+		example: path.resolve('.env.example'),
+		path: path.resolve(envFile),
+	});
+}
+
+// Initialize secrets manager for production/staging environments
+export const initializeSecrets = async (): Promise<void> => {
+	if (nodeEnv === 'production' || nodeEnv === 'staging') {
+		console.log(`🔐 Initializing Google Cloud Secret Manager for ${nodeEnv} environment...`);
+		try {
+			await secretsManager.loadAllAppSecrets();
+			console.log('✅ Secrets loaded successfully from Google Cloud Secret Manager');
+			
+			// Now validate that all required secrets are loaded
+			validateRequiredSecrets();
+		} catch (error) {
+			console.error('❌ Failed to load secrets from Google Cloud Secret Manager:', error);
+			console.log('⚠️  Falling back to environment file values');
+			throw error;
+		}
+	}
+};
+
+// Validate that critical secrets are present after loading from Secret Manager
+function validateRequiredSecrets(): void {
+	const criticalSecrets = [
+		'DB_USERNAME', 'DB_PASSWORD', 'JWT_SECRET', 'ENCRYPTION_SECRET'
+	];
+	
+	const missing = criticalSecrets.filter(secret => !process.env[secret]);
+	
+	if (missing.length > 0) {
+		throw new Error(`Critical secrets missing from Google Cloud Secret Manager: ${missing.join(', ')}`);
+	}
+	
+	console.log(`✅ All ${criticalSecrets.length} critical secrets validated`);
+}
 
 interface Environment {
 	NODE_ENV: string;
@@ -28,6 +87,10 @@ interface Environment {
 	AWS_S3_BUCKET: string;
 	AWS_ACCESS_KEY_ID: string;
 	AWS_SECRET_ACCESS_KEY: string;
+	// Google Cloud Storage configuration
+	GCS_BUCKET_NAME?: string;
+	GCS_PROJECT_ID?: string;
+	GCS_KEY_FILE?: string;
 	EMAIL_SERVICE: string;
 	EMAIL_HOST: string;
 	EMAIL_PORT: number;
@@ -70,6 +133,10 @@ const environment: Environment = {
 	AWS_S3_BUCKET: process.env.AWS_S3_BUCKET || '',
 	AWS_ACCESS_KEY_ID: process.env.AWS_ACCESS_KEY_ID || '',
 	AWS_SECRET_ACCESS_KEY: process.env.AWS_SECRET_ACCESS_KEY || '',
+	// Google Cloud Storage configuration
+	GCS_BUCKET_NAME: process.env.GCS_BUCKET_NAME || '',
+	GCS_PROJECT_ID: process.env.GCS_PROJECT_ID || '',
+	GCS_KEY_FILE: process.env.GCS_KEY_FILE || '',
 	EMAIL_SERVICE: process.env.EMAIL_SERVICE || 'smtp',
 	EMAIL_HOST: process.env.EMAIL_HOST || 'smtp.mailtrap.io',
 	EMAIL_PORT: Number(process.env.EMAIL_PORT) || 2525,

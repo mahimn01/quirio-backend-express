@@ -11,6 +11,7 @@ import {
 	ISystemInfoResponse,
 } from './SystemStatusTypes';
 import { RouteDefinition } from '../../types/RouteDefinition';
+import { getConnectionPoolStats } from '../../config/database';
 
 export default class SystemStatusController extends BaseController {
 	public basePath = 'system';
@@ -36,6 +37,11 @@ export default class SystemStatusController extends BaseController {
 				path: '/process',
 				method: 'get',
 				handler: this.getProcessInfo.bind(this),
+			},
+			{
+				path: '/database',
+				method: 'get',
+				handler: this.getDatabaseHealth.bind(this),
 			},
 			{
 				path: '/error',
@@ -144,5 +150,70 @@ export default class SystemStatusController extends BaseController {
 		} catch (err) {
 			next(err);
 		}
+	}
+
+	public getDatabaseHealth(
+		req: Request,
+		res: Response,
+		next: NextFunction
+	): void {
+		try {
+			const poolStats = getConnectionPoolStats();
+			const environment = process.env.NODE_ENV || 'development';
+			const maxConnections = environment === 'development' ? 300 : 250;
+			const minConnections = environment === 'development' ? 20 : 15;
+			
+			const response = {
+				health: poolStats.health,
+				environment,
+				connectionPool: {
+					active: poolStats.using,
+					available: poolStats.available,
+					waiting: poolStats.waiting,
+					total: poolStats.size,
+					utilization: poolStats.utilization,
+					configuration: {
+						min: minConnections,
+						max: maxConnections
+					}
+				},
+				recommendations: this.getConnectionPoolRecommendations(poolStats),
+				timestamp: new Date().toISOString()
+			};
+
+			res.locals.data = response;
+			super.send(res);
+		} catch (err) {
+			next(err);
+		}
+	}
+
+	private getConnectionPoolRecommendations(stats: ReturnType<typeof getConnectionPoolStats>): string[] {
+		const recommendations: string[] = [];
+		
+		if (stats.health === 'critical') {
+			recommendations.push('🔴 CRITICAL: High connection pool usage! Consider scaling or optimizing queries');
+			if (stats.waiting > 10) {
+				recommendations.push('⚠️ Many connections waiting - potential bottleneck detected');
+			}
+		} else if (stats.health === 'warning') {
+			recommendations.push('🧡 WARNING: Elevated connection pool usage - monitor closely');
+			if (stats.waiting > 5) {
+				recommendations.push('💡 Some connections waiting - consider query optimization');
+			}
+		} else if (stats.health === 'good') {
+			recommendations.push('💛 Connection pool usage is moderate - normal operations');
+		} else {
+			recommendations.push('💚 Excellent connection pool health - optimal performance');
+		}
+		
+		const utilizationNum = parseInt(stats.utilization);
+		if (utilizationNum > 80) {
+			recommendations.push('📈 Consider increasing max pool size for better performance');
+		} else if (utilizationNum < 20) {
+			recommendations.push('📉 Pool may be oversized - consider reducing min connections');
+		}
+		
+		return recommendations;
 	}
 }

@@ -241,7 +241,7 @@ class DocumentRagIntegrationServiceV2 {
 
 			logger.info(`🔄 Processing batch of ${queueItems.length} RAG queue items`);
 
-			// Process items in parallel
+			// Process items in parallel for maximum throughput
 			const processingPromises = queueItems.map(item => this.processQueueItem(item));
 			await Promise.allSettled(processingPromises);
 
