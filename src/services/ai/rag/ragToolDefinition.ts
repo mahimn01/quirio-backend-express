@@ -1,6 +1,9 @@
 // services/rag/ragToolDefinition.ts
 import logger from '../../../lib/logger';
 import revolutionaryRetrievalService from './revolutionaryRetrievalService';
+import systemDocumentLoadingState from '../../systemDocumentLoadingState';
+import ragDocumentStatusChecker from '../../ragDocumentStatusChecker';
+import { createSystemMaintenanceError, safeStatusCheck } from '../tools/standardErrorResponses';
 import { RealEstateIntent } from '../types'; // Adjust path as needed
 
 /**
@@ -665,6 +668,22 @@ async function handleSpecializedRagTool(
 ): Promise<string> {
 	logger.debug(`[handleSpecializedRagTool] Received params for ${toolIntent}: ${JSON.stringify(params)}`);
 	try {
+		// Check if system documents are still loading (fail-safe)
+		const statusError = await safeStatusCheck(`${toolIntent.toUpperCase()} RAG Tool`, 'system-documents-check', async () => {
+			if (systemDocumentLoadingState.isSystemDocumentsLoading()) {
+				const maintenanceMessage = systemDocumentLoadingState.getMaintenanceMessage();
+				const estimatedWaitTime = systemDocumentLoadingState.getEstimatedTimeRemainingMs();
+				const toolDisplayName = toolIntent === 'trec_forms' ? 'TREC Forms Knowledge Base' : `${toolIntent.charAt(0).toUpperCase() + toolIntent.slice(1)} Knowledge Base`;
+				return createSystemMaintenanceError(toolDisplayName, maintenanceMessage, `${toolIntent} search`, estimatedWaitTime);
+			}
+			return null;
+		});
+
+		if (statusError) {
+			logger.info(`[${toolIntent.toUpperCase()}_RAG_TOOL] System documents loading, returning standardized maintenance message`);
+			return JSON.stringify(statusError);
+		}
+		
 		// Validation for params object
 		if (!params || typeof params !== 'object') {
 			logger.error('Invalid params object received', { params });
@@ -999,6 +1018,21 @@ export async function handleRetrieveRealEstateKnowledgeTool(
 ): Promise<string> {
 	logger.debug(`[handleRetrieveRealEstateKnowledgeTool] Received params: ${JSON.stringify(params)}`);
 	try {
+		// Check if system documents are still loading (fail-safe)
+		const statusError = await safeStatusCheck('Legacy RAG Tool', 'system-documents-check', async () => {
+			if (systemDocumentLoadingState.isSystemDocumentsLoading()) {
+				const maintenanceMessage = systemDocumentLoadingState.getMaintenanceMessage();
+				const estimatedWaitTime = systemDocumentLoadingState.getEstimatedTimeRemainingMs();
+				return createSystemMaintenanceError('Real Estate Knowledge Base', maintenanceMessage, 'knowledge search', estimatedWaitTime);
+			}
+			return null;
+		});
+
+		if (statusError) {
+			logger.info(`[LEGACY_RAG_TOOL] System documents loading, returning standardized maintenance message`);
+			return JSON.stringify(statusError);
+		}
+		
 		// Validation for params object
 		if (!params || typeof params !== 'object') {
 			logger.error('Invalid params object received', { params });
@@ -1186,6 +1220,21 @@ export async function handleBatchRetrieveRealEstateKnowledgeTool(
 ): Promise<string> {
     logger.debug(`[handleBatchRetrieveRealEstateKnowledgeTool] Received params: ${JSON.stringify(params)}`);
     try {
+        // Check if system documents are still loading (fail-safe)
+        const statusError = await safeStatusCheck('Batch RAG Tool', 'system-documents-check', async () => {
+            if (systemDocumentLoadingState.isSystemDocumentsLoading()) {
+                const maintenanceMessage = systemDocumentLoadingState.getMaintenanceMessage();
+                const estimatedWaitTime = systemDocumentLoadingState.getEstimatedTimeRemainingMs();
+                return createSystemMaintenanceError('Batch Knowledge Search', maintenanceMessage, 'batch knowledge search', estimatedWaitTime);
+            }
+            return null;
+        });
+
+        if (statusError) {
+            logger.info(`[BATCH_RAG_TOOL] System documents loading, returning standardized maintenance message`);
+            return JSON.stringify(statusError);
+        }
+        
         if (!params || typeof params !== 'object' || !Array.isArray(params.requests) || params.requests.length === 0) {
             logger.error('Invalid or empty "requests" array received in batch tool call', { params });
             return JSON.stringify({ success: false, error_type: "INVALID_INPUT", error: "Input must be a JSON object with a non-empty 'requests' array." });

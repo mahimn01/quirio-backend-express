@@ -33,6 +33,8 @@ import { enterpriseCloudSystemDocumentService } from './services/enterpriseCloud
 import { csrfSkip } from './middleware/csrfProtection';
 import backupService from './services/backupService';
 import documentRagIntegrationService from './services/ai/rag/documentRagIntegrationService-v2';
+import systemDocumentLoadingState from './services/systemDocumentLoadingState';
+import ragDocumentStatusChecker from './services/ragDocumentStatusChecker';
 
 export default class App {
 	public express!: express.Application;
@@ -81,10 +83,10 @@ export default class App {
 			await this.checkDatabaseHealth();
 			logger.info('✅ Database health check completed');
 
-			// Initialize system documents (only in safe environments)
-			logger.info('🚀 Starting system documents initialization...');
-			await this.initializeSystemDocuments();
-			logger.info('✅ System documents initialization completed');
+			// Initialize system documents in background (NON-BLOCKING)
+			logger.info('🚀 Starting system documents initialization in background...');
+			this.initializeSystemDocumentsAsync();
+			logger.info('✅ System documents initialization started (non-blocking)');
 
 			// Initialize RAG service V2
 			try {
@@ -230,6 +232,29 @@ export default class App {
 		}
 	}
 
+	/**
+	 * NON-BLOCKING: Initialize system documents in background
+	 */
+	private initializeSystemDocumentsAsync(): void {
+		// Start loading state tracking
+		systemDocumentLoadingState.startLoading();
+		
+		// Run initialization in background
+		this.initializeSystemDocuments()
+			.then(() => {
+				systemDocumentLoadingState.markCompleted();
+				logger.info('🎉 Background system documents initialization completed successfully');
+			})
+			.catch((error) => {
+				systemDocumentLoadingState.addError(error.message || 'Unknown error');
+				logger.error('❌ Background system documents initialization failed:', error);
+				// Don't crash the app - continue running
+			});
+	}
+
+	/**
+	 * BLOCKING: Original system documents initialization (now called from background)
+	 */
 	private async initializeSystemDocuments(): Promise<void> {
 		try {
 			logger.info('Initializing system documents');
@@ -261,11 +286,20 @@ export default class App {
 			try {
 				// Initialize enterprise cloud system document service
 				await enterpriseCloudSystemDocumentService.initialize();
+				
+				// Update loading state with progress tracking
+				systemDocumentLoadingState.updateProgress(0, undefined); // Starting
+				
 				const result = await enterpriseCloudSystemDocumentService.initializeSystemDocuments();
 				const duration = Date.now() - startTime;
+				
+				// Update final progress
+				const finalCount = (result as any)?.processedCount || 0;
+				systemDocumentLoadingState.updateProgress(finalCount, finalCount);
 
 				logger.info('Enterprise cloud system documents initialization completed:', {
 					duration: `${duration}ms`,
+					documentsLoaded: finalCount,
 					source: 'Google Cloud Storage',
 					service: 'Enterprise Cloud Document Service'
 				});

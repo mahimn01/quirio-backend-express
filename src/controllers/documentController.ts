@@ -10,6 +10,7 @@ import {
 } from '../models/document.model';
 import { Op, QueryTypes } from 'sequelize';
 import documentRagIntegrationService from '../services/ai/rag/documentRagIntegrationService-v2';
+import ragDocumentStatusChecker from '../services/ragDocumentStatusChecker';
 
 // Extended document interface for processed results
 interface ProcessedDocument extends DocumentAttributes {
@@ -1099,12 +1100,62 @@ const documentController = {
 				return;
 			}
 
-			res.json({
+			// Get detailed RAG processing status
+			let ragProcessingStatus = null;
+			if (document.isRagEnabled) {
+				try {
+					ragProcessingStatus = await ragDocumentStatusChecker.checkDocumentRagStatus(document.id);
+				} catch (statusError) {
+					console.warn(`Error checking RAG status for document ${document.id}:`, statusError);
+					// Continue without detailed status if there's an error
+				}
+			}
+
+			const responseData: any = {
 				isRagEnabled: document.isRagEnabled,
 				ragMetadata: document.ragMetadata || {},
 				documentId: document.id,
 				documentName: document.name,
-			});
+			};
+
+			// Add detailed processing status if available
+			if (ragProcessingStatus) {
+				responseData.processingStatus = {
+					status: ragProcessingStatus.status,
+					message: ragProcessingStatus.message,
+					details: ragProcessingStatus.details
+				};
+
+				// Add user-friendly status messages based on processing state
+				switch (ragProcessingStatus.status) {
+					case 'in_queue':
+						responseData.userMessage = ragProcessingStatus.message;
+						responseData.canUseForRAG = false;
+						break;
+					case 'processed':
+						responseData.userMessage = 'Document is ready for RAG operations';
+						responseData.canUseForRAG = true;
+						break;
+					case 'error':
+						responseData.userMessage = ragProcessingStatus.message;
+						responseData.canUseForRAG = false;
+						break;
+					case 'not_in_rag':
+						responseData.userMessage = 'Document is not available in RAG system yet';
+						responseData.canUseForRAG = false;
+						break;
+				}
+			} else if (document.isRagEnabled) {
+				// RAG enabled but no detailed status available
+				responseData.userMessage = 'RAG is enabled for this document';
+				responseData.canUseForRAG = true;
+			} else {
+				// RAG not enabled
+				responseData.userMessage = 'RAG is not enabled for this document';
+				responseData.canUseForRAG = false;
+			}
+
+			res.json(responseData);
 		} catch (error) {
 			console.error('Error getting RAG status:', error);
 			res.status(500).json({

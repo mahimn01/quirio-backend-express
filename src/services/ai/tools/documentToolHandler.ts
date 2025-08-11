@@ -13,6 +13,9 @@ import db from '../../../models';
 import fileStorage from '../../../lib/fileStorage';
 import fs from 'fs';
 import path from 'path';
+import systemDocumentLoadingState from '../../systemDocumentLoadingState';
+import ragDocumentStatusChecker from '../../ragDocumentStatusChecker';
+import { createSystemMaintenanceError, createDocumentProcessingError, safeStatusCheck } from './standardErrorResponses';
 
 
 /**
@@ -30,11 +33,36 @@ async function handleDocumentToolCall(
   try {
     // Validate required parameters
     if (!args.documentId) {
-      throw new Error('Missing required parameter: documentId');
+      const inputError = {
+        tool_call_id: toolCallId,
+        output: JSON.stringify({
+          success: false,
+          error: 'Missing required parameter: documentId'
+        })
+      };
+      return inputError;
     }
 
     const documentId = args.documentId;
     logger.debug(`Retrieving document content for ID: ${documentId}`);
+
+    // Check if system documents are still loading (fail-safe)
+    const systemStatusError = await safeStatusCheck('Document Extraction', 'system-documents-check', async () => {
+      if (systemDocumentLoadingState.isSystemDocumentsLoading()) {
+        const maintenanceMessage = systemDocumentLoadingState.getMaintenanceMessage();
+        const estimatedWaitTime = systemDocumentLoadingState.getEstimatedTimeRemainingMs();
+        return createSystemMaintenanceError('Document Content Extraction', maintenanceMessage, 'document extraction', estimatedWaitTime);
+      }
+      return null;
+    });
+
+    if (systemStatusError) {
+      logger.info(`[DOCUMENT_EXTRACTION:${toolCallId}] System documents loading, returning standardized maintenance message`);
+      return {
+        tool_call_id: toolCallId,
+        output: JSON.stringify(systemStatusError)
+      };
+    }
     
     try {
       // First, try to find the document by ID directly
@@ -115,6 +143,26 @@ async function handleDocumentToolCall(
       // If we found a document, process it based on type
       if (document) {
         logger.debug(`Found document: ${document.id}, type: ${document.mimetype || document.documentType}`);
+
+        // Check RAG processing status for the specific document (fail-safe)
+        if (document.isRagEnabled) {
+          const ragStatusError = await safeStatusCheck('Document Extraction', 'rag-status-check', async () => {
+            const ragStatus = await ragDocumentStatusChecker.checkDocumentRagStatus(document.id);
+            
+            if (ragStatus.status !== 'processed') {
+              logger.info(`[DOCUMENT_EXTRACTION:${toolCallId}] Document ${document.id} RAG status: ${ragStatus.status}`);
+              return createDocumentProcessingError(document.id, document.name, ragStatus, 'document extraction');
+            }
+            return null;
+          });
+
+          if (ragStatusError) {
+            return {
+              tool_call_id: toolCallId,
+              output: JSON.stringify(ragStatusError)
+            };
+          }
+        }
         
         if (document.mimetype === 'application/pdf') {
           return await handlePdfDocument(toolCallId, document.id);

@@ -5,6 +5,8 @@
  */
 
 import logger from '../../../lib/logger';
+import systemDocumentLoadingState from '../../systemDocumentLoadingState';
+import { createSystemMaintenanceError, safeStatusCheck } from './standardErrorResponses';
 import {
 	TrecFormLookupInput,
 	TrecFormLookupOutput,
@@ -43,6 +45,21 @@ export async function handleTrecFormLookupTool(
 
 	try {
 		logger.info(`[TREC_FORM_LOOKUP:${toolCallId}] Processing query: "${input.query}"`);
+
+		// Check if system documents are still loading (fail-safe)
+		const statusError = await safeStatusCheck('TREC Form Lookup', 'system-documents-check', async () => {
+			if (systemDocumentLoadingState.isSystemDocumentsLoading()) {
+				const maintenanceMessage = systemDocumentLoadingState.getMaintenanceMessage();
+				const estimatedWaitTime = systemDocumentLoadingState.getEstimatedTimeRemainingMs();
+				return createSystemMaintenanceError('TREC Form Lookup Tool', maintenanceMessage, 'form lookup', estimatedWaitTime);
+			}
+			return null;
+		});
+
+		if (statusError) {
+			logger.info(`[TREC_FORM_LOOKUP:${toolCallId}] System documents loading, returning standardized maintenance message`);
+			return JSON.stringify(statusError);
+		}
 
 		// Initialize database if not already done
 		await databaseManager.initialize();
@@ -92,6 +109,21 @@ export async function handleComplianceCheckerTool(
 
 	try {
 		logger.info(`[COMPLIANCE_CHECKER:${toolCallId}] Processing scenario: "${input.scenario}"`);
+
+		// Check if system documents are still loading (fail-safe)
+		const statusError = await safeStatusCheck('Compliance Checker', 'system-documents-check', async () => {
+			if (systemDocumentLoadingState.isSystemDocumentsLoading()) {
+				const maintenanceMessage = systemDocumentLoadingState.getMaintenanceMessage();
+				const estimatedWaitTime = systemDocumentLoadingState.getEstimatedTimeRemainingMs();
+				return createSystemMaintenanceError('Compliance Checker Tool', maintenanceMessage, 'compliance check', estimatedWaitTime);
+			}
+			return null;
+		});
+
+		if (statusError) {
+			logger.info(`[COMPLIANCE_CHECKER:${toolCallId}] System documents loading, returning standardized maintenance message`);
+			return JSON.stringify(statusError);
+		}
 
 		// Initialize database if not already done
 		await databaseManager.initialize();
@@ -143,6 +175,21 @@ export async function handleLegalRequirementTool(
 	try {
 		logger.info(`[LEGAL_REQUIREMENT:${toolCallId}] Processing query: "${input.query}"`);
 
+		// Check if system documents are still loading (fail-safe)
+		const statusError = await safeStatusCheck('Legal Requirement', 'system-documents-check', async () => {
+			if (systemDocumentLoadingState.isSystemDocumentsLoading()) {
+				const maintenanceMessage = systemDocumentLoadingState.getMaintenanceMessage();
+				const estimatedWaitTime = systemDocumentLoadingState.getEstimatedTimeRemainingMs();
+				return createSystemMaintenanceError('Legal Requirement Tool', maintenanceMessage, 'legal lookup', estimatedWaitTime);
+			}
+			return null;
+		});
+
+		if (statusError) {
+			logger.info(`[LEGAL_REQUIREMENT:${toolCallId}] System documents loading, returning standardized maintenance message`);
+			return JSON.stringify(statusError);
+		}
+
 		// Initialize database if not already done
 		await databaseManager.initialize();
 
@@ -190,6 +237,21 @@ export async function handlePropertyDisclosureTool(
 
 	try {
 		logger.info(`[PROPERTY_DISCLOSURE:${toolCallId}] Processing property characteristics`);
+
+		// Check if system documents are still loading (fail-safe)
+		const statusError = await safeStatusCheck('Property Disclosure', 'system-documents-check', async () => {
+			if (systemDocumentLoadingState.isSystemDocumentsLoading()) {
+				const maintenanceMessage = systemDocumentLoadingState.getMaintenanceMessage();
+				const estimatedWaitTime = systemDocumentLoadingState.getEstimatedTimeRemainingMs();
+				return createSystemMaintenanceError('Property Disclosure Tool', maintenanceMessage, 'disclosure lookup', estimatedWaitTime);
+			}
+			return null;
+		});
+
+		if (statusError) {
+			logger.info(`[PROPERTY_DISCLOSURE:${toolCallId}] System documents loading, returning standardized maintenance message`);
+			return JSON.stringify(statusError);
+		}
 
 		// Initialize database if not already done
 		await databaseManager.initialize();

@@ -19,6 +19,9 @@ import pdfService from '../../document/pdfService';
 import excelService from '../../document/excelService';
 import PDFParser from 'pdf-parse';
 import * as ExcelJS from 'exceljs';
+import systemDocumentLoadingState from '../../systemDocumentLoadingState';
+import ragDocumentStatusChecker from '../../ragDocumentStatusChecker';
+import { createSystemMaintenanceError, createDocumentProcessingError, safeStatusCheck } from './standardErrorResponses';
 
 /**
  * USER DOCUMENTS MANAGEMENT SYSTEM - Consolidated Enterprise Implementation
@@ -551,6 +554,21 @@ export async function handleUserDocuments(
 			});
 		}
 
+		// Check if system documents are still loading for operations that might use system knowledge (fail-safe)
+		const statusError = await safeStatusCheck('User Documents', 'system-documents-check', async () => {
+			if (systemDocumentLoadingState.isSystemDocumentsLoading()) {
+				const maintenanceMessage = systemDocumentLoadingState.getMaintenanceMessage();
+				const estimatedWaitTime = systemDocumentLoadingState.getEstimatedTimeRemainingMs();
+				return createSystemMaintenanceError('Document Operations', maintenanceMessage, params.operation, estimatedWaitTime);
+			}
+			return null;
+		});
+
+		if (statusError) {
+			logger.info(`[USER_DOCS:${requestId}] System documents loading, returning standardized maintenance message`);
+			return JSON.stringify(statusError);
+		}
+
 		const startTime = Date.now();
 
 		switch (params.operation) {
@@ -602,6 +620,21 @@ export async function handleUserDocumentsSearch(
 				error: 'Search query required',
 				message: 'Please provide a search query.',
 			});
+		}
+
+		// Check if system documents are still loading for search operations (fail-safe)
+		const statusError = await safeStatusCheck('User Documents Search', 'system-documents-check', async () => {
+			if (systemDocumentLoadingState.isSystemDocumentsLoading()) {
+				const maintenanceMessage = systemDocumentLoadingState.getMaintenanceMessage();
+				const estimatedWaitTime = systemDocumentLoadingState.getEstimatedTimeRemainingMs();
+				return createSystemMaintenanceError('Document Search', maintenanceMessage, params.searchType, estimatedWaitTime);
+			}
+			return null;
+		});
+
+		if (statusError) {
+			logger.info(`[DOC_SEARCH:${requestId}] System documents loading, returning standardized maintenance message`);
+			return JSON.stringify(statusError);
 		}
 
 		const startTime = Date.now();
@@ -789,6 +822,23 @@ async function handleGetDocumentContent(
 			error: 'Document not found',
 			message: 'The requested document was not found or you do not have access to it.',
 		});
+	}
+
+	// Check RAG processing status for the specific document (fail-safe)
+	if (document.isRagEnabled) {
+		const ragStatusError = await safeStatusCheck('Document Content Access', 'rag-status-check', async () => {
+			const ragStatus = await ragDocumentStatusChecker.checkDocumentRagStatus(document.id);
+			
+			if (ragStatus.status !== 'processed') {
+				logger.info(`[GET_CONTENT:${requestId}] Document ${params.documentId} RAG status: ${ragStatus.status}`);
+				return createDocumentProcessingError(document.id, document.name, ragStatus, 'document content access');
+			}
+			return null;
+		});
+
+		if (ragStatusError) {
+			return JSON.stringify(ragStatusError);
+		}
 	}
 
 	// Determine retrieval strategy based on parameters

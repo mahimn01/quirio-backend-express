@@ -52,6 +52,10 @@ import fileStorage from './lib/fileStorage';
 import SystemDocument from './models/systemDocument.model';
 import db from './models';
 import homeSaveService from './services/homeSaveService';
+import systemDocumentLoadingState from './services/systemDocumentLoadingState';
+import { getStatusCacheStats } from './services/ai/tools/standardErrorResponses';
+import ragDocumentStatusChecker from './services/ragDocumentStatusChecker';
+import { RagProcessingQueue } from './models/ragProcessingQueue.model';
 
 // Define AuthenticatedRequest interface (matching your existing pattern)
 interface AuthenticatedRequest extends Request {
@@ -221,6 +225,29 @@ export default function registerRoutes(): Router {
 					where: { isSystemDocument: true },
 				});
 
+				// Get system document loading state
+				const systemLoadingStatus = systemDocumentLoadingState.getStatus();
+
+				// Get RAG queue statistics
+				let ragQueueStats: any = {};
+				try {
+					const pendingCount = await RagProcessingQueue.count({ where: { status: 'pending' } });
+					const processingCount = await RagProcessingQueue.count({ where: { status: 'processing' } });
+					const failedCount = await RagProcessingQueue.count({ where: { status: 'failed' } });
+					const completedCount = await RagProcessingQueue.count({ where: { status: 'completed' } });
+
+					ragQueueStats = {
+						pending: pendingCount,
+						processing: processingCount,
+						failed: failedCount,
+						completed: completedCount,
+						total: pendingCount + processingCount + failedCount + completedCount
+					};
+				} catch (e) {
+					logger.warn('Failed to fetch RAG queue stats for /health');
+					ragQueueStats = { error: 'Unable to fetch queue stats' };
+				}
+
 				const ragEnabled = process.env.RAG_ENABLED !== 'false';
 				let vectorMetrics: { vectors?: number; points?: number } = {};
 				let systemVectorsIndexed: number | null = null;
@@ -247,12 +274,45 @@ export default function registerRoutes(): Router {
 							running: syncInfo.isRunning,
 							lastSync: syncInfo.lastSyncTime,
 						},
+						loadingState: {
+							isLoading: systemLoadingStatus.isLoading,
+							loadedDocuments: systemLoadingStatus.loadedDocuments,
+							totalDocuments: systemLoadingStatus.totalDocuments,
+							errors: systemLoadingStatus.errors?.length || 0,
+							completedTime: systemLoadingStatus.completedTime,
+							estimatedTimeRemaining: systemDocumentLoadingState.getEstimatedTimeRemainingMs(),
+							isStuck: systemDocumentLoadingState.isLoadingStuck()
+						}
 					},
 					rag: {
 						enabled: ragEnabled,
 						vectors: vectorMetrics.vectors ?? null,
 						points: vectorMetrics.points ?? null,
-						systemVectorsIndexed
+						systemVectorsIndexed,
+						processingQueue: ragQueueStats
+					},
+					aiTools: {
+						realEstateTools: {
+							available: !systemLoadingStatus.isLoading,
+							maintenanceMode: systemLoadingStatus.isLoading,
+							maintenanceMessage: systemLoadingStatus.isLoading 
+								? systemDocumentLoadingState.getMaintenanceMessage() 
+								: null
+						},
+						ragSearchTools: {
+							available: !systemLoadingStatus.isLoading,
+							degradedMode: systemLoadingStatus.isLoading,
+							queueHealth: {
+								hasQueue: ragQueueStats.total > 0,
+								backlog: (ragQueueStats.pending || 0) + (ragQueueStats.processing || 0),
+								failureRate: ragQueueStats.total > 0 
+									? Math.round(((ragQueueStats.failed || 0) / ragQueueStats.total) * 100) 
+									: 0
+							}
+						}
+					},
+					cache: {
+						statusChecks: getStatusCacheStats()
 					},
 					uptime: process.uptime(),
 					memory: process.memoryUsage(),
