@@ -114,13 +114,14 @@ interface Environment {
 	BACKUP_ENCRYPTION_KEY: string;
 }
 
+const isK8s = !!process.env.KUBERNETES_SERVICE_HOST;
 const environment: Environment = {
 	NODE_ENV: process.env.NODE_ENV || 'development',
 	PORT: Number(process.env.PORT) || 2000,
 	DB_USERNAME: process.env.DB_USERNAME || 'default-username',
 	DB_PASSWORD: process.env.DB_PASSWORD || 'default-password',
 	DB_NAME: process.env.DB_NAME || 'default-database',
-	DB_HOST: process.env.DB_HOST || 'localhost',
+	DB_HOST: process.env.DB_HOST || (isK8s ? '127.0.0.1' : 'localhost'),
 	DB_PORT: Number(process.env.DB_PORT) || 5432,
 	DB_DIALECT: 'postgres',
 	DATABASE_URL: process.env.DATABASE_URL || '',

@@ -41,11 +41,12 @@ interface ProcessingStats {
  * 7. MEMORY OPTIMIZED - Batched processing with cleanup
  */
 class DocumentRagIntegrationServiceV2 {
-	private readonly BATCH_SIZE = Math.max(1, parseInt(process.env.RAG_BATCH_SIZE || '', 10) || 2); // Default 2 for lower DB load
+	private readonly BATCH_SIZE = Math.max(1, parseInt(process.env.RAG_BATCH_SIZE || '', 10) || 1); // Default 1 to minimize DB load
 	private readonly PROCESSING_INTERVAL = Math.max(1000, parseInt(process.env.RAG_PROCESSING_INTERVAL_MS || '', 10) || 10000); // Default 10s
 	private readonly CLEANUP_INTERVAL = 3600000; // 1 hour
 	private readonly MAX_PROCESSING_TIME = 1800000; // 30 minutes timeout for recovery of stuck items
 	private readonly OPERATION_TIMEOUT_MS = Math.max(60000, parseInt(process.env.RAG_OPERATION_TIMEOUT_MS || '', 10) || 300000); // 5 minutes per item
+	private readonly MAX_RSS_MB = Math.max(0, parseInt(process.env.RAG_MAX_RSS_MB || '', 10) || 0); // 0 = disabled
 	
 	private processingTimer?: NodeJS.Timeout;
 	private cleanupTimer?: NodeJS.Timeout;
@@ -54,6 +55,7 @@ class DocumentRagIntegrationServiceV2 {
 	private dbPauseUntil: number = 0;
 	private lastDbCheckAt: number = 0;
 	private lastDbCheckOk: boolean = false;
+	private lastMemoryWarnAt: number = 0;
 
 	/**
 	 * Initialize the service
@@ -155,7 +157,7 @@ class DocumentRagIntegrationServiceV2 {
 			const existingActive = await RagProcessingQueue.findOne({
 				where: {
 					documentId,
-					status: ['pending', 'processing']
+					status: { [Op.in]: ['pending', 'processing'] }
 				}
 			});
 
@@ -224,6 +226,18 @@ class DocumentRagIntegrationServiceV2 {
 			}
 
 			try {
+				// Optional memory pressure guard to prevent OOMKills during heavy parsing/vectorization
+				if (this.MAX_RSS_MB > 0) {
+					const rssMB = Math.round(process.memoryUsage().rss / (1024 * 1024));
+					if (rssMB > this.MAX_RSS_MB) {
+						if (Date.now() - this.lastMemoryWarnAt > 30000) {
+							logger.warn(`⏸️ Pausing RAG processing due to memory pressure: RSS=${rssMB}MB > ${this.MAX_RSS_MB}MB`);
+							this.lastMemoryWarnAt = Date.now();
+						}
+						return; // skip this tick
+					}
+				}
+
 				// Pause if DB deemed unavailable recently
 				if (Date.now() < this.dbPauseUntil) {
 					return;
@@ -250,6 +264,8 @@ class DocumentRagIntegrationServiceV2 {
 		this.isProcessing = true;
 
 		try {
+			// Opportunistically dedupe queue to avoid unique violations and wasted work
+			await this.dedupeQueue();
 			// Atomically claim next batch of pending items to avoid races across pods
 			const claimed = await this.claimPendingBatch(this.BATCH_SIZE);
 			if (claimed.length === 0) {
@@ -341,18 +357,41 @@ class DocumentRagIntegrationServiceV2 {
 	private async claimPendingBatch(limit: number): Promise<RagProcessingQueue[]> {
 		try {
 			const rows = await db.sequelize.query(
-				`WITH cte AS (
-					SELECT id
-					FROM rag_processing_queue
-					WHERE status = 'pending'
-					ORDER BY priority DESC, created_at ASC
-					FOR UPDATE SKIP LOCKED
+				`WITH candidates AS (
+					SELECT p.id
+					FROM rag_processing_queue p
+					WHERE p.status = 'pending'
+					  AND NOT EXISTS (
+						SELECT 1
+						FROM rag_processing_queue x
+						WHERE x.document_id = p.document_id
+						  AND x.operation = p.operation
+						  AND x.status = 'processing'
+					  )
+					  AND NOT EXISTS (
+						-- ensure we only claim the oldest pending per (document,operation)
+						SELECT 1
+						FROM rag_processing_queue y
+						WHERE y.status = 'pending'
+						  AND y.document_id = p.document_id
+						  AND y.operation = p.operation
+						  AND (y.created_at < p.created_at OR (y.created_at = p.created_at AND y.id < p.id))
+					  )
+					ORDER BY p.priority DESC, p.created_at ASC
 					LIMIT :limit
+					FOR UPDATE SKIP LOCKED
 				)
 				UPDATE rag_processing_queue q
 				SET status = 'processing', processing_started_at = NOW()
-				FROM cte
-				WHERE q.id = cte.id
+				FROM candidates c
+				WHERE q.id = c.id
+				  AND NOT EXISTS (
+				    SELECT 1 FROM rag_processing_queue x
+				    WHERE x.document_id = q.document_id
+				      AND x.operation = q.operation
+				      AND x.status = 'processing'
+				      AND x.id <> q.id
+				  )
 				RETURNING q.id`,
 				{ replacements: { limit }, type: QueryTypes.SELECT }
 			) as { id: string }[];
@@ -361,11 +400,58 @@ class DocumentRagIntegrationServiceV2 {
 			const ids = rows.map(r => r.id);
 			const items = await RagProcessingQueue.findAll({ where: { id: ids as any } as any });
 			return items;
-		} catch (e) {
+		} catch (e: any) {
+			// Benign race: someone else claimed a conflicting (document_id,operation,status)
+			if (e?.parent?.constraint === 'idx_rag_queue_unique_active' || e?.original?.constraint === 'idx_rag_queue_unique_active') {
+				logger.info('Claim race detected (unique active constraint); will retry next tick');
+				return [];
+			}
 			logger.error('Failed to claim pending batch:', e);
 			// If we failed to query DB, pause further attempts briefly
 			this.pauseOnDbDown('Failed to claim pending batch');
 			return [];
+		}
+	}
+
+	/**
+	 * DEDUPLICATION: collapse duplicate pending items and skip ones shadowed by active processing
+	 */
+	private async dedupeQueue(): Promise<void> {
+		try {
+			await db.sequelize.query(
+				`WITH active_processing AS (
+					SELECT document_id, operation
+					FROM rag_processing_queue
+					WHERE status = 'processing'
+					GROUP BY document_id, operation
+				),
+				dupes AS (
+					SELECT id, document_id, operation,
+					       ROW_NUMBER() OVER (
+					       PARTITION BY document_id, operation
+					       ORDER BY priority DESC, created_at ASC
+					       ) AS rn
+					FROM rag_processing_queue
+					WHERE status = 'pending'
+				)
+				UPDATE rag_processing_queue q
+				SET status = 'skipped',
+					last_error = CASE 
+						WHEN ap.document_id IS NOT NULL THEN 'Skipped pending duplicate: another processing exists'
+						WHEN d.rn > 1 THEN 'Skipped lower-priority duplicate pending'
+						ELSE q.last_error
+					END,
+					processing_completed_at = NOW()
+				FROM dupes d
+				LEFT JOIN active_processing ap
+				  ON ap.document_id = d.document_id AND ap.operation = d.operation
+				WHERE q.id = d.id
+				  AND (ap.document_id IS NOT NULL OR d.rn > 1)`,
+				{ type: QueryTypes.UPDATE }
+			);
+		} catch (err) {
+			// Non-critical; log at debug to avoid noise
+			logger.debug('Queue dedupe skipped or failed (non-fatal):', err);
 		}
 	}
 

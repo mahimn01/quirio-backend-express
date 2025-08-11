@@ -12,6 +12,22 @@ console.log('Database connection details:', {
 	dialect: environment.DB_DIALECT,
 });
 
+// Configure conditional SQL logging (logs only slow queries if enabled)
+const SLOW_SQL_MS = Number(process.env.DB_LOG_SLOW_MS || 500);
+const ENABLE_SQL_LOG = String(process.env.DB_LOG_SQL || '').toLowerCase() === 'true';
+const sqlLogger = ENABLE_SQL_LOG
+	? (sql: string, timing?: number) => {
+			if (typeof timing === 'number') {
+				if (timing >= SLOW_SQL_MS) {
+					console.log(`[SQL ${timing}ms] ${sql}`);
+				}
+			} else {
+				// If benchmarking disabled, still allow explicit logging when enabled
+				console.log(`[SQL] ${sql}`);
+			}
+		}
+	: false as any;
+
 const sequelize = new Sequelize(
 	environment.DB_NAME,
 	environment.DB_USERNAME,
@@ -20,43 +36,43 @@ const sequelize = new Sequelize(
 		host: environment.DB_HOST,
 		port: Number(environment.DB_PORT),
 		dialect: environment.DB_DIALECT as 'postgres',
-		logging: environment.NODE_ENV === 'test' ? false : console.log,
+		logging: environment.NODE_ENV === 'test' ? false : sqlLogger,
 		
 		// Optimized connection pooling for 200+ concurrent users + RAG processing
 		pool: {
-			// Safer defaults; can override via DB_POOL_MAX/MIN
-			max: Number(process.env.DB_POOL_MAX) || (environment.NODE_ENV === 'development' ? 50 : 20),
-			min: Number(process.env.DB_POOL_MIN) || (environment.NODE_ENV === 'development' ? 5 : 5),
-			acquire: 45000,
-			idle: environment.NODE_ENV === 'development' ? 30000 : 15000,
+			// Lower defaults in production to reduce DB contention across pods
+			max: Number(process.env.DB_POOL_MAX) || (environment.NODE_ENV === 'development' ? 40 : 12),
+			min: Number(process.env.DB_POOL_MIN) || (environment.NODE_ENV === 'development' ? 5 : 2),
+			acquire: environment.NODE_ENV === 'development' ? 45000 : 30000,
+			idle: environment.NODE_ENV === 'development' ? 30000 : 10000,
 			evict: 2000
 		},
 		
 		// Connection timeout and retry settings - optimized for high concurrency
 		retry: {
-			max: 5,            // Maximum retry attempts (increased for high load)
-			timeout: 90000,    // Timeout for connection attempts (90 seconds)
-			backoffBase: 500,  // Faster initial retry (500ms)
-			backoffExponent: 1.5 // Gentler exponential backoff
+			max: 4,
+			timeout: environment.NODE_ENV === 'development' ? 90000 : 45000,
+			backoffBase: 500,
+			backoffExponent: 1.5
 		},
 		
 		// SSL and security settings
 		dialectOptions: {
 			ssl: getDatabaseSSLConfig(),
 			
-			// Connection timeouts - optimized for 100+ users
-			connectTimeout: 90000,       // Connection timeout (90 seconds)
-			acquireTimeout: 90000,       // Query timeout (90 seconds)
-			timeout: 90000,              // Query execution timeout
+			// Connection timeouts - tightened for resiliency under load
+			connectTimeout: environment.NODE_ENV === 'development' ? 90000 : 30000,
+			acquireTimeout: environment.NODE_ENV === 'development' ? 90000 : 30000,
+			timeout: environment.NODE_ENV === 'development' ? 90000 : 30000,
 			
 			// Keep alive settings - optimized for high concurrency
 			keepAlive: true,
 			keepAliveInitialDelayMillis: 0,
 			
-			// Statement timeouts - balanced for performance vs safety
-			statement_timeout: environment.NODE_ENV === 'development' ? 60000 : 45000,  // Longer for local dev
-			query_timeout: environment.NODE_ENV === 'development' ? 60000 : 45000,      // Longer for local dev
-			idle_in_transaction_session_timeout: 45000, // 45 second idle transaction timeout
+			// Statement timeouts - slightly lower in production to prevent pile-ups
+			statement_timeout: environment.NODE_ENV === 'development' ? 60000 : 30000,
+			query_timeout: environment.NODE_ENV === 'development' ? 60000 : 30000,
+			idle_in_transaction_session_timeout: environment.NODE_ENV === 'development' ? 45000 : 30000,
 			
 			// Additional performance settings for high concurrency
 			application_name: 'quirio-backend',
@@ -79,7 +95,8 @@ const sequelize = new Sequelize(
 		},
 		
 		// Benchmarking and performance monitoring
-		benchmark: environment.NODE_ENV !== 'production', // Disable in production for performance
+		// Enable benchmarking when SQL logging is enabled to capture timings
+		benchmark: ENABLE_SQL_LOG,
 		
 		// Query optimization settings
 		isolationLevel: 'READ_COMMITTED', // Default isolation level

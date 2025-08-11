@@ -100,25 +100,33 @@ spec:
 
         resources: # BEST PRACTICE: Always define resource requests and limits
           requests: # Resources guaranteed to the pod
-            memory: "256Mi"
-            cpu: "250m" # 0.25 CPU core
+            memory: "384Mi" # Increased to lower memory utilization % and reduce HPA flaps
+            cpu: "300m"     # Slightly higher to match observed usage
           limits:   # Max resources the pod can consume
-            memory: "512Mi"
-            cpu: "500m" # 0.5 CPU core
+            memory: "768Mi" # Headroom for spikes during parsing/vectorization
+            cpu: "600m"
+        startupProbe: # Give app time to warm up without being killed early
+          httpGet:
+            path: /api/health/basic
+            port: http
+          initialDelaySeconds: 0
+          periodSeconds: 5
+          timeoutSeconds: 5
+          failureThreshold: 24   # ~2 minutes max startup time
         readinessProbe:
           httpGet:
-            path: /api/health # Your health check endpoint
+            path: /api/health/basic # DB-free endpoint for readiness
             port: http # Refers to the containerPort named 'http' (8080)
-          initialDelaySeconds: 20 # Time to wait before first probe
-          periodSeconds: 15     # How often to probe
+          initialDelaySeconds: 15 # Time to wait before first probe
+          periodSeconds: 10     # How often to probe
           timeoutSeconds: 5       # When to time out the probe
           failureThreshold: 3     # Retries before marking as Unready
           successThreshold: 1     # Min consecutive successes to mark as Ready
         livenessProbe:
           httpGet:
-            path: /api/health
+            path: /api/health/basic # DB-free endpoint for liveness
             port: http
-          initialDelaySeconds: 45
+          initialDelaySeconds: 60
           periodSeconds: 30
           timeoutSeconds: 5
           failureThreshold: 3
@@ -146,7 +154,7 @@ spec:
         resources:
           requests:
             cpu: "50m"
-            memory: "64Mi"
+            memory: "128Mi" # Bump request to account for connection spikes
           limits:
             cpu: "200m"
             memory: "256Mi"
@@ -161,6 +169,7 @@ spec:
           readOnly: true
           volumeAttributes:
             secretProviderClass: gsm-quirio-backend # Overridden by overlays per env
+      terminationGracePeriodSeconds: 60 # Allow in-flight requests to finish on shutdown
       # initContainers: # If you absolutely need to wait for DB with wait-for-it.sh inside K8s
       # - name: wait-for-postgres
       #   image: mahimn/quirio-backend-express:latest # Use an image with wait-for-it.sh

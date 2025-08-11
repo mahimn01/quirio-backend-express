@@ -4,7 +4,7 @@ import App from './App';
 import logger from './lib/logger';
 
 const app: App = new App();
-let server: http.Server;
+const server: http.Server = app.httpServer;
 
 function serverError(error: NodeJS.ErrnoException): void {
 	if (error.syscall !== 'listen') {
@@ -21,21 +21,19 @@ function serverListening(): void {
 	);
 }
 
-app.init()
-	.then(() => {
-		app.express.set('port', process.env.PORT || 8080);
+// Start listening immediately so basic health endpoints are available for probes
+app.express.set('port', process.env.PORT || 8080);
+server.on('error', serverError);
+server.on('listening', serverListening);
+server.listen(process.env.PORT || 8080);
 
-		server = app.httpServer;
-		server.on('error', serverError);
-		server.on('listening', serverListening);
-		server.listen(process.env.PORT || 8080);
-	})
-	.catch((err: Error) => {
-		logger.info('app.init error');
-		logger.error(err.name);
-		logger.error(err.message);
-		logger.error(err.stack);
-	});
+// Initialize the application asynchronously (DB connections, routes, services)
+app.init().catch((err: Error) => {
+	logger.info('app.init error');
+	logger.error(err.name);
+	logger.error(err.message);
+	logger.error(err.stack);
+});
 
 process.on('unhandledRejection', (reason: Error) => {
 	logger.error('Unhandled Promise Rejection: reason:', reason.message);

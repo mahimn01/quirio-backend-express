@@ -177,6 +177,16 @@ export default function registerRoutes(): Router {
 	try {
 		const router = Router();
 
+		// Early, ultra-light health endpoints BEFORE heavy middlewares
+		// Keep this minimal to avoid any CPU/DB/middleware overhead
+		const earlyHealth = Router();
+		earlyHealth.get('/basic', (req: Request, res: Response) => {
+			res.json({ status: 'ok', ts: new Date().toISOString() });
+		});
+		// Mount early to short-circuit the stack
+		router.use('/api/health', earlyHealth);
+		router.use('/health', earlyHealth);
+
 		// Add concise request logging middleware  
 		router.use((req: Request, res: Response, next: NextFunction) => {
 			// Skip health check logging to reduce noise

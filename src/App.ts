@@ -42,8 +42,11 @@ export default class App {
 	private io?: SocketIOServer;
 
 	constructor() {
-		this.express = express();
-		this.httpServer = http.createServer(this.express);
+	// Initialize Express and HTTP server immediately so we can bind the port early
+	this.express = express();
+	this.httpServer = http.createServer(this.express);
+	// Mount ultra-light health endpoints right away so probes never hit connection refused
+	this.mountBasicHealthEndpoints();
 	}
 
 	public async init(): Promise<void> {
@@ -56,10 +59,7 @@ export default class App {
 			// Connect to postgres database
 			await connectDB();
 
-			this.express = express();
-			this.httpServer = http.createServer(this.express);
-
-			// Add all global middleware like cors
+			// Add all global middleware like cors (basic health endpoints already mounted)
 			this.middleware();
 
 			// Initialize WebSocket
@@ -88,15 +88,23 @@ export default class App {
 			this.initializeSystemDocumentsAsync();
 			logger.info('✅ System documents initialization started (non-blocking)');
 
-			// Initialize RAG service V2
+			// Initialize RAG service V2 (deferred reprocessing to reduce startup pressure)
 			try {
 				const ragEnabled = process.env.RAG_ENABLED !== 'false';
 				if (ragEnabled) {
 					logger.info('🚀 Initializing RAG Integration Service V2...');
 					await documentRagIntegrationService.initialize();
-					logger.info('🔁 Queuing all system documents for RAG processing...');
-					await documentRagIntegrationService.reprocessAllSystemDocuments();
-					logger.info('✅ RAG Service V2 initialized and documents queued');
+					const delayMs = Math.max(0, parseInt(process.env.RAG_STARTUP_REPROCESS_DELAY_MS || '', 10) || 120000);
+					logger.info(`⏳ Deferring system document reprocessing by ${delayMs}ms to keep startup responsive`);
+					setTimeout(async () => {
+						try {
+							logger.info('🔁 Queuing all system documents for RAG processing (deferred)...');
+							await documentRagIntegrationService.reprocessAllSystemDocuments();
+							logger.info('✅ RAG Service V2 documents queued (deferred)');
+						} catch (deferredErr) {
+							logger.warn('Deferred RAG reprocessing failed; will not impact app readiness', deferredErr);
+						}
+					}, delayMs);
 				} else {
 					logger.info('RAG is disabled (RAG_ENABLED=false); skipping RAG initialization');
 				}
@@ -423,6 +431,15 @@ export default class App {
 	private middleware(): void {
 		// Trust proxy for GKE load balancer (fixes rate limiting X-Forwarded-For errors)
 		this.express.set('trust proxy', true);
+
+		// Ultra-light health probes mounted BEFORE any heavy middleware to bypass parsing, CORS, helmet, etc.
+		// These endpoints must never touch DB or other services and must not call next().
+		this.express.get('/api/health/basic', (_req, res) => {
+			res.status(200).json({ status: 'ok', ts: new Date().toISOString() });
+		});
+		this.express.get('/health/basic', (_req, res) => {
+			res.status(200).json({ status: 'ok', ts: new Date().toISOString() });
+		});
 		
 		// Request ID for tracing
 		this.express.use(requestIdHeader);
@@ -465,7 +482,9 @@ export default class App {
 		// Add CSRF protection with skip routes for health checks and docs
 		const skipRoutes = [
 			'/health',
+			'/health/basic',
 			'/api/health',
+			'/api/health/basic',
 			'/docs',
 			'/system/*',
 			'/v1/csrf-token',
@@ -515,5 +534,18 @@ export default class App {
 			swaggerUi.serve,
 			swaggerUi.setup(swaggerDocument),
 		);
+	}
+
+	/**
+	 * Mount ultra-light basic health endpoints that do not depend on any middleware or services.
+	 * These are mounted as early as possible (constructor) to avoid connection refused on probes.
+	 */
+	private mountBasicHealthEndpoints(): void {
+		// Ensure we don't register duplicates if called multiple times
+		const handler = (_req: express.Request, res: express.Response) => {
+			res.status(200).json({ status: 'ok', ts: new Date().toISOString() });
+		};
+		this.express.get('/api/health/basic', handler);
+		this.express.get('/health/basic', handler);
 	}
 }
