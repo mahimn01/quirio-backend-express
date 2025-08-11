@@ -110,23 +110,57 @@ class DocumentRagIntegrationServiceV2 {
 	 */
 	private async ensurePerformanceIndexes(): Promise<void> {
 		try {
-			// Only check occasionally to avoid startup storms if multiple pods boot simultaneously
-			await db.sequelize.query(`DO $$
-DECLARE
-    idx_count int;
-BEGIN
-    SELECT COUNT(1) INTO idx_count FROM pg_indexes WHERE tablename='rag_processing_queue' AND indexname='idx_rag_queue_status_priority_created';
-    IF idx_count = 0 THEN
-        EXECUTE 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_rag_queue_status_priority_created ON rag_processing_queue(status, priority DESC, created_at ASC)';
-    END IF;
-    SELECT COUNT(1) INTO idx_count FROM pg_indexes WHERE tablename='rag_processing_queue' AND indexname='idx_rag_queue_notbefore_status';
-    IF idx_count = 0 THEN
-        EXECUTE 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_rag_queue_notbefore_status ON rag_processing_queue((metadata->>''notBeforeTs''), status)';
-    END IF;
-END $$;`);
-			logger.info('✅ Verified/created RAG performance indexes');
+			// Guard: only attempt once per process lifetime
+			const anyGlobal: any = global as any;
+			if (anyGlobal.__RAG_INDEXES_DONE) return;
+
+			const indexSpecs: { name: string; ddl: string }[] = [
+				{
+					name: 'idx_rag_queue_status_priority_created',
+					ddl: 'CREATE INDEX CONCURRENTLY idx_rag_queue_status_priority_created ON rag_processing_queue(status, priority DESC, created_at ASC)'
+				},
+				{
+					name: 'idx_rag_queue_notbefore_status',
+					ddl: "CREATE INDEX CONCURRENTLY idx_rag_queue_notbefore_status ON rag_processing_queue((metadata->>'notBeforeTs'), status)"
+				}
+			];
+
+			for (const spec of indexSpecs) {
+				try {
+					const [existsRow] = await db.sequelize.query<{ exists: boolean }>(
+						`SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE tablename='rag_processing_queue' AND indexname=:name) AS exists`,
+						{ replacements: { name: spec.name }, type: QueryTypes.SELECT }
+					) as any[];
+					if (existsRow?.exists) {
+						continue; // already there
+					}
+					try {
+						await db.sequelize.query(spec.ddl, { raw: true });
+						logger.info(`✅ Created index ${spec.name}`);
+					} catch (createErr: any) {
+						// Ignore if created by another pod concurrently
+						if (createErr?.original?.code === '42P07' || /already exists/i.test(createErr?.message || '')) {
+							logger.info(`ℹ️ Index ${spec.name} already exists (race)`);
+						} else if (/CONCURRENTLY/.test(spec.ddl) && /cannot.*within.*transaction/i.test(createErr?.message || '')) {
+							logger.warn(`⚠️ Could not create index concurrently (will fallback non-concurrent) ${spec.name}`);
+							try {
+								const fallback = spec.ddl.replace(' CONCURRENTLY', '').replace('CONCURRENTLY ', '');
+								await db.sequelize.query(fallback, { raw: true });
+								logger.info(`✅ Created index ${spec.name} (non-concurrent fallback)`);
+							} catch (fallbackErr) {
+								logger.warn(`Failed fallback index creation for ${spec.name}`, fallbackErr);
+							}
+						} else {
+							logger.warn(`Failed creating index ${spec.name} (non-fatal)`, createErr);
+						}
+					}
+				} catch (checkErr) {
+					logger.warn(`Index existence check failed for ${spec.name} (non-fatal)`, checkErr);
+				}
+			}
+			anyGlobal.__RAG_INDEXES_DONE = true;
 		} catch (e) {
-			logger.warn('Could not ensure RAG performance indexes (non-fatal)', e);
+			logger.warn('Could not ensure RAG performance indexes (outer catch, non-fatal)', e);
 		}
 	}
 

@@ -200,46 +200,43 @@ const documentController = {
 				return;
 			}
 
-			console.log(
-				`Fetching documents for realtor ID: ${req.user.userId}`,
-			);
+			// Pagination params (defaults)
+			const page = Math.max(1, parseInt((req.query.page as string) || '1', 10));
+			const pageSize = Math.min(100, Math.max(1, parseInt((req.query.pageSize as string) || '50', 10)));
+			const offset = (page - 1) * pageSize;
 
-			const documents = await Document.findAll({
+			console.log(`Fetching documents for realtor ID: ${req.user.userId} page=${page} pageSize=${pageSize}`);
+
+			const { rows: documents, count: total } = await Document.findAndCountAll({
 				where: { realtorId: req.user.userId },
 				include: [
-					{
-						model: db.Client,
-						as: 'client',
-						attributes: ['id', 'fullName'],
-					},
-					{
-						model: db.Home,
-						as: 'home',
-						attributes: ['id', 'street', 'city', 'state'],
-					},
+					{ model: db.Client, as: 'client', attributes: ['id', 'fullName'] },
+					{ model: db.Home, as: 'home', attributes: ['id', 'street', 'city', 'state'] },
 				],
+				limit: pageSize,
+				offset,
+				order: [['uploadDate', 'DESC']],
+				distinct: true,
 			});
 
-			console.log(`Found ${documents.length} documents for realtor`);
+			console.log(`Found ${documents.length} docs (total=${total}) for realtor`);
 
-	    // Process documents to add URLs and verify files exist
 			const processedDocuments: ProcessedDocument[] = await Promise.all(
 				documents.map(async (document) => {
 					const docJson = document.toJSON() as ProcessedDocument;
-
-					// Add file URL
-					docJson.fileUrl = await fileStorage.getFileUrl(
-						document.fileReference,
-					);
-
-		    // Verify file exists (provider agnostic)
-		    docJson.fileExists = await fileStorage.fileExists(document.fileReference);
-
+					docJson.fileUrl = await fileStorage.getFileUrl(document.fileReference);
+					docJson.fileExists = await fileStorage.fileExists(document.fileReference);
 					return docJson;
-				}),
+				})
 			);
 
-			res.json(processedDocuments);
+			res.json({
+				page,
+				pageSize,
+				total,
+				pages: Math.ceil(total / pageSize),
+				documents: processedDocuments,
+			});
 		} catch (error) {
 			console.error('Error fetching documents:', error);
 			res.status(500).json({
