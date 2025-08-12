@@ -261,7 +261,12 @@ class DataInitializer {
       // Store compliance rules in database
       for (const rule of complianceRules) {
         try {
-          await databaseManager.complianceRulesRepo.create(rule);
+          const crepo: any = (databaseManager as any).complianceRulesRepo;
+          if (typeof crepo.upsert === 'function') {
+            await crepo.upsert(rule);
+          } else {
+            await crepo.create(rule);
+          }
           processedIndexes.complianceRules++;
           // Populate normalized link tables (best-effort; ignore errors)
           try {
@@ -329,11 +334,7 @@ class DataInitializer {
       for (const requirement of legalRequirements) {
         try {
           const lrepo: any = (databaseManager as any).legalRequirementsRepo;
-          if (typeof lrepo.upsert === 'function') {
-            await lrepo.upsert(requirement);
-          } else {
-            await lrepo.create(requirement);
-          }
+          if (typeof lrepo.upsert === 'function') await lrepo.upsert(requirement); else await lrepo.create(requirement);
           processedIndexes.legalRequirements++;
           // Populate normalized subtables
           try {
@@ -400,11 +401,7 @@ class DataInitializer {
       for (const rule of disclosureRules) {
         try {
           const drepo: any = (databaseManager as any).disclosureRulesRepo;
-          if (typeof drepo.upsert === 'function') {
-            await drepo.upsert(rule);
-          } else {
-            await drepo.create(rule);
-          }
+          if (typeof drepo.upsert === 'function') await drepo.upsert(rule); else await drepo.create(rule);
           processedIndexes.disclosureRules++;
           // Populate normalized required disclosures table
           try {

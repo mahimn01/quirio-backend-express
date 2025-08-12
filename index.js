@@ -3,17 +3,13 @@
 /* eslint-disable no-console */
 import './src/server';
 
-// TEMP FORCED STARTUP REAL ESTATE TOOLS REBUILD (auto-clears + reinitializes every container start)
-// This block will be removed on the next deployment after verification.
-// Safety: runs only once per process via in-memory flag to avoid duplicate execution if this file is re-imported.
+// FORCED STARTUP REBUILD (clears + reinitializes every start) - remove after compliance data verified
 (async () => {
 	try {
-		const flag = '__REAL_ESTATE_REBUILT__';
-		if ((global)[flag]) return; // already ran in this process
+		const flag = '__REAL_ESTATE_FORCED_REBUILD__';
+		if ((global)[flag]) return; // already ran
 		(global)[flag] = true;
 		const logger = (await import('./src/lib/logger')).default;
-		logger.info('[StartupRebuild] Forced real estate rebuild starting');
-		// Force Postgres usage (implicit default already, but make explicit here in case of edge cases)
 		if (!process.env.REAL_ESTATE_DB) process.env.REAL_ESTATE_DB = 'postgres';
 		const { DatabaseManager } = await import('./src/services/real-estate-tools/database/DatabaseManager');
 		const { DataInitializer } = await import('./src/services/real-estate-tools/scripts/initializeData');

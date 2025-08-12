@@ -146,6 +146,11 @@ export class PgFormIndexRepository {
 
 export class PgComplianceRulesRepository {
   constructor(private sequelize: Sequelize) {}
+  // Align with SQLite repository API
+  async create(item: ComplianceRule): Promise<ComplianceRule> {
+    await this.upsert(item);
+    return item;
+  }
   async upsert(item: ComplianceRule): Promise<void> {
     await this.sequelize.query(
       `INSERT INTO compliance_rules (rule_id, regulation, scenario, requirements, deadlines, penalties, source, jurisdiction, priority, created_at, updated_at, effective_from, effective_to, superseded_by)
@@ -244,6 +249,10 @@ export class PgComplianceRulesRepository {
 
 export class PgLegalRequirementsRepository {
   constructor(private sequelize: Sequelize) {}
+  async create(item: LegalRequirement): Promise<LegalRequirement> {
+    await this.upsert(item);
+    return item;
+  }
   async upsert(item: LegalRequirement): Promise<void> {
     await this.sequelize.query(
       `INSERT INTO legal_requirements (requirement_id, category, obligation, applicable_scenarios, jurisdiction, penalties, compliance_steps, source, last_updated, created_at, updated_at, effective_from, effective_to, superseded_by)
@@ -348,6 +357,10 @@ export class PgLegalRequirementsRepository {
 
 export class PgDisclosureRulesRepository {
   constructor(private sequelize: Sequelize) {}
+  async create(item: DisclosureRule): Promise<DisclosureRule> {
+    await this.upsert(item);
+    return item;
+  }
   async upsert(item: DisclosureRule): Promise<void> {
     await this.sequelize.query(
       `INSERT INTO disclosure_rules (rule_id, property_age_min, property_age_max, property_types, property_locations, property_features, required_disclosures, source, jurisdiction, created_at, updated_at)

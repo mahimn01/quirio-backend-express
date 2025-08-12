@@ -70,6 +70,14 @@ export class DatabaseManager {
         this._complianceRulesDb = new ComplianceRulesDatabase(this._complianceRulesRepo as any);
         this._legalRequirementsDb = new LegalRequirementsDatabase(this._legalRequirementsRepo as any);
         this._disclosureMatrixDb = new DisclosureMatrixDatabase(this._disclosureRulesRepo as any);
+
+        // Provide create() compatibility wrappers if absent (DataInitializer may call create())
+        const repos: any[] = [this._formIndexRepo, this._complianceRulesRepo, this._legalRequirementsRepo, this._disclosureRulesRepo];
+        for (const r of repos) {
+          if (r && typeof r.create !== 'function' && typeof r.upsert === 'function') {
+            r.create = async (item: any) => { await r.upsert(item); return item; };
+          }
+        }
       } else {
         // Default: SQLite local file
         this.db = await realEstateDb.connect();
