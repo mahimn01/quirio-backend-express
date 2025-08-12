@@ -64,11 +64,10 @@ const getCSPConfig = () => {
 export const getCORSConfig = () => {
   const isProduction = environment.NODE_ENV === 'production';
   
-  // Production domains (replace with your actual domains)
+  // Production domains
   const productionOrigins = [
-    'https://yourdomain.com',
-    'https://www.yourdomain.com',
-    'https://app.yourdomain.com',
+    'https://quirio.io',
+    'https://www.quirio.io',
     'https://quirio-git-optimizing-quirio.vercel.app',
     'https://quirio.vercel.app',
     'https://server.quirio.io'  // Backend domain (for admin/testing)

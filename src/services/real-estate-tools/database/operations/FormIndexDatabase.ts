@@ -1,4 +1,5 @@
 import { FormIndexRepository } from '../repositories/FormIndexRepository';
+import { databaseManager } from '../DatabaseManager';
 import { FormIndex, FormQuery, FormResult } from '../../types';
 
 /**
@@ -7,6 +8,10 @@ import { FormIndex, FormQuery, FormResult } from '../../types';
  */
 export class FormIndexDatabase {
   private repository: FormIndexRepository;
+  // Simple in-memory caches
+  private allFormsCache: { data: FormIndex[]; ts: number } | null = null;
+  private byIdCache = new Map<string, { item: FormIndex; ts: number }>();
+  private cacheTTLms = 30_000; // 30s TTL – small to keep data reasonably fresh
 
   constructor(repository: FormIndexRepository) {
     this.repository = repository;
@@ -18,9 +23,20 @@ export class FormIndexDatabase {
    */
   public async findByFormNumber(formNumber: string): Promise<FormIndex | null> {
     const startTime = Date.now();
-    
-    // Direct primary key lookup - fastest possible query
-    const result = await this.repository.findById(formNumber.toUpperCase());
+    const mem = databaseManager.formMemoryIndex;
+    if (mem) {
+      const r = mem.getByNumber(formNumber);
+      if (r) return r;
+    }
+    const key = formNumber.toUpperCase();
+    const cached = this.byIdCache.get(key);
+    if (cached && (Date.now() - cached.ts) < this.cacheTTLms) {
+      return cached.item;
+    }
+
+    // Direct primary key lookup
+    const result = await this.repository.findById(key);
+    if (result) this.byIdCache.set(key, { item: result, ts: Date.now() });
     
     const processingTime = Date.now() - startTime;
     if (processingTime > 25) {
@@ -36,10 +52,13 @@ export class FormIndexDatabase {
    */
   public async findByPartialFormNumber(partialNumber: string): Promise<FormIndex[]> {
     const startTime = Date.now();
-    
-    const results = await this.repository.search({
-      formNumber: partialNumber.toUpperCase()
-    });
+    const mem = databaseManager.formMemoryIndex;
+    let results: FormIndex[];
+    if (mem) {
+      results = mem.partialNumber(partialNumber);
+    } else {
+      results = await this.repository.search({ formNumber: partialNumber.toUpperCase() });
+    }
     
     const processingTime = Date.now() - startTime;
     if (processingTime > 30) {
@@ -59,7 +78,13 @@ export class FormIndexDatabase {
     // Normalize keywords
     const normalizedKeywords = keywords.map(k => k.toLowerCase().trim());
     
-    const results = await this.repository.findByKeywords(normalizedKeywords);
+    const mem = databaseManager.formMemoryIndex;
+    let results: FormIndex[];
+    if (mem) {
+      results = mem.searchByKeywords(normalizedKeywords);
+    } else {
+      results = await this.repository.findByKeywords(normalizedKeywords);
+    }
     
     // Rank results by keyword match count
     const rankedResults = this.rankByKeywordMatches(results, normalizedKeywords);
@@ -78,10 +103,13 @@ export class FormIndexDatabase {
    */
   public async findByPurpose(keywords: string[]): Promise<FormIndex[]> {
     const startTime = Date.now();
-    
-    const results = await this.repository.search({
-      purpose: keywords.join(' ').toLowerCase()
-    });
+    const mem = databaseManager.formMemoryIndex;
+    let results: FormIndex[];
+    if (mem) {
+      results = mem.searchPurpose(keywords);
+    } else {
+      results = await this.repository.search({ purpose: keywords.join(' ').toLowerCase() });
+    }
     
     const processingTime = Date.now() - startTime;
     if (processingTime > 35) {
@@ -100,9 +128,13 @@ export class FormIndexDatabase {
     
     const normalizedUsage = usageCategories.map(u => u.toLowerCase().trim());
     
-    const results = await this.repository.search({
-      usedFor: normalizedUsage
-    });
+    const mem = databaseManager.formMemoryIndex;
+    let results: FormIndex[];
+    if (mem) {
+      results = mem.searchUsage(normalizedUsage);
+    } else {
+      results = await this.repository.search({ usedFor: normalizedUsage });
+    }
     
     const processingTime = Date.now() - startTime;
     if (processingTime > 30) {
@@ -118,8 +150,14 @@ export class FormIndexDatabase {
    */
   public async findRelatedForms(formNumber: string): Promise<FormIndex[]> {
     const startTime = Date.now();
-    
-    const results = await this.repository.findRelatedForms(formNumber.toUpperCase());
+    const mem = databaseManager.formMemoryIndex;
+    let results: FormIndex[];
+    if (mem) {
+      // simple heuristic: related forms often list in relatedForms array; scan memory (small dataset)
+      results = mem.allForms().filter(f => (f.relatedForms || []).includes(formNumber.toUpperCase()));
+    } else {
+      results = await this.repository.findRelatedForms(formNumber.toUpperCase());
+    }
     
     const processingTime = Date.now() - startTime;
     if (processingTime > 25) {
@@ -135,8 +173,8 @@ export class FormIndexDatabase {
    */
   public async findFormsWithChanges(): Promise<FormIndex[]> {
     const startTime = Date.now();
-    
-    const allForms = await this.repository.findAll();
+  const mem = databaseManager.formMemoryIndex;
+  const allForms = mem ? mem.allForms() : await this.repository.findAll();
     const formsWithChanges = allForms.filter(form => 
       form.changes && form.changes.length > 0
     );
@@ -174,7 +212,7 @@ export class FormIndexDatabase {
       }
     }
     
-    // 3. Search by keywords if no form number matches
+    // 3. Search by keywords if no form number matches (memory index already ranks quickly)
     if (results.length === 0 && query.keywords.length > 0) {
       const keywordMatches = await this.findByKeywords(query.keywords);
       results.push(...keywordMatches);
@@ -198,8 +236,11 @@ export class FormIndexDatabase {
    */
   public async getAllForms(): Promise<FormIndex[]> {
     const startTime = Date.now();
-    
-    const results = await this.repository.findAll();
+  const mem = databaseManager.formMemoryIndex;
+  if (mem) return mem.allForms();
+  if (this.allFormsCache && (Date.now() - this.allFormsCache.ts) < this.cacheTTLms) return this.allFormsCache.data;
+  const results = await this.repository.findAll();
+  this.allFormsCache = { data: results, ts: Date.now() };
     
     const processingTime = Date.now() - startTime;
     if (processingTime > 100) {
@@ -255,7 +296,8 @@ export class FormIndexDatabase {
     const baseNumber = formNumber.replace(/[^\d]/g, '');
     const formType = formNumber.replace(/[\d\s]/g, '').toUpperCase();
     
-    const allForms = await this.repository.findAll();
+  const mem = databaseManager.formMemoryIndex;
+  const allForms = mem ? mem.allForms() : await this.repository.findAll();
     const similarForms = allForms.filter(form => {
       const formBaseNumber = form.formNumber.replace(/[^\d]/g, '');
       const formFormType = form.formNumber.replace(/[\d\s]/g, '').toUpperCase();
@@ -279,49 +321,24 @@ export class FormIndexDatabase {
    */
   public async searchAll(query: string): Promise<FormIndex[]> {
     const startTime = Date.now();
-    
-    // Try FTS if available via repository
+    const mem = databaseManager.formMemoryIndex;
+    if (mem) {
+      const results = mem.fullTextFallback(query).sort((a, b) => this.calculateFullTextScore(b, query) - this.calculateFullTextScore(a, query));
+      return results;
+    }
+    // fallback to original behavior if memory index unavailable
     try {
       const rawDb = (this.repository as any).getRawDb?.() || (this.repository as any).db;
       const rows = await rawDb.all(
         `SELECT fi.* FROM form_index_fts fts JOIN form_index fi ON fi.rowid = fts.rowid WHERE form_index_fts MATCH ?`,
         [query]
       );
-      const ftsResults = rows.map((row: any) => (this as any).repository.mapRowToEntity(row));
-      const processingTime = Date.now() - startTime;
-      if (processingTime > 45) {
-        console.warn(`FormIndexDatabase.searchAll (FTS) exceeded target time: ${processingTime}ms`);
-      }
-      return ftsResults;
+      return rows.map((row: any) => (this as any).repository.mapRowToEntity(row));
     } catch {
-      // Fallback to in-memory filter if FTS not present
+      const searchTerm = query.toLowerCase();
+      const allForms = await this.repository.findAll();
+      return allForms.filter(f => this.calculateFullTextScore(f, searchTerm) > 0).sort((a, b) => this.calculateFullTextScore(b, searchTerm) - this.calculateFullTextScore(a, searchTerm));
     }
-
-    const searchTerm = query.toLowerCase();
-    const allForms = await this.repository.findAll();
-    const matchingForms = allForms.filter(form => {
-      const searchableText = [
-        form.formNumber,
-        form.title,
-        form.purpose,
-        ...form.keywords,
-        ...form.usedFor,
-        form.fullContent
-      ].join(' ').toLowerCase();
-      return searchableText.includes(searchTerm);
-    });
-    const sortedForms = matchingForms.sort((a, b) => {
-      const aScore = this.calculateFullTextScore(a, searchTerm);
-      const bScore = this.calculateFullTextScore(b, searchTerm);
-      return bScore - aScore;
-    });
-    
-    const processingTime = Date.now() - startTime;
-    if (processingTime > 45) {
-      console.warn(`FormIndexDatabase.searchAll exceeded target time: ${processingTime}ms`);
-    }
-    
-    return sortedForms;
   }
 
   /**
@@ -333,6 +350,8 @@ export class FormIndexDatabase {
 
   public async clearAllForms(): Promise<void> {
     await this.repository.truncate();
+  this.allFormsCache = null;
+  this.byIdCache.clear();
   }
 
   // Private helper methods
@@ -372,6 +391,14 @@ export class FormIndexDatabase {
       seen.add(form.formNumber);
       return true;
     });
+  }
+
+  /**
+   * For external invalidation when bulk data jobs run
+   */
+  public invalidateCache(): void {
+    this.allFormsCache = null;
+    this.byIdCache.clear();
   }
 
   private rankSearchResults(forms: FormIndex[], query: FormQuery): FormIndex[] {

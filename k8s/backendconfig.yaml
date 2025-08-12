@@ -1,0 +1,15 @@
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: quirio-backendconfig
+spec:
+  timeoutSec: 3600 # Allow long-lived WebSocket connections (1 hour)
+  connectionDraining:
+    drainingTimeoutSec: 60
+  healthCheck:
+    checkIntervalSec: 10
+    timeoutSec: 5
+    healthyThreshold: 1
+    unhealthyThreshold: 3
+  sessionAffinity:
+    affinityType: CLIENT_IP

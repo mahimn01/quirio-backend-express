@@ -1,0 +1,27 @@
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: quirio-websocket-config
+  namespace: default
+spec:
+  # Critical: Extend timeout for WebSocket long-lived connections
+  timeoutSec: 86400  # 24 hours - prevents premature WebSocket disconnections
+  
+  # Connection draining for graceful pod updates
+  connectionDraining:
+    drainingTimeoutSec: 120
+  
+  # Health check configuration
+  healthCheck:
+    checkIntervalSec: 15
+    timeoutSec: 10
+    healthyThreshold: 2
+    unhealthyThreshold: 3
+    type: HTTP
+    requestPath: /api/health/basic
+    port: 8080
+  
+  # Session affinity for WebSocket connections
+  sessionAffinity:
+    affinityType: "CLIENT_IP"
+    affinityCookieTtlSec: 86400  # 24 hours - matches timeout

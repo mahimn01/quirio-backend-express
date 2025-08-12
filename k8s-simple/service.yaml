@@ -3,6 +3,9 @@ kind: Service
 metadata:
   name: quirio-backend-service
   namespace: default
+  annotations:
+    # Link to BackendConfig for WebSocket timeout configuration
+    cloud.google.com/backend-config: '{"default": "quirio-websocket-config"}'
 spec:
   selector:
     app: quirio-backend
@@ -16,4 +19,4 @@ spec:
   sessionAffinity: ClientIP
   sessionAffinityConfig:
     clientIP:
-      timeoutSeconds: 10800  # 3 hours - keeps connection sticky to same pod
+      timeoutSeconds: 86400  # 24 hours - matches BackendConfig timeout

@@ -6,6 +6,11 @@ metadata:
   # Namespace will be set by the CD pipeline
   annotations:
     kubernetes.io/ingress.class: "gce" # Use GKE L7 load balancer
+  # Enable WebSocket and long-lived connections
+  kubernetes.io/ingress.allow-http: "true"
+  # Reference backend config for timeouts / connection draining
+  cloud.google.com/backend-config: '{"default":"quirio-backendconfig"}'
+  # (Optional) If using managed certs later, we keep placeholder comment
 spec:
   # tls: # Uncomment and configure for HTTPS
   # - hosts:

@@ -9,6 +9,7 @@ metadata:
     tier: backend
 spec:
   type: NodePort # Required for ingress to work with GKE
+  sessionAffinity: ClientIP # Stick client to a single pod for Socket.IO (fallback if adapter not configured)
   selector:
     app: quirio-backend # Must match labels on the Pods created by the Deployment
   ports:

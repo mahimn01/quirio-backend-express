@@ -16,12 +16,15 @@ import {
 } from './operations';
 import { sequelize } from '../../../config/database';
 import { PgFormIndexRepository, PgComplianceRulesRepository, PgLegalRequirementsRepository, PgDisclosureRulesRepository } from './pg/PgRepositories';
+import { FormIndexMemoryIndex, createFormIndexMemoryIndex } from './memory/FormIndexMemoryIndex';
 
 export class DatabaseManager {
   private static instance: DatabaseManager;
   private db: Database<sqlite3.Database, sqlite3.Statement> | null = null;
   private schema: DatabaseSchema | null = null;
   private usePg = false;
+  private initializing: Promise<void> | null = null; // concurrency guard
+  private memoryIndex: FormIndexMemoryIndex | null = null;
   
   // Repository instances
   private _formIndexRepo: FormIndexRepository | null = null;
@@ -46,7 +49,29 @@ export class DatabaseManager {
   }
 
   public async initialize(): Promise<void> {
-    try {
+    // Already fully initialized
+    if (this._formIndexRepo && this._complianceRulesRepo && this._legalRequirementsRepo && this._disclosureRulesRepo) {
+      return;
+    }
+
+    // If another call is in-flight, wait for it
+    if (this.initializing) {
+      await this.initializing;
+      return;
+    }
+
+    const doInit = async () => {
+      try {
+        const initStart = Date.now();
+        const perfEnabled = process.env.REAL_ESTATE_TOOLS_PERF === '1';
+        const step = (label: string, t0: number) => {
+          if (perfEnabled) {
+            const dt = Date.now() - t0;
+            // eslint-disable-next-line no-console
+            console.log(`[RealEstateTools:init] ${label} in ${dt}ms`);
+          }
+        };
+  const t = Date.now();
   // Determine backend: default to Postgres in non-development/test environments unless explicitly overridden to 'sqlite'.
   const configured = String(process.env.REAL_ESTATE_DB || '').toLowerCase();
   const usePg = configured === 'postgres' || (configured === '' && !['development','test'].includes(String(process.env.NODE_ENV)));
@@ -78,6 +103,16 @@ export class DatabaseManager {
             r.create = async (item: any) => { await r.upsert(item); return item; };
           }
         }
+        // Build memory index if enabled
+        if (process.env.REAL_ESTATE_TOOLS_MEMORY_INDEX === '1') {
+          try {
+            const forms = await this._formIndexRepo.findAll();
+            this.memoryIndex = createFormIndexMemoryIndex(forms as any);
+            console.log(`[RealEstateTools:init] Memory form index built with ${forms.length} forms`);
+          } catch (e) {
+            console.warn('[RealEstateTools:init] Memory index build failed:', e);
+          }
+        }
       } else {
         // Default: SQLite local file
         this.db = await realEstateDb.connect();
@@ -94,13 +129,35 @@ export class DatabaseManager {
         this._complianceRulesDb = new ComplianceRulesDatabase(this._complianceRulesRepo);
         this._legalRequirementsDb = new LegalRequirementsDatabase(this._legalRequirementsRepo);
         this._disclosureMatrixDb = new DisclosureMatrixDatabase(this._disclosureRulesRepo);
+        if (process.env.REAL_ESTATE_TOOLS_MEMORY_INDEX === '1') {
+          try {
+            const forms = await this._formIndexRepo.findAll();
+            this.memoryIndex = createFormIndexMemoryIndex(forms as any);
+            console.log(`[RealEstateTools:init] Memory form index built with ${forms.length} forms`);
+          } catch (e) {
+            console.warn('[RealEstateTools:init] Memory index build failed:', e);
+          }
+        }
       }
 
-      console.log('Real Estate Tools Database Manager initialized successfully');
-    } catch (error) {
-      console.error('Failed to initialize Database Manager:', error);
-      throw error;
+        const initTime = Date.now() - initStart;
+        console.log(`Real Estate Tools Database Manager initialized successfully in ${initTime}ms (backend=${this.usePg ? 'postgres' : 'sqlite'})`);
+      } catch (error) {
+        console.error('Failed to initialize Database Manager:', error);
+        throw error;
+      }
+    };
+
+    this.initializing = doInit();
+    try {
+      await this.initializing;
+    } finally {
+      this.initializing = null;
     }
+  }
+
+  public get formMemoryIndex(): FormIndexMemoryIndex | null {
+    return this.memoryIndex;
   }
 
   public async recreateSchema(): Promise<void> {
