@@ -6,6 +6,7 @@ import vectorDatabaseService, {
 	DocumentMetadata,
 } from './vectorDatabaseService';
 import { RealEstateIntent } from '../types';
+import queryCache from './queryCache';
 
 export interface RetrievalResult {
 	content: string;
@@ -26,6 +27,35 @@ export interface RetrievalOptions {
 
 class RetrievalService {
 	private openai: OpenAI;
+	// Keyword extraction cache (query -> keywords) with TTL
+	private keywordCache: Map<string, { keywords: string[]; ts: number }> = new Map<string, { keywords: string[]; ts: number }>();
+	private keywordCacheTtlMs = 10 * 60 * 1000; // 10 minutes
+
+	// Circuit breaker for Qdrant latency
+	private circuitBreakerOpenUntil = 0;
+	private circuitBreakerThresholdMs = 2000; // >2s triggers breaker
+	private circuitBreakerCooldownMs = 30 * 1000; // 30s cooldown
+	private recentSlowCount = 0;
+	private slowCountToTrip = 1; // single slow op trips immediately (can raise later)
+
+	private isCircuitBreakerOpen(): boolean {
+		return Date.now() < this.circuitBreakerOpenUntil;
+	}
+
+	private getCachedKeywords(query: string): string[] | null {
+		const key = query.toLowerCase().trim();
+		const entry = this.keywordCache.get(key);
+		if (!entry) return null;
+		if (Date.now() - entry.ts > this.keywordCacheTtlMs) {
+			this.keywordCache.delete(key);
+			return null;
+		}
+		return entry.keywords;
+	}
+
+	private setCachedKeywords(query: string, keywords: string[]): void {
+		this.keywordCache.set(query.toLowerCase().trim(), { keywords, ts: Date.now() });
+	}
 
 	constructor() {
 		try {
@@ -54,6 +84,8 @@ class RetrievalService {
 	): Promise<RetrievalResult[]> {
 		try {
 			const startTime = Date.now();
+			// Timing checkpoints for granular latency diagnostics
+			const timeMarks: Record<string, number> = { start: startTime };
 			logger.info(`Retrieving content for query: "${query}", intent: ${intent}`);
 
 			const limit = options.limit || 10;
@@ -61,6 +93,15 @@ class RetrievalService {
 			const filterByIntent = options.filterByIntent !== false;
 			let minScore = options.minScore || 0.55;
 			const userId = options.userId;
+
+			// PERFORMANCE BOOST: Check cache first
+			const cacheKey = { intent, limit, rerank, filterByIntent, minScore, filterParams: options.filterParams };
+			const cachedResult = queryCache.get<RetrievalResult[]>(query, userId || 'anonymous', cacheKey);
+			if (cachedResult) {
+				const duration = Date.now() - startTime;
+				logger.info(`Cache HIT: Retrieved ${cachedResult.length} results in ${duration}ms for query: "${query}"`);
+				return cachedResult;
+			}
 			
 			// Enhanced TREC form detection in query
 			const isTrecFormQuery = this.detectTrecFormQuery(query);
@@ -68,15 +109,31 @@ class RetrievalService {
 				logger.info('TREC form query detected, adjusting scoring parameters');
 				minScore = Math.min(minScore, 0.45); // Lower threshold for TREC forms
 			}
-
+			// Generate embedding (time instrumentation)
+			timeMarks.preEmbed = Date.now();
 			const queryEmbedding = await documentProcessingService.generateQueryEmbeddings(query);
+			timeMarks.postEmbed = Date.now();
 			const filter = filterByIntent ? vectorDatabaseService.createFilter(intent, options.filterParams, userId) : null;
 
-			// **INCREASE INITIAL FETCH FOR RERANKING EVEN MORE**
-			// Fetch significantly more initially to give reranker and adaptive score more options
-			const searchLimit = rerank ? Math.max(limit * 4, 25) : limit; // Fetch up to 25-28
-
+			// PERFORMANCE FIX: Reduce initial fetch to prevent massive queries
+			const searchLimit = rerank ? Math.min(limit * 2, 20) : limit; // Reduced from 4x to 2x, max 20
+			timeMarks.preVectorSearch = Date.now();
 			const searchResults = await vectorDatabaseService.search(queryEmbedding, filter, searchLimit);
+			// Circuit breaker evaluation
+			const vectorDuration = timeMarks.postVectorSearch - timeMarks.preVectorSearch;
+			if (vectorDuration > this.circuitBreakerThresholdMs) {
+				this.recentSlowCount++;
+				logger.warn(`Vector search slow (${vectorDuration}ms). Slow count=${this.recentSlowCount}`);
+				if (this.recentSlowCount >= this.slowCountToTrip) {
+					this.circuitBreakerOpenUntil = Date.now() + this.circuitBreakerCooldownMs;
+					this.recentSlowCount = 0; // reset counter
+					logger.error(`Circuit breaker TRIPPED. Degrading retrieval for ${this.circuitBreakerCooldownMs}ms`);
+				}
+			} else if (Date.now() > this.circuitBreakerOpenUntil && this.recentSlowCount > 0) {
+				// Gradual recovery if fast
+				this.recentSlowCount = Math.max(0, this.recentSlowCount - 1);
+			}
+			timeMarks.postVectorSearch = Date.now();
 			logger.info(`Retrieved ${searchResults.length} initial results from DB (Limit: ${searchLimit})`);
 
 			logger.info(
@@ -99,21 +156,26 @@ class RetrievalService {
 			});
 
 			let results: RetrievalResult[];
-			if (rerank && resultsWithDocumentIds.length > 0) {
+			const breakerOpen = this.isCircuitBreakerOpen();
+			if (breakerOpen) {
+				logger.warn('Circuit breaker open: forcing semantic-only path (no rerank)');
+			}
+			const shouldRerank = !breakerOpen && rerank && resultsWithDocumentIds.length > 1 && resultsWithDocumentIds.length <= 25; // Gate rerank for efficiency
+			if (shouldRerank) {
+				timeMarks.preRerank = Date.now();
 				results = await this.rerankResults(query, resultsWithDocumentIds, options.searchContext);
+				timeMarks.postRerank = Date.now();
 				logger.info(`Reranked results. ${results.length} results after reranking. Best score: ${results[0]?.score ?? 'N/A'}`);
-
 			} else {
-				// Map directly if not reranking
+				if (!rerank) logger.debug('Rerank disabled by options');
+				if (resultsWithDocumentIds.length <= 1) logger.debug('Skipping rerank (<=1 result)');
+				if (resultsWithDocumentIds.length > 25) logger.debug('Skipping rerank (too many candidates)');
 				results = resultsWithDocumentIds.map(result => ({
 					content: result.content,
 					metadata: result.metadata,
 					score: result.score,
 				}));
-				// Sort by score if not reranked
-				if (!rerank) {
-					results.sort((a, b) => b.score - a.score);
-				}
+				results.sort((a, b) => b.score - a.score);
 			}
 
 			// **MUCH MORE LENIENT ADAPTIVE SCORING**
@@ -151,6 +213,23 @@ class RetrievalService {
 			const duration = Date.now() - startTime;
 			logger.info(`Retrieved ${finalResults.length} final results (filtered from ${initiallyFilteredCount}) in ${duration}ms with adaptive score >= ${adaptiveMinScore.toFixed(2)}`);
 
+			// PERFORMANCE BOOST: Cache the results for future use
+			if (finalResults.length > 0) {
+				queryCache.set(query, userId || 'anonymous', finalResults, cacheKey);
+			}
+
+			// Detailed timing log
+			const timingReport = {
+				embeddingMs: (timeMarks.postEmbed - timeMarks.preEmbed) || 0,
+				vectorSearchMs: (timeMarks.postVectorSearch - timeMarks.preVectorSearch) || 0,
+				rerankMs: timeMarks.postRerank && timeMarks.preRerank ? (timeMarks.postRerank - timeMarks.preRerank) : 0,
+				totalMs: Date.now() - startTime,
+				phaseBreakdown: timeMarks,
+				candidateCount: resultsWithDocumentIds.length,
+				finalCount: finalResults.length,
+				rerankApplied: !!timeMarks.postRerank,
+			};
+			logger.info(`Retrieval Timing: ${JSON.stringify(timingReport)}`);
 			return finalResults;
 
 		} catch (error) {
@@ -371,8 +450,24 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 		options: RetrievalOptions = {},
 	): Promise<RetrievalResult[]> {
 		const startTime = Date.now();
+		const marks: Record<string, number> = { start: startTime };
 		try {
 			logger.info(`Performing enhanced hybrid search for query: "${query}", intent: ${intent}`);
+			
+			// PERFORMANCE BOOST: Check cache for hybrid search
+			const hybridCacheKey = { 
+				type: 'hybrid', 
+				intent, 
+				limit: options.limit || 10, 
+				minScore: options.minScore || 0.50,
+				filterParams: options.filterParams 
+			};
+			const cachedHybridResult = queryCache.get<RetrievalResult[]>(query, options.userId || 'anonymous', hybridCacheKey);
+			if (cachedHybridResult) {
+				const duration = Date.now() - startTime;
+				logger.info(`Hybrid Cache HIT: Retrieved ${cachedHybridResult.length} results in ${duration}ms for query: "${query}"`);
+				return cachedHybridResult;
+			}
 			const limit = options.limit || 10;
 			const userId = options.userId;
 			let baseMinScore = options.minScore || 0.50;
@@ -392,14 +487,16 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 			}
 
 			// --- Step 1: Semantic Search ---
+			marks.preSemantic = Date.now();
 			const semanticResults = await this.retrieveRelevantContent(query, intent, {
 				...options,
-				limit: Math.max(limit * 2, 15), // Get more semantic results (adjust as needed)
+				limit: Math.min(limit * 2, 15), // PERFORMANCE FIX: Reduced and capped at 15
 				rerank: false, // Don't rerank semantic search *yet*
 				minScore: baseMinScore, // Use the relaxed base score for initial fetch
 				userId,
 				searchContext: `Semantic search phase for query: ${query}`, // Add context
 			});
+			marks.postSemantic = Date.now();
 			logger.info(`Hybrid: Semantic search returned ${semanticResults.length} results`);
 
 			// --- Step 2: Optimized Keyword Search (Single Filter-Based Search) ---
@@ -408,6 +505,7 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 
 			let keywordResults: RetrievalResult[] = [];
 			if (keywords.length > 0) {
+				marks.preKeyword = Date.now();
 				try {
 					// Create a filter to match ANY of the keywords in the content
 					// This requires 'content' to be indexed as 'text' in Qdrant
@@ -440,7 +538,7 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 					// We pass 'null' for queryVector to indicate filter-only search
 					keywordResults = await vectorDatabaseService.filterSearch(
 						finalKeywordFilter,
-						Math.ceil(limit), // Limit results for keyword search
+						Math.min(limit, 10), // PERFORMANCE FIX: Cap keyword search at 10 results
 						(options.minScore || 0.60) * 0.80 // Use a potentially lower threshold for pure keyword matches
 					);
 					logger.info(`Hybrid: Optimized keyword filter search returned ${keywordResults.length} results`);
@@ -449,6 +547,7 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 					logger.error(`Hybrid: Error during optimized keyword search:`, kwError);
 					// Continue without keyword results if this step fails
 				}
+				marks.postKeyword = Date.now();
 			}
 
 			// --- Step 3: Merge & Deduplicate ---
@@ -458,13 +557,15 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 
 			// --- Step 4: Rerank Combined Results ---
 			let finalResults: RetrievalResult[];
-			if (options.rerank !== false && uniqueResults.length > 0) {
+			if (options.rerank !== false && uniqueResults.length > 1 && uniqueResults.length <= 30) {
+				marks.preRerank = Date.now();
 				// Create temporary IDs for reranking if results don't have them
 				const resultsToRerank = uniqueResults.map((r, i) => ({
 					...r,
 					id: r.metadata?.documentId || `temp-${i}` // Use doc ID or temp ID
 				}));
 				finalResults = await this.rerankResults(query, resultsToRerank, options.searchContext);
+				marks.postRerank = Date.now();
 				logger.info(`Hybrid: Reranked combined results. ${finalResults.length} results remain. Best score: ${finalResults[0]?.score ?? 'N/A'}`);
 			} else {
 				// If not reranking combined, just sort unique results by original score
@@ -487,6 +588,19 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 
 			const duration = Date.now() - startTime;
 			logger.info(`Hybrid search completed in ${duration}ms, returning ${finalResults.length} final results (Limit: ${limit}, Final Min Score Used: ${finalMinScore})`); // Log actual final count
+			
+			// PERFORMANCE BOOST: Cache hybrid search results
+			if (finalResults.length > 0) {
+				queryCache.set(query, options.userId || 'anonymous', finalResults, hybridCacheKey);
+			}
+			marks.end = Date.now();
+			logger.info(`Hybrid Timing: ${JSON.stringify({
+				semanticMs: marks.postSemantic && marks.preSemantic ? marks.postSemantic - marks.preSemantic : 0,
+				keywordMs: marks.postKeyword && marks.preKeyword ? marks.postKeyword - marks.preKeyword : 0,
+				rerankMs: marks.postRerank && marks.preRerank ? marks.postRerank - marks.preRerank : 0,
+				totalMs: marks.end - marks.start,
+				counts: { semantic: semanticResults.length, keyword: keywordResults.length, final: finalResults.length }
+			})}`);
 			return finalResults;
 
 		} catch (error) {
@@ -505,6 +619,12 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 	private async extractKeywords(query: string): Promise<string[]> {
 		try {
 			logger.debug(`Extracting keywords from: "${query}"`);
+			// Cache check
+			const existing = this.getCachedKeywords(query);
+			if (existing) {
+				logger.debug('Keyword cache HIT');
+				return existing;
+			}
 
 			// Use OpenAI to extract keywords
 			const prompt = `Extract the 3-5 most important real estate related keywords from this query. Return ONLY a JSON object with a "keywords" array containing strings. No explanation.
@@ -535,14 +655,19 @@ Query: ${query}`;
 				}
 
 				logger.debug(`Extracted keywords: ${keywords.join(', ')}`);
+				this.setCachedKeywords(query, keywords);
 				return keywords;
 			} catch (e) {
 				logger.error('Error parsing keyword extraction response:', e);
-				return this.extractKeywordsSimple(query);
+				const simple = this.extractKeywordsSimple(query);
+				this.setCachedKeywords(query, simple);
+				return simple;
 			}
 		} catch (error) {
 			logger.error('Error extracting keywords:', error);
-			return this.extractKeywordsSimple(query);
+			const simple = this.extractKeywordsSimple(query);
+			this.setCachedKeywords(query, simple);
+			return simple;
 		}
 	}
 

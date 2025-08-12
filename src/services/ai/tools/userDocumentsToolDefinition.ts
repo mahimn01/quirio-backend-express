@@ -915,7 +915,7 @@ async function handleGetDocumentContent(
 		};
 
 		logger.info(`[GET_CONTENT:${requestId}] Querying vector database with filter for document: ${params.documentId}`);
-		const vectorChunks = await vectorDatabaseService.filterSearch(filter, 1000);
+		const vectorChunks = await vectorDatabaseService.filterSearch(filter, 50); // PERFORMANCE FIX: Reduced from 1000 to 50
 		logger.info(`[GET_CONTENT:${requestId}] Vector database returned ${vectorChunks.length} chunks`);
 
 		if (vectorChunks && vectorChunks.length > 0) {
@@ -976,7 +976,7 @@ async function handleGetDocumentContent(
 		};
 
 		logger.info(`[GET_CONTENT:${requestId}] Auto mode: Trying vector database first for document: ${params.documentId}`);
-		const vectorChunks = await vectorDatabaseService.filterSearch(filter, 1000);
+		const vectorChunks = await vectorDatabaseService.filterSearch(filter, 50); // PERFORMANCE FIX: Reduced from 1000 to 50
 		logger.info(`[GET_CONTENT:${requestId}] Vector database returned ${vectorChunks.length} chunks`);
 
 		if (vectorChunks && vectorChunks.length > 0) {
@@ -1395,96 +1395,111 @@ async function handleFullTextSearch(
 	startTime: number
 ): Promise<string> {
 	logger.info(`[FULLTEXT_SEARCH:${requestId}] Query: "${params.query}"`);
+	const timing: Record<string, number> = { start: Date.now() };
 
-	// Build comprehensive filter for vector database
-	const filter = {
-		must: [
-			{
-				should: [
-					{ key: 'metadata.isSystemDocument', match: { value: true } },
-					{ key: 'metadata.realtorId', match: { value: userId } },
-					{ key: 'metadata.accessPermissions.read', match: { any: [userId] } }
-				]
-			}
+	// Guard against NaN or invalid maxResults
+	const requestedMax = params.maxResults && params.maxResults > 0 ? params.maxResults : 10;
+	const maxResults = Math.min(requestedMax, 50);
+
+	// Build base permission filter (server-side text filtering now possible if content indexed)
+	const permissionCondition = {
+		should: [
+			{ key: 'metadata.isSystemDocument', match: { value: true } },
+			{ key: 'metadata.realtorId', match: { value: userId } },
+			{ key: 'metadata.accessPermissions.read', match: { any: [userId] } }
 		]
 	};
 
-	// Add document type filters if specified
+	const filter: any = { must: [permissionCondition] };
 	if (params.documentTypes?.length) {
-		filter.must.push({
-			should: params.documentTypes.map(type => ({
-				key: 'metadata.documentType',
-				match: { value: type }
-			}))
-		});
+		filter.must.push({ should: params.documentTypes.map(type => ({ key: 'metadata.documentType', match: { value: type } })) });
 	}
 
-	// Get all accessible chunks
-	const vectorChunks = await vectorDatabaseService.filterSearch(filter, params.maxResults! * 5);
-	
-	// Filter chunks that contain the search query
+	// Server-side text filtering using query terms (split for multi-term support)
+	const terms = params.query.split(/\s+/).filter(t => t.length > 0).slice(0, 5);
+	if (terms.length > 0) {
+		filter.must.push({ should: terms.map(t => ({ key: 'content', match: { text: t } })) });
+	}
+
+	const preliminaryLimit = Math.min(maxResults * 2, 40);
+	timing.preFilterSearch = Date.now();
+	let vectorChunks = await vectorDatabaseService.filterSearch(filter, preliminaryLimit);
+	timing.postFilterSearch = Date.now();
+
+	// If zero results and we had multi terms, relax to single OR term by removing term filter and using raw fallback
+	if (vectorChunks.length === 0 && terms.length > 1) {
+		logger.debug(`[FULLTEXT_SEARCH:${requestId}] No results with multi-term filter, relaxing constraints`);
+		const relaxedFilter: any = { must: [permissionCondition] };
+		// Use only the longest term for relaxed search
+		const longest = terms.sort((a,b)=>b.length-a.length)[0];
+		relaxedFilter.must.push({ should: [{ key: 'content', match: { text: longest } }] });
+		vectorChunks = await vectorDatabaseService.filterSearch(relaxedFilter, preliminaryLimit);
+	}
+
+	// Final fallback: if still zero, attempt simple semantic retrieval (cheap) and then filter client-side
+	if (vectorChunks.length === 0) {
+		logger.debug(`[FULLTEXT_SEARCH:${requestId}] Still zero after relaxation, fallback to semantic-lite retrieval`);
+		try {
+			const semanticFallback = await retrievalService.retrieveRelevantContent(params.query, 'document_search' as RealEstateIntent, { limit: 8, rerank: false, userId });
+			vectorChunks = semanticFallback.map(r => ({ content: r.content, score: r.score, metadata: r.metadata, id: r.metadata.documentId || r.metadata.originalDocumentId || '' }));
+		} catch (e) {
+			logger.warn(`[FULLTEXT_SEARCH:${requestId}] Semantic fallback failed: ${e instanceof Error ? e.message : 'unknown error'}`);
+		}
+	}
+
+	// Client-side scoring: simple frequency score for query terms
 	const queryLower = params.query.toLowerCase();
-	const matchingChunks = vectorChunks.filter(chunk => 
-		chunk.content.toLowerCase().includes(queryLower)
-	).slice(0, params.maxResults || 10);
-
-	// Get document metadata for found chunks
-	const documentIds = [...new Set(matchingChunks.map(chunk => 
-		chunk.metadata.documentId || chunk.metadata.originalDocumentId
-	).filter(Boolean))] as string[];
-
-	const documents = await Document.findAll({
-		where: {
-			id: { [Op.in]: documentIds },
-			realtorId: userId,
-		},
-		include: [
-			{
-				model: db.Client,
-				as: 'client',
-				attributes: ['id', 'fullName'],
-				required: false,
-			},
-			{
-				model: db.Home,
-				as: 'home',
-				attributes: ['id', 'street', 'city', 'state'],
-				required: false,
-			},
-		],
+	const scored = vectorChunks.map(chunk => {
+		const textLower = chunk.content.toLowerCase();
+		let termHits = 0;
+		for (const term of terms) {
+			if (textLower.includes(term.toLowerCase())) termHits++;
+		}
+		// Basic score: proportion of terms matched + length bonus truncated
+		const score = terms.length > 0 ? termHits / terms.length : (textLower.includes(queryLower) ? 1 : 0);
+		return { ...chunk, _score: score };
 	});
 
+	// Filter & sort
+	const matchingChunks = scored
+		.filter(c => c._score > 0 || c.content.toLowerCase().includes(queryLower))
+		.sort((a,b)=> b._score - a._score)
+		.slice(0, maxResults);
+
+	// Collect doc IDs
+	const documentIds = [...new Set(matchingChunks.map(chunk => chunk.metadata.documentId || chunk.metadata.originalDocumentId).filter(Boolean))] as string[];
+
+	let documents: any[] = [];
+	if (documentIds.length) {
+		documents = await Document.findAll({
+			where: { id: { [Op.in]: documentIds }, realtorId: userId },
+			include: [
+				{ model: db.Client, as: 'client', attributes: ['id', 'fullName'], required: false },
+				{ model: db.Home, as: 'home', attributes: ['id', 'street', 'city', 'state'], required: false },
+			],
+		});
+	}
 	const docMap = new Map(documents.map(doc => [doc.id, doc]));
 
-	// Format results with highlighting
 	const searchResults = matchingChunks.map(chunk => {
 		const docId = chunk.metadata.documentId || chunk.metadata.originalDocumentId;
 		const document = docMap.get(docId!);
-		
-		// Highlight matches
 		let highlightedContent = chunk.content;
 		if (params.highlightMatches) {
 			const regex = new RegExp(escapeRegExp(params.query), 'gi');
 			highlightedContent = highlightedContent.replace(regex, `**${params.query}**`);
 		}
-
 		return {
 			content: highlightedContent,
 			originalContent: chunk.content,
-			score: 1.0, // Fulltext search doesn't provide semantic scores
+			score: chunk._score || 0,
 			metadata: {
 				documentId: docId,
 				documentName: document?.name || 'Unknown Document',
 				documentType: document?.documentType || 'unknown',
 				chunkIndex: chunk.metadata.chunkIndex || 0,
-				client: document?.client ? {
-					id: document.client.id,
-					name: document.client.fullName,
-				} : undefined,
-				home: document?.home ? {
-					id: document.home.id,
-					address: `${document.home.street || ''} ${document.home.city || ''} ${document.home.state || ''}`.trim(),
-				} : undefined,
+				client: document?.client ? { id: document.client.id, name: document.client.fullName } : undefined,
+				home: document?.home ? { id: document.home.id, address: `${document.home.street || ''} ${document.home.city || ''} ${document.home.state || ''}`.trim() } : undefined,
 			},
 		};
 	});
@@ -1495,18 +1510,20 @@ async function handleFullTextSearch(
 			query: params.query,
 			totalResults: searchResults.length,
 			documentsFound: documentIds.length,
-			searchMethod: 'fulltext',
-			totalChunksSearched: vectorChunks.length,
+			searchMethod: 'fulltext_filtered',
+			serverCandidateChunks: vectorChunks.length,
+			termsUsed: terms,
+			fallbackUsed: vectorChunks.length === 0 ? 'semantic' : (matchingChunks.length === 0 ? 'relaxed-filter' : undefined)
 		},
 		processingTime: Date.now() - startTime,
+		phases: {
+			filterSearchMs: timing.postFilterSearch - timing.preFilterSearch,
+			totalMs: Date.now() - timing.start,
+		}
 	};
 
-	logger.info(`[FULLTEXT_SEARCH:${requestId}] Found ${searchResults.length} results | ${Date.now() - startTime}ms`);
-	return JSON.stringify({
-		success: true,
-		result,
-		requestId,
-	});
+	logger.info(`[FULLTEXT_SEARCH:${requestId}] Found ${searchResults.length} results | ${result.processingTime}ms`);
+	return JSON.stringify({ success: true, result, requestId });
 }
 
 /**
@@ -1552,7 +1569,7 @@ async function handleFindInDocument(
 		]
 	};
 
-	const vectorChunks = await vectorDatabaseService.filterSearch(filter, 1000);
+	const vectorChunks = await vectorDatabaseService.filterSearch(filter, 50); // PERFORMANCE FIX: Reduced from 1000 to 50
 	
 	if (!vectorChunks || vectorChunks.length === 0) {
 		// FALLBACK: Try to search in raw document content

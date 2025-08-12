@@ -191,6 +191,8 @@ class VectorDatabaseService {
 				{ field: 'metadata.bathrooms', field_type: 'float' },
 				// Handle datetime with fallback
 				{ field: 'metadata.lastUpdated', field_type: 'keyword' }, // Changed from datetime to keyword
+				// NEW: Full-text index on primary content to enable server-side filtering (improves fulltext & keyword search latency)
+				{ field: 'content', field_type: 'text' },
 			];
 
 			logger.info(
@@ -728,18 +730,33 @@ class VectorDatabaseService {
 			metadata: DocumentMetadata;
 		}[]
 	> {
+		const startTime = Date.now();
 		try {
 			await this.initialize();
-			logger.info(`Performing filter-only search (scroll) on ${this.collectionName} with limit ${limit} and filter: ${JSON.stringify(filter)}`);
+			
+			// CRITICAL PERFORMANCE FIX: Enforce hard limit to prevent massive queries
+			const safeLimit = Math.min(Math.max(limit, 1), 100); // Clamp between 1 and 100
+			if (limit > 100) {
+				logger.warn(`filterSearch: Requested limit ${limit} exceeded maximum 100, clamped to 100`);
+			}
+			
+			logger.info(`Performing filter-only search (scroll) on ${this.collectionName} with safe limit ${safeLimit}`);
+			logger.debug(`Filter details: ${JSON.stringify(filter)}`);
 
 			const scrollResponse = await this.client.scroll(this.collectionName, {
 				filter: filter,
-				limit: limit,
+				limit: safeLimit,
 				with_payload: true,
 				with_vector: false, // No need for vectors in filter-only search
 			});
 
-			logger.info(`Filter-only search (scroll) returned ${scrollResponse.points.length} results`);
+			const duration = Date.now() - startTime;
+			logger.info(`Filter-only search completed in ${duration}ms, returned ${scrollResponse.points.length} results`);
+			
+			// Performance warning for slow queries
+			if (duration > 2000) {
+				logger.warn(`Slow filter search detected: ${duration}ms for ${scrollResponse.points.length} results`);
+			}
 
 			// Map results, assigning an artificial score (e.g., 1.0) since scroll doesn't rank by similarity
 			// The subsequent reranking step in hybridSearch will assign meaningful scores.
@@ -751,7 +768,8 @@ class VectorDatabaseService {
 			}));
 
 		} catch (error) {
-			logger.error('Error during filter-only search (scroll):', error);
+			const duration = Date.now() - startTime;
+			logger.error(`Error during filter-only search (${duration}ms):`, error);
 			// Don't throw, return empty array to allow hybrid search to continue
 			return [];
 		}
