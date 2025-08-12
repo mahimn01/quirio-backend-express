@@ -11,6 +11,7 @@ import { Server as HTTPServer } from 'http';
 import { Server as WebSocketServer } from 'socket.io';
 import auth, { verifyToken } from '../middleware/auth';
 import logger from '../lib/logger';
+import { wsStateManager } from './websocketStateManager';
 import {
 	Message,
 	MessagePhase,
@@ -145,10 +146,21 @@ class WebSocketService {
 		logger.info(`[SOCKET] WebSocketService initializing with HTTP server`);
 		this.io = new WebSocketServer(server, {
 			cors: {
-				origin: process.env.FRONTEND_URL || '*',
+				origin: [
+					'https://quirio.vercel.app',
+					'https://quirio-git-optimizing-quirio.vercel.app', 
+					'https://quirio.io',
+					'https://www.quirio.io',
+					...(process.env.FRONTEND_URL ? [process.env.FRONTEND_URL] : [])
+				],
 				methods: ['GET', 'POST'],
 				credentials: true,
 			},
+			// WebSocket timeout configuration for production load balancers
+			pingTimeout: 60000,  // 60 seconds - client must respond to ping
+			pingInterval: 25000, // 25 seconds - send ping every 25s to keep connection alive
+			upgradeTimeout: 30000, // 30 seconds for WebSocket upgrade
+			allowEIO3: true, // Support older clients
 		});
 		logger.info(
 			`[SOCKET] WebSocket server created with CORS settings: origin=${process.env.FRONTEND_URL || '*'}`,
@@ -228,12 +240,21 @@ class WebSocketService {
 				`[SOCKET CONNECT] Success: User ${userId} connected. Socket=${socketId}, IP=${socket.handshake.address}`,
 			);
 
+			// Register socket with Redis state manager
+			wsStateManager.registerSocket(socketId, userId).catch(error => {
+				logger.error(`[SOCKET CONNECT] Failed to register socket in Redis: ${error.message}`);
+			});
+
 			// Add error event listeners for AI operations
 			this.setupErrorEventListeners(socket, userId);
 
 			try {
 				socket.join(`user:${userId}`);
 				this.trackRoom('user', userId, socket.id);
+				// Also register user room in Redis
+				wsStateManager.joinRoom(socketId, `user:${userId}`).catch(error => {
+					logger.error(`[SOCKET CONNECT] Failed to join user room in Redis: ${error.message}`);
+				});
 				logger.info(
 					`[SOCKET CONNECT] User ${userId} joined user room.`,
 				);
@@ -252,6 +273,10 @@ class WebSocketService {
 				);
 				socket.join(`chat:${chatId}`);
 				this.trackRoom('chat', chatId, socket.id);
+				// Also register in Redis
+				wsStateManager.joinRoom(socketId, `chat:${chatId}`).catch(error => {
+					logger.error(`[SOCKET] Failed to join chat room in Redis: ${error.message}`);
+				});
 				logger.debug(
 					`[SOCKET] Room tracking updated: chat ${chatId} now has ${this.chatRooms.get(chatId)?.size || 0} connected sockets`,
 				);
@@ -264,6 +289,10 @@ class WebSocketService {
 				);
 				socket.leave(`chat:${chatId}`);
 				this.untrackRoom('chat', chatId, socket.id);
+				// Also remove from Redis
+				wsStateManager.leaveRoom(socketId, `chat:${chatId}`).catch(error => {
+					logger.error(`[SOCKET] Failed to leave chat room in Redis: ${error.message}`);
+				});
 				logger.debug(
 					`[SOCKET] Room tracking updated: chat ${chatId} now has ${this.chatRooms.get(chatId)?.size || 0} connected sockets`,
 				);
@@ -495,6 +524,10 @@ class WebSocketService {
 				logger.info(
 					`[SOCKET] User ${userId} disconnected from WebSocket. Socket: ${socketId}, Reason: ${reason}`,
 				);
+				// Unregister from Redis state manager
+				wsStateManager.unregisterSocket(socketId).catch(error => {
+					logger.error(`[SOCKET] Failed to unregister socket from Redis: ${error.message}`);
+				});
 				this.cleanupSocket(userId, socket.id);
 				logger.debug(
 					`[SOCKET] Cleanup completed for socket ${socketId}, user ${userId}`,
@@ -875,7 +908,7 @@ class WebSocketService {
 	/**
 	 * Emit an event to a specific user across all their connected devices
 	 */
-	emitToUser(userId: string, event: string, data: any) {
+	async emitToUser(userId: string, event: string, data: any) {
 		if (!this.io) {
 			logger.warn(
 				`[SOCKET] Cannot emit ${event} to user ${userId}: WebSocket server not initialized`,
@@ -888,18 +921,36 @@ class WebSocketService {
 			`[SOCKET] Event data for user ${userId}: ${JSON.stringify(data).substring(0, 200)}${JSON.stringify(data).length > 200 ? '...' : ''}`,
 		);
 
-		this.io.to(`user:${userId}`).emit(event, data);
+		try {
+			// Get all sockets for this user from Redis (across all pods)
+			const userSockets = await wsStateManager.getUserSockets(userId);
+			
+			// Filter for sockets on current pod and emit to them
+			let localEmissions = 0;
+			for (const socketState of userSockets) {
+				const socket = this.io.sockets.sockets.get(socketState.socketId);
+				if (socket) {
+					socket.emit(event, data);
+					localEmissions++;
+				}
+			}
 
-		const connectedSockets = this.userRooms.get(userId)?.size || 0;
-		logger.info(
-			`[SOCKET] Event ${event} sent to user ${userId} (${connectedSockets} connected sockets)`,
-		);
+			logger.info(
+				`[SOCKET] Event ${event} sent to user ${userId} (${localEmissions} local sockets, ${userSockets.length} total across all pods)`,
+			);
+		} catch (error) {
+			logger.error(`[SOCKET] Failed to emit to user ${userId} via Redis: ${error}. Falling back to local emit.`);
+			// Fallback to original method
+			this.io.to(`user:${userId}`).emit(event, data);
+			const connectedSockets = this.userRooms.get(userId)?.size || 0;
+			logger.info(`[SOCKET] Fallback: Event ${event} sent to user ${userId} (${connectedSockets} connected sockets)`);
+		}
 	}
 
 	/**
 	 * Emit an event to all users in a chat
 	 */
-	emitToChat(chatId: string, event: string, data: any) {
+	async emitToChat(chatId: string, event: string, data: any) {
 		if (!this.io) {
 			logger.warn(
 				`[SOCKET] Cannot emit ${event} to chat ${chatId}: WebSocket server not initialized`,
@@ -907,16 +958,35 @@ class WebSocketService {
 			return;
 		}
 
-		const connectedSockets = this.chatRooms.get(chatId)?.size || 0;
-		logger.info(
-			`[SOCKET] Emitting ${event} to chat ${chatId} with ${connectedSockets} connected sockets`,
-		);
+		logger.info(`[SOCKET] Emitting ${event} to chat ${chatId}`);
 		logger.debug(
 			`[SOCKET] Event data for chat ${chatId}: ${JSON.stringify(data).substring(0, 200)}${JSON.stringify(data).length > 200 ? '...' : ''}`,
 		);
 
-		this.io.to(`chat:${chatId}`).emit(event, data);
-		logger.info(`[SOCKET] Event ${event} sent to chat ${chatId}`);
+		try {
+			// Get all sockets in this chat room from Redis (across all pods)
+			const roomSockets = await wsStateManager.getRoomSockets(`chat:${chatId}`);
+			
+			// Filter for sockets on current pod and emit to them
+			let localEmissions = 0;
+			for (const socketState of roomSockets) {
+				const socket = this.io.sockets.sockets.get(socketState.socketId);
+				if (socket) {
+					socket.emit(event, data);
+					localEmissions++;
+				}
+			}
+
+			logger.info(
+				`[SOCKET] Event ${event} sent to chat ${chatId} (${localEmissions} local sockets, ${roomSockets.length} total across all pods)`,
+			);
+		} catch (error) {
+			logger.error(`[SOCKET] Failed to emit to chat ${chatId} via Redis: ${error}. Falling back to local emit.`);
+			// Fallback to original method
+			this.io.to(`chat:${chatId}`).emit(event, data);
+			const connectedSockets = this.chatRooms.get(chatId)?.size || 0;
+			logger.info(`[SOCKET] Fallback: Event ${event} sent to chat ${chatId} (${connectedSockets} connected sockets)`);
+		}
 	}
 
 	/**
