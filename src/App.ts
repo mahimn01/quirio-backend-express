@@ -35,6 +35,7 @@ import backupService from './services/backupService';
 import documentRagIntegrationService from './services/ai/rag/documentRagIntegrationService-v2';
 import systemDocumentLoadingState from './services/systemDocumentLoadingState';
 import ragDocumentStatusChecker from './services/ragDocumentStatusChecker';
+import { triggerRealEstateToolsInitBackground } from './services/realEstateToolsInitializer';
 
 export default class App {
 	public express!: express.Application;
@@ -86,6 +87,15 @@ export default class App {
 			logger.info('🚀 Starting system documents initialization in background...');
 			this.initializeSystemDocumentsAsync();
 			logger.info('✅ System documents initialization started (non-blocking)');
+
+			// Kick off Real Estate Tools specialized database initialization (NON-BLOCKING)
+			// Ensures lightning-fast tools have their own dataset populated even if RAG is disabled
+			try {
+				logger.info('🚀 Triggering Real Estate Tools data initialization (background)...');
+				triggerRealEstateToolsInitBackground();
+			} catch (e) {
+				logger.warn('Failed to trigger Real Estate Tools initialization (will retry on first tool use)', e);
+			}
 
 			// Initialize RAG service V2 (deferred reprocessing to reduce startup pressure)
 			try {

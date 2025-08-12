@@ -184,7 +184,6 @@ export const getAPISSLConfig = (serviceName?: string): APISSLConfig => {
     enabled: true,
     rejectUnauthorized: process.env.API_SSL_REJECT_UNAUTHORIZED !== 'false',
     checkServerIdentity: true,
-    secureProtocol: 'TLSv1_2_method',
     minVersion: 'TLSv1.2',
     maxVersion: 'TLSv1.3',
   };
@@ -229,7 +228,6 @@ export const createSecureHTTPSAgent = (serviceName?: string): https.Agent => {
     cert: sslConfig.cert,
     key: sslConfig.key,
     rejectUnauthorized: sslConfig.rejectUnauthorized,
-    secureProtocol: sslConfig.secureProtocol,
     ciphers: sslConfig.ciphers,
     minVersion: sslConfig.minVersion as any,
     maxVersion: sslConfig.maxVersion as any,

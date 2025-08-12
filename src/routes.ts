@@ -54,6 +54,7 @@ import db from './models';
 import { QueryTypes } from 'sequelize';
 import homeSaveService from './services/homeSaveService';
 import systemDocumentLoadingState from './services/systemDocumentLoadingState';
+import { getRealEstateToolsStatus } from './services/realEstateToolsInitializer';
 import { getStatusCacheStats } from './services/ai/tools/standardErrorResponses';
 import ragDocumentStatusChecker from './services/ragDocumentStatusChecker';
 import { RagProcessingQueue } from './models/ragProcessingQueue.model';
@@ -228,23 +229,40 @@ export default function registerRoutes(): Router {
 				}
 
 				const systemLoadingStatus = systemDocumentLoadingState.getStatus();
+				const realEstateToolsStatus = getRealEstateToolsStatus();
 				const base: any = {
 					status: 'healthy',
 					timestamp: new Date().toISOString(),
 					uptime: process.uptime(),
 					memory: process.memoryUsage(),
 					version: process.env.npm_package_version || '1.0.0',
-					systemDocuments: {
-						loadingState: {
-							isLoading: systemLoadingStatus.isLoading,
-							loadedDocuments: systemLoadingStatus.loadedDocuments,
-							totalDocuments: systemLoadingStatus.totalDocuments,
-							errors: systemLoadingStatus.errors?.length || 0,
-							completedTime: systemLoadingStatus.completedTime,
-							estimatedTimeRemaining: systemDocumentLoadingState.getEstimatedTimeRemainingMs(),
-							isStuck: systemDocumentLoadingState.isLoadingStuck()
+						// systemDocuments reflect both raw loading metrics AND specialized real estate tool DB readiness
+						systemDocuments: {
+							loadingState: {
+								isLoading: systemLoadingStatus.isLoading,
+								loadedDocuments: systemLoadingStatus.loadedDocuments, // raw ingestion count
+								totalDocuments: systemLoadingStatus.totalDocuments,
+								errors: systemLoadingStatus.errors?.length || 0,
+								completedTime: systemLoadingStatus.completedTime,
+								estimatedTimeRemaining: systemDocumentLoadingState.getEstimatedTimeRemainingMs(),
+								isStuck: systemDocumentLoadingState.isLoadingStuck()
+							},
+							realEstateTools: {
+								initialized: realEstateToolsStatus.initialized,
+								initializing: realEstateToolsStatus.initializing,
+								initMode: realEstateToolsStatus.initMode,
+								lastInitTime: realEstateToolsStatus.lastInitTime,
+								counts: {
+									formIndexes: realEstateToolsStatus.formIndexCount,
+									complianceRules: realEstateToolsStatus.complianceRulesCount,
+									legalRequirements: realEstateToolsStatus.legalRequirementsCount,
+									disclosureRules: realEstateToolsStatus.disclosureRulesCount
+								},
+								errors: realEstateToolsStatus.errors,
+								skipped: realEstateToolsStatus.skipped,
+								readyForTools: realEstateToolsStatus.initialized && realEstateToolsStatus.formIndexCount > 0
+							}
 						}
-					}
 				};
 
 				if (includeDb) {
@@ -343,8 +361,10 @@ export default function registerRoutes(): Router {
 					[COMPLIANCE_CHECKER_TOOL.function.name]: { scenario: 'residential sale', propertyType: 'residential', jurisdiction: 'federal', agentRole: 'buyer_agent' },
 					[LEGAL_REQUIREMENT_TOOL.function.name]: { query: 'fair housing basics', jurisdiction: 'federal' },
 					[PROPERTY_DISCLOSURE_TOOL.function.name]: { propertyAge: 10, propertyType: 'residential' },
-					[USER_DOCUMENTS_TOOL.function.name]: { action: 'list_documents', limit: 1 },
-					[USER_DOCUMENTS_SEARCH_TOOL.function.name]: { query: 'test', limit: 1 }
+					// Corrected: user_documents requires 'operation' not 'action'
+					[USER_DOCUMENTS_TOOL.function.name]: { operation: 'list', limit: 1 },
+					// Corrected: user_documents_search uses maxResults & optional searchType
+					[USER_DOCUMENTS_SEARCH_TOOL.function.name]: { query: 'test', searchType: 'semantic', maxResults: 1 }
 				};
 
 				// Helper to execute a single tool with timeout

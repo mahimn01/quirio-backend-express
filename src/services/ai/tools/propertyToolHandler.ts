@@ -1808,6 +1808,19 @@ async function handlePropertyDataToolCall(
 		} // End switch
 
 		// --- Return structured result ---
+		// Final defensive normalization: ensure any downstream mutation didn't convert properties
+		try {
+			if (structuredPayload && structuredPayload.type === 'propertyList') {
+				if (!Array.isArray(structuredPayload.properties)) {
+					logger.warn('[PropertyTool] structuredPayload.properties not array at return; coercing and tagging');
+					// Coerce to empty array to avoid runtime mapping errors in consumers
+					(structuredPayload as any).properties = [];
+					(structuredPayload as any).save_required = false;
+				}
+			}
+		} catch (e) {
+			logger.warn('[PropertyTool] Final normalization guard failed', e);
+		}
 		return {
 			tool_call_id: toolCallId, // <--- ADDED: Required by handlers.ts
 			output: JSON.stringify(payload),
