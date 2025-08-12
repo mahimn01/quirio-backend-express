@@ -56,6 +56,7 @@ import { QueryTypes } from 'sequelize';
 import homeSaveService from './services/homeSaveService';
 import systemDocumentLoadingState from './services/systemDocumentLoadingState';
 import { getRealEstateToolsStatus } from './services/realEstateToolsInitializer';
+import { aiMetricsCollector } from './services/ai/aiMetricsCollector';
 import { getStatusCacheStats } from './services/ai/tools/standardErrorResponses';
 import ragDocumentStatusChecker from './services/ragDocumentStatusChecker';
 import { RagProcessingQueue } from './models/ragProcessingQueue.model';
@@ -208,6 +209,35 @@ export default function registerRoutes(): Router {
 		// Apply comprehensive security middleware to all routes
 		router.use(sanitizeRequest);
 		router.use(preventSqlInjection);
+
+		// === AI Optimization Diagnostics Endpoints ===
+		const diagnosticsRouter = Router();
+		diagnosticsRouter.get('/ai/optimization', (req: Request, res: Response) => {
+			try {
+				const format = (req.query.format as string) === 'prometheus' ? 'prometheus' : 'json';
+				const body = aiMetricsCollector.exportMetrics(format);
+				if (format === 'prometheus') {
+					res.setHeader('Content-Type', 'text/plain; version=0.0.4');
+					return res.send(body);
+				}
+				return res.json(JSON.parse(body));
+			} catch (e: any) {
+				logger.error('Diagnostics endpoint error', e);
+				return res.status(500).json({ error: 'failed_to_export_metrics' });
+			}
+		});
+		// Lightweight summary (last 60m) for dashboards
+		diagnosticsRouter.get('/ai/optimization/summary', (req: Request, res: Response) => {
+			try {
+				const windowMin = parseInt(String(req.query.window || '60'), 10) || 60;
+				const summary = aiMetricsCollector.getRoutingOptimizationSummary(windowMin);
+				return res.json({ windowMinutes: windowMin, summary });
+			} catch (e: any) {
+				logger.error('Diagnostics summary error', e);
+				return res.status(500).json({ error: 'failed_to_get_summary' });
+			}
+		});
+		router.use('/api/diagnostics', diagnosticsRouter);
 		
 		// Apply rate limiting to all routes, Not adding in Testing, may be added in future
 		// router.use(rateLimit);

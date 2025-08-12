@@ -400,11 +400,48 @@ export class responseGeneratorService {
 			// PHASE 4: Prepare tools for response generation
 			// const actionTools = getActionTools();
 			const allTools = getAllTools();
-			const claudeTools =
-				claudeService.convertToolsToClaudeFormat(allTools);
-			logger.debug(
-				`[${requestId}] Prepared ${claudeTools.length} action tools for response generation.`,
-			);
+			const claudeToolsAll = claudeService.convertToolsToClaudeFormat(allTools);
+			// TOOL / RAG GATING HEURISTICS (P1)
+			const intentLabel = intentData?.intent?.toLowerCase() || '';
+			const queryLower = userQuery.toLowerCase();
+			const NEEDS_RAG_KEYWORDS = ['market', 'price', 'valuation', 'comparable', 'comp', 'school', 'neighborhood', 'crime', 'tax', 'trend'];
+			const wantsRag = NEEDS_RAG_KEYWORDS.some(k => queryLower.includes(k));
+			const isSimpleQnA = userQuery.length < 120 && !wantsRag && !intentLabel.includes('analysis');
+			// Keep only lightweight tools for simple Q&A
+			const lightweightToolNames = ['general_search', 'date_time', 'math_utility'].map(n => n.toLowerCase());
+			let gatedTools = claudeToolsAll;
+			if (isSimpleQnA) {
+				gatedTools = claudeToolsAll.filter(t => lightweightToolNames.includes((t.name || '').toLowerCase()));
+			}
+			// If RAG not needed, remove retrieval heavy tools
+			if (!wantsRag) {
+				gatedTools = gatedTools.filter(t => !/(rag|document|vector|knowledge|batch_retrieve)/i.test(t.name || ''));
+			}
+			// Safety: if we removed everything, allow none (Claude will just answer)
+			const claudeTools = gatedTools;
+			logger.info(`[${requestId}] Tool gating: total=${claudeToolsAll.length} -> gated=${claudeTools.length} (simpleQnA=${isSimpleQnA} wantsRag=${wantsRag})`);
+
+			// Dynamic pruning: if prior iteration recorded ineffective tools, remove them unless critical
+			let prunedTools = claudeTools;
+			try {
+				const reqTrack = this.activeRequests.get(finalRequestId) as any;
+				if (reqTrack?.ineffectiveTools?.length) {
+					const CRITICAL_KEEP = /search|retrieve|property|compliance|legal/i;
+					const beforeCount = prunedTools.length;
+					prunedTools = prunedTools.filter(t => {
+						const name = (t.name || '').toLowerCase();
+						if (reqTrack.ineffectiveTools.includes(name)) {
+							return CRITICAL_KEEP.test(name); // keep if critical pattern
+						}
+						return true;
+					});
+					if (prunedTools.length !== beforeCount) {
+						logger.info(`[${requestId}] Pruned tools due to low yield: ${beforeCount} -> ${prunedTools.length}`);
+					}
+				}
+			} catch (pruneErr) {
+				logger.warn(`[${requestId}] Tool pruning failed`, pruneErr);
+			}
 
 			// PHASE 5: Setup API parameters for response with appropriate thinking configuration
 			// In responseGenerator.ts
@@ -417,7 +454,7 @@ export class responseGeneratorService {
 				messages: currentMessagesCopy,
 				system: staticSystemPrompt,
 				temperature: thinkingUsed ? 1 : 0.7,
-				tools: claudeTools.length > 0 ? claudeTools : undefined,
+				tools: prunedTools.length > 0 ? prunedTools : undefined,
 			};
 
 			// Add extended thinking parameters if enabled with correct format
@@ -702,6 +739,26 @@ export class responseGeneratorService {
 					allToolResults.push(...toolResults);
 					if (uiControlCommands?.length)
 						finalUiControlCommands = uiControlCommands;
+
+					// Dynamic tool gating feedback: track tools that produced no content/results
+					try {
+						const ineffectiveTools = new Set<string>();
+						for (const tr of toolResults) {
+							const outputStr = typeof tr.output === 'string' ? tr.output : JSON.stringify(tr.output || {});
+							if (!outputStr || outputStr === '{}' || outputStr.length < 5) {
+								ineffectiveTools.add(tr.tool_call_id?.split(':')[0] || tr.toolName || tr.name || 'unknown');
+							}
+						}
+						if (ineffectiveTools.size) {
+							// Store on request tracking for subsequent iteration pruning
+							const reqTrack = this.activeRequests.get(finalRequestId);
+							(reqTrack as any).ineffectiveTools = Array.from(new Set([...(reqTrack as any)?.ineffectiveTools || [], ...ineffectiveTools]));
+							this.activeRequests.set(finalRequestId, reqTrack as any);
+							logger.info(`[${requestId}] Marked potentially ineffective tools: ${Array.from(ineffectiveTools).join(', ')}`);
+						}
+					} catch (toolFeedbackErr) {
+						logger.warn(`[${requestId}] Tool feedback collection failed`, toolFeedbackErr);
+					}
 
 					// **ENTERPRISE FIX: ITERATION-LEVEL PROPERTY PERSISTENCE**
 					// Save properties immediately after each iteration that produces them
@@ -1690,6 +1747,30 @@ Think carefully about what combination of tool calls would most efficiently addr
 		knowledgeResult?: KnowledgeResult,
 		homeResult?: HomeResult,
 	): string {
+		// Consolidate long-term memories if they were appended earlier to baseSystemPrompt under a marker
+		// Pattern: "## LONG_TERM_MEMORIES" section; ensure it's bounded in size.
+		if (baseSystemPrompt.includes('## LONG_TERM_MEMORIES')) {
+			const sections = baseSystemPrompt.split('## LONG_TERM_MEMORIES');
+			if (sections.length > 1) {
+				const head = sections[0];
+				let tail = sections[1];
+				// Keep only first N lines of memories to cap token usage
+				const lines = tail.split('\n').filter(l => l.trim().length > 0);
+				const MAX_MEMORY_LINES = 25; // adjustable cap
+				if (lines.length > MAX_MEMORY_LINES) {
+					const kept = lines.slice(0, MAX_MEMORY_LINES);
+					kept.push(`... (${lines.length - MAX_MEMORY_LINES} older memory lines omitted for brevity)`);
+					tail = '\n' + kept.join('\n') + '\n';
+				}
+				baseSystemPrompt = head + '## LONG_TERM_MEMORIES' + tail;
+			}
+		}
+
+		// Cap gatheredKnowledge length defensively (some upstream callers already truncate)
+		const MAX_KNOWLEDGE_CHARS = 120000; // leave ample headroom under context window
+		if (gatheredKnowledge && gatheredKnowledge.length > MAX_KNOWLEDGE_CHARS) {
+			gatheredKnowledge = gatheredKnowledge.substring(0, MAX_KNOWLEDGE_CHARS) + `\n...[Truncated ${gatheredKnowledge.length - MAX_KNOWLEDGE_CHARS} chars]`;
+		}
 		let enhancedMessage = `${baseSystemPrompt}\n\n## CORE TASK & PERSONA\n${expertPrompt}\n\n`;
 
 		// --- Knowledge Section ---

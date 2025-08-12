@@ -86,6 +86,7 @@ class VectorDatabaseService {
 	private readonly collectionName: string;
 	private readonly vectorDimensions: number;
 	private initialized = false;
+	private lastQueryDuration?: number; // Track performance for adaptive limiting
 
 	constructor() {
 		this.collectionName =
@@ -734,10 +735,21 @@ class VectorDatabaseService {
 		try {
 			await this.initialize();
 			
-			// CRITICAL PERFORMANCE FIX: Enforce hard limit to prevent massive queries
-			const safeLimit = Math.min(Math.max(limit, 1), 100); // Clamp between 1 and 100
-			if (limit > 100) {
-				logger.warn(`filterSearch: Requested limit ${limit} exceeded maximum 100, clamped to 100`);
+			// EMERGENCY PERFORMANCE FIX: Drastically reduce limits if performance issues detected
+			let maxAllowed = 100;
+			
+			// If the previous operation was slow, be extremely conservative
+			if (this.lastQueryDuration && this.lastQueryDuration > 5000) {
+				maxAllowed = 5; // EMERGENCY: max 5 results if last query was >5s
+				logger.warn(`🚨 EMERGENCY MODE: Last query took ${this.lastQueryDuration}ms, limiting to ${maxAllowed} results`);
+			} else if (this.lastQueryDuration && this.lastQueryDuration > 2000) {
+				maxAllowed = 15; // Degraded mode: max 15 results if last query was >2s
+				logger.warn(`⚠️ DEGRADED MODE: Last query took ${this.lastQueryDuration}ms, limiting to ${maxAllowed} results`);
+			}
+			
+			const safeLimit = Math.min(Math.max(limit, 1), maxAllowed);
+			if (limit > maxAllowed) {
+				logger.warn(`filterSearch: Requested limit ${limit} exceeded maximum ${maxAllowed}, clamped to ${safeLimit}`);
 			}
 			
 			logger.info(`Performing filter-only search (scroll) on ${this.collectionName} with safe limit ${safeLimit}`);
@@ -751,6 +763,7 @@ class VectorDatabaseService {
 			});
 
 			const duration = Date.now() - startTime;
+			this.lastQueryDuration = duration; // Track for adaptive limiting
 			logger.info(`Filter-only search completed in ${duration}ms, returned ${scrollResponse.points.length} results`);
 			
 			// Performance warning for slow queries
@@ -769,6 +782,7 @@ class VectorDatabaseService {
 
 		} catch (error) {
 			const duration = Date.now() - startTime;
+			this.lastQueryDuration = duration; // Track even failed queries
 			logger.error(`Error during filter-only search (${duration}ms):`, error);
 			// Don't throw, return empty array to allow hybrid search to continue
 			return [];

@@ -428,8 +428,13 @@ class DocumentProcessingService {
 	  - File Size: ${fileStats.size} bytes
 	  - Current API Key: ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length}`);
 
-			// Use LlamaParse to extract text from the document
-					const documents = await this.llamaParse!.loadData(filePath);
+			// Use LlamaParse to extract text from the document with timeout and retry
+			const documents = await Promise.race([
+				this.llamaParse!.loadData(filePath),
+				new Promise((_, reject) => 
+					setTimeout(() => reject(new Error('LlamaParse timeout after 30 seconds')), 30000)
+				)
+			]) as any[];
 
 			if (!documents || documents.length === 0) {
 						logger.warn('LlamaParse returned empty result');
@@ -439,7 +444,12 @@ class DocumentProcessingService {
 						const originalType = this.llamaParseResultType;
 						this.llamaParseResultType = altType as any;
 						this.initializeLlamaParseWithCurrentKey();
-						const altDocs = await this.llamaParse!.loadData(filePath);
+						const altDocs = await Promise.race([
+							this.llamaParse!.loadData(filePath),
+							new Promise((_, reject) => 
+								setTimeout(() => reject(new Error('LlamaParse timeout after 30 seconds')), 30000)
+							)
+						]) as any[];
 						// Restore original configuration for subsequent calls
 						this.llamaParseResultType = originalType;
 						this.initializeLlamaParseWithCurrentKey();
@@ -488,12 +498,21 @@ class DocumentProcessingService {
 			};
 
 		} catch (error) {
-			logger.error(
-				`Error using LlamaParse: ${error instanceof Error ? error.message : String(error)}`,
-			);
-			throw new Error(
-				`LlamaParse extraction failed: ${error instanceof Error ? error.message : String(error)}`,
-			);
+			const errorMessage = error instanceof Error ? error.message : String(error);
+			logger.error(`Error using LlamaParse: ${errorMessage}`);
+			
+			// Enhanced error diagnostics
+			if (errorMessage.includes('fetch failed')) {
+				logger.error('LlamaParse network error - check API key, network connectivity, or service availability');
+			} else if (errorMessage.includes('timeout')) {
+				logger.error('LlamaParse timeout - document may be too large or service overloaded');
+			} else if (errorMessage.includes('401') || errorMessage.includes('Unauthorized')) {
+				logger.error('LlamaParse authentication failed - check API key validity');
+			} else if (errorMessage.includes('429') || errorMessage.includes('rate limit')) {
+				logger.error('LlamaParse rate limit exceeded - consider using API key rotation');
+			}
+			
+			throw new Error(`LlamaParse extraction failed: ${errorMessage}`);
 		}
 	}
 

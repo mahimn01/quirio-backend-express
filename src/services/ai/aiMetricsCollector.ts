@@ -65,6 +65,24 @@ export interface UserActivityMetrics {
   tier: 'free' | 'premium' | 'enterprise';
 }
 
+// New: Model routing & prompt optimization metrics
+export interface RoutingOptimizationMetric {
+  timestamp: Date;
+  requestId?: string;
+  userId?: string;
+  originalModel: string;
+  routedModel: string;
+  reason: string;
+  originalTokenEstimate?: number;
+  trimmedTokenEstimate?: number;
+  messagesRemoved?: number;
+  toolCount?: number;
+  cacheSegments?: { name: string; hash: string; length: number }[];
+  stubApplied?: boolean;
+  originalToolBytes?: number;
+  stubToolBytes?: number;
+}
+
 /**
  * Aggregated Metrics interface for reporting
  */
@@ -90,6 +108,7 @@ export class AIMetricsCollector {
   private errorMetrics: ErrorRateMetrics[] = [];
   private systemHealthHistory: SystemHealthMetrics[] = [];
   private userActivityMetrics: UserActivityMetrics[] = [];
+  private routingOptimizationMetrics: RoutingOptimizationMetric[] = [];
   
   private readonly maxMetricsHistory = 10000;
   private readonly metricsRetentionHours = 24;
@@ -97,6 +116,70 @@ export class AIMetricsCollector {
 
   private constructor() {
     this.startCleanupProcess();
+  }
+
+  /**
+   * Record a routing / optimization decision
+   */
+  public recordRoutingOptimization(metric: RoutingOptimizationMetric): void {
+    this.routingOptimizationMetrics.push(metric);
+    this.trimMetricsArray(this.routingOptimizationMetrics);
+    aiLogger.logOperation({
+      level: AILogLevel.INFO,
+      operation: AIOperationType.CONTEXT_PROCESSING,
+      message: 'Routing/optimization decision',
+      context: {
+        originalModel: metric.originalModel,
+        routedModel: metric.routedModel,
+        reason: metric.reason,
+        originalTokenEstimate: metric.originalTokenEstimate,
+        trimmedTokenEstimate: metric.trimmedTokenEstimate,
+        messagesRemoved: metric.messagesRemoved,
+        toolCount: metric.toolCount,
+        cacheSegments: metric.cacheSegments?.map(s => ({ name: s.name, hash: s.hash.slice(0,8), length: s.length })),
+        stubApplied: metric.stubApplied,
+        originalToolBytes: metric.originalToolBytes,
+        stubToolBytes: metric.stubToolBytes,
+        toolBytesSaved: metric.originalToolBytes && metric.stubToolBytes ? metric.originalToolBytes - metric.stubToolBytes : undefined
+      },
+      tags: [
+        `model:${metric.routedModel}`,
+        metric.originalModel !== metric.routedModel ? 'routed:yes' : 'routed:no',
+        metric.messagesRemoved && metric.messagesRemoved > 0 ? 'trimmed:yes' : 'trimmed:no'
+      ]
+    });
+  }
+
+  /** Return summarized stats for routing / optimization decisions */
+  public getRoutingOptimizationSummary(windowMinutes: number = 60) {
+    const cutoff = new Date(Date.now() - windowMinutes * 60 * 1000);
+    const recent = this.routingOptimizationMetrics.filter(m => m.timestamp >= cutoff);
+    if (recent.length === 0) {
+      return { count: 0 };
+    }
+    const routed = recent.filter(m => m.originalModel !== m.routedModel).length;
+    const trimmed = recent.filter(m => (m.messagesRemoved || 0) > 0).length;
+    const stubs = recent.filter(m => m.stubApplied).length;
+    const avgTokensBefore = this.safeAverage(recent.map(m => m.originalTokenEstimate).filter(Boolean) as number[]);
+    const avgTokensAfter = this.safeAverage(recent.map(m => m.trimmedTokenEstimate || m.originalTokenEstimate).filter(Boolean) as number[]);
+    const totalToolBytesSaved = recent.reduce((sum, m) => {
+      if (m.originalToolBytes && m.stubToolBytes) return sum + (m.originalToolBytes - m.stubToolBytes);
+      return sum;
+    }, 0);
+    return {
+      count: recent.length,
+      routed,
+      trimmed,
+      stubs,
+      avgTokensBefore,
+      avgTokensAfter,
+      totalToolBytesSaved
+    };
+  }
+
+  private safeAverage(values: number[]): number | undefined {
+    if (!values.length) return undefined;
+    return values.reduce((a, b) => a + b, 0) / values.length;
   }
 
   /**
@@ -335,12 +418,13 @@ export class AIMetricsCollector {
       start: new Date(Date.now() - 24 * 60 * 60 * 1000), // Last 24 hours
       end: new Date()
     });
+  const opt = this.getRoutingOptimizationSummary(24 * 60);
 
     if (format === 'prometheus') {
-      return this.formatPrometheusMetrics(metrics);
+      return this.formatPrometheusMetrics(metrics, opt);
     }
 
-    return JSON.stringify(metrics, null, 2);
+    return JSON.stringify({ core: metrics, optimization: opt }, null, 2);
   }
 
   // Private helper methods
@@ -491,7 +575,7 @@ export class AIMetricsCollector {
     return trends;
   }
 
-  private formatPrometheusMetrics(metrics: AggregatedMetrics): string {
+  private formatPrometheusMetrics(metrics: AggregatedMetrics, opt: any): string {
     const lines: string[] = [];
     
     // Basic metrics
@@ -517,6 +601,33 @@ export class AIMetricsCollector {
     metrics.topErrors.forEach(error => {
       lines.push(`ai_errors_by_type{type="${error.type}"} ${error.count}`);
     });
+
+    // Optimization metrics
+    lines.push(`# HELP ai_optimization_routing_decisions Total routing/optimization decisions`);
+    lines.push(`# TYPE ai_optimization_routing_decisions counter`);
+    lines.push(`ai_optimization_routing_decisions ${opt.count || 0}`);
+    lines.push(`# HELP ai_optimization_routed_count Decisions that changed model`);
+    lines.push(`# TYPE ai_optimization_routed_count counter`);
+    lines.push(`ai_optimization_routed_count ${opt.routed || 0}`);
+    lines.push(`# HELP ai_optimization_trimmed_count Decisions that trimmed messages`);
+    lines.push(`# TYPE ai_optimization_trimmed_count counter`);
+    lines.push(`ai_optimization_trimmed_count ${opt.trimmed || 0}`);
+    lines.push(`# HELP ai_optimization_stub_count Decisions applying tool schema stubs`);
+    lines.push(`# TYPE ai_optimization_stub_count counter`);
+    lines.push(`ai_optimization_stub_count ${opt.stubs || 0}`);
+    if (typeof opt.avgTokensBefore === 'number') {
+      lines.push(`# HELP ai_optimization_avg_tokens_before Average token estimate before trimming`);
+      lines.push(`# TYPE ai_optimization_avg_tokens_before gauge`);
+      lines.push(`ai_optimization_avg_tokens_before ${opt.avgTokensBefore}`);
+    }
+    if (typeof opt.avgTokensAfter === 'number') {
+      lines.push(`# HELP ai_optimization_avg_tokens_after Average token estimate after trimming`);
+      lines.push(`# TYPE ai_optimization_avg_tokens_after gauge`);
+      lines.push(`ai_optimization_avg_tokens_after ${opt.avgTokensAfter}`);
+    }
+    lines.push(`# HELP ai_optimization_tool_bytes_saved_total Total bytes saved via tool stubbing`);
+    lines.push(`# TYPE ai_optimization_tool_bytes_saved_total counter`);
+    lines.push(`ai_optimization_tool_bytes_saved_total ${opt.totalToolBytesSaved || 0}`);
 
     return lines.join('\n');
   }

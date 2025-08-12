@@ -31,12 +31,12 @@ class RetrievalService {
 	private keywordCache: Map<string, { keywords: string[]; ts: number }> = new Map<string, { keywords: string[]; ts: number }>();
 	private keywordCacheTtlMs = 10 * 60 * 1000; // 10 minutes
 
-	// Circuit breaker for Qdrant latency
+	// Circuit breaker for Qdrant latency - EMERGENCY AGGRESSIVE SETTINGS
 	private circuitBreakerOpenUntil = 0;
-	private circuitBreakerThresholdMs = 2000; // >2s triggers breaker
-	private circuitBreakerCooldownMs = 30 * 1000; // 30s cooldown
+	private circuitBreakerThresholdMs = 1000; // >1s triggers breaker (more aggressive)
+	private circuitBreakerCooldownMs = 10 * 1000; // 10s cooldown (shorter)
 	private recentSlowCount = 0;
-	private slowCountToTrip = 1; // single slow op trips immediately (can raise later)
+	private slowCountToTrip = 1; // single slow op trips immediately
 
 	private isCircuitBreakerOpen(): boolean {
 		return Date.now() < this.circuitBreakerOpenUntil;

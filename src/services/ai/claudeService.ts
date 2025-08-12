@@ -15,6 +15,10 @@ import { Agent as HttpsAgent } from 'https';
 import { aiErrorHandler, AIError, AIErrorType, AIErrorCode } from './aiErrorHandler';
 import { aiRateLimiter, RateLimitError } from './aiRateLimiter';
 import { circuitBreakerManager, CIRCUIT_BREAKER_CONFIGS } from '../circuitBreaker';
+import { promptCacheManager } from './claude/promptCacheManager';
+import { estimateMessagesTokens, trimConversation } from './claude/tokenEstimator';
+import { decideModel } from './claude/modelRouter';
+import { aiMetricsCollector } from './aiMetricsCollector';
 
 /**
  * Error recovery system interfaces and types
@@ -110,10 +114,9 @@ class ErrorRecoverySystem {
 			originalParams?: any;
 		}
 	): ErrorRecoveryResult {
-		const errorType = this.classifyError(error);
-		const degradationLevel = this.degradationHistory.get(requestId) || 0;
-		
-		logger.info(`[${requestId}] Analyzing error for recovery: ${errorType}, degradation level: ${degradationLevel}`);
+ 		const errorType = this.classifyError(error);
+ 		const degradationLevel = this.degradationHistory.get(requestId) || 0;
+ 		logger.info(`[${requestId}] Analyzing error for recovery: ${errorType}, degradation level: ${degradationLevel}`);
 
 		// Determine if recovery is possible
 		const canRecover = this.canAttemptRecovery(errorType, degradationLevel, context.retryAttempt || 0);
@@ -758,6 +761,9 @@ function safeJsonStringify(obj: any, maxLength = 2000): string {
 export class ClaudeService {
 	private anthropic: Anthropic;
 	private model: string;
+	// Cache last tool schema hash per conversation (thread) to enable stubbing
+	private static lastToolSchemaHashPerThread = new Map<string, string>();
+	private simpleModel?: string; // model routing target
 	private maxTokens: number;
 	private maxRetries: number;
 	private initialRetryDelay: number;
@@ -854,6 +860,7 @@ export class ClaudeService {
 
 			// Configuration with production-ready defaults
 			this.model = process.env.CLAUDE_MODEL || 'claude-sonnet-4-20250514'; // Updated model name
+			this.simpleModel = process.env.CLAUDE_SIMPLE_MODEL; // optional lightweight model for routing
 			this.maxTokens = this.parseEnvInt('CLAUDE_MAX_TOKENS', 64000); // Increased max tokens
 			this.maxRetries = this.parseEnvInt('MAX_RETRIES', 3);
 			this.initialRetryDelay = this.parseEnvInt(
@@ -1923,57 +1930,52 @@ export class ClaudeService {
 			return false;
 		}
 
-		// Error-type specific retry limits with enhanced logic
+		// Clean error-type specific retry limits
 		switch (errorType) {
-			case 'connection':
-				// Allow more retries for connection errors as they're often transient
-				// But cap at 5 total attempts to prevent infinite loops
-				const connectionRetryLimit = Math.min(maxRetries + 2, 5);
-				if (retryAttempt >= connectionRetryLimit) {
-					logger.warn(`Connection retry limit reached: ${retryAttempt}/${connectionRetryLimit}`);
+			case 'connection': { // transient network
+				const limit = Math.min(maxRetries + 2, 5);
+				if (retryAttempt >= limit) {
+					logger.warn(`Connection retry limit reached: ${retryAttempt}/${limit}`);
 					return false;
 				}
 				return true;
-			
-			case 'rate_limit':
-				// Allow full retries for rate limiting but with exponential backoff
-				// Rate limits are usually temporary and should be respected
+			}
+			case 'rate_limit': { // respect remote quotas
 				if (retryAttempt >= maxRetries) {
 					logger.warn(`Rate limit retry limit reached: ${retryAttempt}/${maxRetries}`);
 					return false;
 				}
 				return true;
-			
-			case 'server':
-				// Reduce retries for server errors to avoid overwhelming the server
-				// Server errors may indicate systemic issues
-				const serverRetryLimit = Math.min(maxRetries, 2);
-				if (retryAttempt >= serverRetryLimit) {
-					logger.warn(`Server error retry limit reached: ${retryAttempt}/${serverRetryLimit}`);
+			}
+			case 'server': { // provider instability
+				const limit = Math.min(maxRetries, 2);
+				if (retryAttempt >= limit) {
+					logger.warn(`Server error retry limit reached: ${retryAttempt}/${limit}`);
 					return false;
 				}
 				return true;
-			
-			case 'timeout':
-				// Allow moderate retries for timeouts
-				// Timeouts may indicate network congestion or server load
-				const timeoutRetryLimit = Math.min(maxRetries, 3);
-				if (retryAttempt >= timeoutRetryLimit) {
-					logger.warn(`Timeout retry limit reached: ${retryAttempt}/${timeoutRetryLimit}`);
+			}
+			case 'timeout': { // network congestion
+				const limit = Math.min(maxRetries, 3);
+				if (retryAttempt >= limit) {
+					logger.warn(`Timeout retry limit reached: ${retryAttempt}/${limit}`);
 					return false;
 				}
 				return true;
-			
+			}
 			case 'generic':
-			default:
-				// Standard retry limit for generic errors
+			default: {
 				if (retryAttempt >= maxRetries) {
 					logger.warn(`Generic error retry limit reached: ${retryAttempt}/${maxRetries}`);
 					return false;
 				}
 				return true;
+			}
 		}
 	}
+
+/** Shared no-op callback */
+const noop = () => { /* intentional noop */ };
 
 	/**
 	 * Determines if extended thinking should be used for the given query
@@ -2128,8 +2130,8 @@ export class ClaudeService {
 		options: StreamingOptions = {},
 	): Promise<ClaudeResponse> {
 		const {
-			onStart = () => { },
-			onChunk = () => { },
+			onStart = noop,
+			onChunk = noop,
 			onContentBlock = (contentBlock: any) => {
 				// Track positions for tool use blocks
 				if (contentBlock.type === 'tool_use') {
@@ -2177,11 +2179,11 @@ export class ClaudeService {
 				}
 			},
 
-			onToolCallUpdate = () => { },
-			onToolCallComplete = () => { },
-			onComplete = () => { },
-			onError = () => { },
-			onThinkingProgress = () => { }, // Callback for thinking progress
+			onToolCallUpdate = noop,
+			onToolCallComplete = noop,
+			onComplete = noop,
+			onError = noop,
+			onThinkingProgress = noop, // Callback for thinking progress
 			onThinkingChunk = (chunk, fullThinking, signature) => {
 				logger.debug(`[${requestId}] Received thinking chunk${signature ? ' with signature' : ''}. Chunk length: ${chunk.length}`);
 				const thinkingContentBuffer = fullThinking; // Keep track of full thinking content
@@ -2368,71 +2370,170 @@ export class ClaudeService {
 					throw new Error(`Circuit breaker is OPEN - too many recent failures. Please wait before retrying.`);
 				}
 
+				// Initialize per-attempt optimization tracking vars (first attempt accumulates meaningful metrics)
+				const originalModelForMetric = params.model;
+				const initialModel = params.model;
+				let newRoutedModel: string | undefined;
+				let newRoutingReason: string | undefined;
+				let originalTokenEstimate: number | undefined;
+				let trimmedTokenEstimate: number | undefined;
+				let messagesRemoved: number | undefined;
+				let stubApplied = false; // toggled if schema stub used
+				let originalToolBytes: number | undefined;
+				let stubToolBytes: number | undefined;
+				const cacheSegments: { name: string; hash: string; length: number }[] = [];
+
 				// Enhanced error handling: Rate limiting checks
 				// Extract userId from params first, then options, then fallback to anonymous
-				const userId = params.userId || options.userId || 'anonymous';
-				const userRole = options.userRole;
-				
-				if (retries === 0) { // Only check rate limits on first attempt
-					await this.checkRateLimits(userId, userRole, requestId);
-					
-					// Initialize tool iteration tracking for this request
-					this.toolIterationCounts.set(requestId, 0);
-				}
-
-				// Check system resources and apply graceful degradation
-				const resourceStatus = this.checkSystemResources();
-				if (!resourceStatus.allowRequest) {
-					throw new Error(`System resources exhausted: ${resourceStatus.reason}`);
-				}
-
-				// Calculate timeout for this retry attempt
-				let currentTimeout = calculatedTimeout;
-				if (retries > 0) {
-					currentTimeout = this.calculateRetryTimeout(retries, calculatedTimeout);
-				}
-
-				// Apply resource-based optimizations
-				if (resourceStatus.shouldReduceComplexity) {
-					logger.info(`[${requestId}] Applying resource-based optimizations: ${resourceStatus.reason}`);
-					
-					// Reduce thinking budget if extended thinking is enabled
-					if (enableExtendedThinking) {
-						const originalBudget = actualThinkingBudget;
-						actualThinkingBudget = Math.max(1024, Math.floor(actualThinkingBudget * 0.7));
-						logger.info(`[${requestId}] Reduced thinking budget from ${originalBudget} to ${actualThinkingBudget} tokens due to resource constraints`);
+				// ---------------------------
+				// Preflight: model routing + prompt caching + token trimming
+				// ---------------------------
+				try {
+					// 1. Decide model (simple vs complex) only on first retry attempt
+					if (retries === 0) {
+						const routing = decideModel({
+							intent: intentData?.intent,
+							messageCount: params.messages?.length || 0,
+							toolCount: params.tools?.length || 0,
+							maxTokens: params.max_tokens,
+						});
+						if (routing.model && routing.model !== params.model) {
+							logger.info(`[${requestId}] Routing model override ${params.model} -> ${routing.model} (${routing.reason})`);
+							newRoutedModel = routing.model;
+							newRoutingReason = routing.reason;
+							params.model = routing.model; // mutate params for downstream
+						}
 					}
-					
-					// Use recommended timeout
-					currentTimeout = Math.min(currentTimeout, resourceStatus.recommendedTimeout);
-					if (currentTimeout < calculatedTimeout) {
-						logger.info(`[${requestId}] Reduced timeout from ${calculatedTimeout}ms to ${currentTimeout}ms due to resource constraints`);
+
+					// 2. Prompt cache segment tagging (system + tool schemas) if not already processed
+					if (params.tools && Array.isArray(params.tools) && params.tools.length > 0) {
+						promptCacheManager.resetEphemeral();
+						// Persistent segment: tool schemas hash combined
+						const toolSchemaStrings = params.tools.map(t => JSON.stringify(t)).join('\n');
+						const toolSegment = promptCacheManager.addPersistentSegment('tool_schemas', toolSchemaStrings);
+						// Mark each tool with cache_control if not present
+						params.tools = params.tools.map(t => ({
+							...t,
+							cache_control: t.cache_control || { type: 'ephemeral' } // tools are dynamic; treat as ephemeral but hashed above for metrics
+						}));
+						logger.debug(`[${requestId}] Tool schemas segment hash=${toolSegment.hash.substring(0,8)} size=${toolSegment.length}`);
+						cacheSegments.push({ name: toolSegment.name, hash: toolSegment.hash, length: toolSegment.length });
+
+						// Tool schema stubbing: if unchanged from last call for this thread, replace large fields with stub
+						try {
+							const threadId = (params as any).thread_id || (params as any).chat_id || 'global';
+							const previousHash = ClaudeService.lastToolSchemaHashPerThread.get(threadId);
+							if (previousHash && previousHash === toolSegment.hash) {
+								const ORIGINAL_TOTAL = params.tools.reduce((sum: number, t: any) => sum + JSON.stringify(t).length, 0);
+								originalToolBytes = ORIGINAL_TOTAL;
+								params.tools = params.tools.map((t: any) => ({
+									name: t.name,
+									// Provide only minimal description instructing model to rely on cached schema
+									description: `Same schema as previously sent (hash=${toolSegment.hash.substring(0,8)}). Use arguments per prior definition.`,
+									input_schema: { type: 'object', properties: {}, additionalProperties: true }, // allow flexibility
+									cache_control: { type: 'persistent' }
+								}));
+								const STUB_TOTAL = params.tools.reduce((sum: number, t: any) => sum + JSON.stringify(t).length, 0);
+								stubToolBytes = STUB_TOTAL;
+								stubApplied = true;
+								logger.info(`[${requestId}] Tool schema stubbing applied (prev hash match). Size ${ORIGINAL_TOTAL} -> ${STUB_TOTAL}`);
+							} else {
+								ClaudeService.lastToolSchemaHashPerThread.set(threadId, toolSegment.hash);
+							}
+						} catch (stubErr) {
+							logger.warn(`[${requestId}] Tool schema stubbing failed:`, stubErr);
+						}
 					}
+
+					// 3. Token estimation & trimming (only if messages exist)
+					if (Array.isArray(params.messages) && params.messages.length > 0) {
+						originalTokenEstimate = estimateMessagesTokens(params.messages);
+						const maxContextBudget = 180000; // leave margin under 200k
+						if (originalTokenEstimate > maxContextBudget) {
+							// Keep a copy before trim for summarization
+							const preTrimMessages = [...params.messages];
+							const { trimmedMessages, removedCount } = trimConversation(params.messages, { maxTokens: maxContextBudget, preserveSystem: true });
+							logger.warn(`[${requestId}] Trimmed conversation messages due to token estimate ${originalTokenEstimate} > ${maxContextBudget}. Removed ${removedCount} older turns.`);
+							params.messages = trimmedMessages;
+							messagesRemoved = removedCount;
+							trimmedTokenEstimate = estimateMessagesTokens(params.messages);
+
+							// Create lightweight inline summary of removed context (avoid extra API call)
+							try {
+								const removed = preTrimMessages.slice(0, removedCount).filter(m => m.role !== 'system');
+								if (removed.length) {
+									const summaryPieces = removed.slice(-10).map((m: any) => {
+										const content = typeof m.content === 'string' ? m.content : (Array.isArray(m.content) ? m.content.map((c:any)=>c.text||'').join(' ') : JSON.stringify(m.content));
+										return `${m.role === 'user' ? 'User' : 'Assistant'}: ${content.substring(0,160).replace(/\s+/g,' ').trim()}`;
+									});
+									const syntheticSummary = `Previous ${removed.length} turns summarized (trimmed for context budget):\n` + summaryPieces.join('\n');
+									params.messages.unshift({ role: 'system', content: syntheticSummary, synthetic: true });
+									trimmedTokenEstimate = estimateMessagesTokens(params.messages);
+									logger.info(`[${requestId}] Injected synthetic summary for trimmed turns (len=${syntheticSummary.length}).`);
+								}
+							} catch (sumErr) {
+								logger.error(`[${requestId}] Failed to build synthetic trimmed summary:`, sumErr);
+							}
+						}
+					}
+
+					// Record optimization metric
+					aiMetricsCollector.recordRoutingOptimization({
+						timestamp: new Date(),
+						requestId,
+						originalModel: originalModelForMetric,
+						routedModel: newRoutedModel || initialModel,
+						reason: newRoutingReason || 'unchanged',
+						originalTokenEstimate,
+						trimmedTokenEstimate,
+						messagesRemoved,
+						toolCount: params.tools?.length,
+						cacheSegments,
+						stubApplied,
+						originalToolBytes,
+						stubToolBytes
+					});
+
+					// Adaptive parameter tuning (temperature & thinking budget) using complexity + trimming signals
+					try {
+						const baseTemp = typeof params.temperature === 'number' ? params.temperature : 0.5;
+						let temp = baseTemp;
+						// If many messages removed => lower temperature for precision
+						if ((messagesRemoved || 0) > 0) temp = Math.max(0.3, temp - 0.1);
+						// If tools present and not stubbed (new schemas) encourage exploration slightly
+						if ((params.tools?.length || 0) > 3 && !stubApplied) temp = Math.min(0.9, temp + 0.1);
+						// If routed to lightweight model keep temperature modest
+						if (newRoutingReason && newRoutingReason.includes('simple')) temp = Math.min(temp, 0.6);
+						// Apply only if changed significantly
+						if (Math.abs(temp - baseTemp) >= 0.05) {
+							params.temperature = parseFloat(temp.toFixed(2));
+							logger.info(`[${requestId}] Adaptive temperature adjusted ${baseTemp} -> ${params.temperature}`);
+						}
+
+						// Adaptive thinking budget contraction if heavy trimming already occurred to save latency
+						if (enableExtendedThinking && params.thinking && originalTokenEstimate && trimmedTokenEstimate) {
+							const trimRatio = trimmedTokenEstimate / originalTokenEstimate;
+							if (trimRatio < 0.85 && params.thinking.budget_tokens > 4096) {
+								const oldBudget = params.thinking.budget_tokens;
+								params.thinking.budget_tokens = Math.max(2048, Math.floor(oldBudget * 0.75));
+								logger.info(`[${requestId}] Adaptive thinking budget reduced ${oldBudget} -> ${params.thinking.budget_tokens} due to trimming (ratio=${trimRatio.toFixed(2)})`);
+							}
+							// If no trimming and complex tools, allow slight budget increase (cap)
+							else if (!messagesRemoved && (params.tools?.length || 0) >= 4 && params.thinking.budget_tokens < 24000) {
+								const oldBudget = params.thinking.budget_tokens;
+								params.thinking.budget_tokens = Math.min(24000, Math.floor(oldBudget * 1.15));
+								logger.info(`[${requestId}] Adaptive thinking budget increased ${oldBudget} -> ${params.thinking.budget_tokens} (tools=${params.tools?.length})`);
+							}
+						}
+					} catch (adaptiveErr) {
+						logger.warn(`[${requestId}] Adaptive tuning failed:`, adaptiveErr);
+					}
+				} catch (preflightErr) {
+					logger.error(`[${requestId}] Preflight processing error (continuing with unmodified params):`, preflightErr);
 				}
 
-				// Validate required parameters
-				if (!this.anthropic.apiKey) {
-					throw new Error('Claude API key is missing');
-				}
-
-				if (!params.model || !params.max_tokens || !params.messages) {
-					throw new Error(
-						'Required parameters missing: model, max_tokens, or messages',
-					);
-				}
-
-				// Validate request size to prevent connection issues
-				const requestSize = JSON.stringify(params).length;
-				if (requestSize > 10 * 1024 * 1024) { // 10MB limit
-					logger.warn(`[${requestId}] Large request detected: ${requestSize} bytes`);
-					throw new Error('Request too large, may cause connection issues');
-				}
-
-				// Ensure streaming is enabled and all parameters are properly formatted
-				const streamParams = {
-					...params,
-					stream: true,
-				};
+				// Ensure streaming is enabled and all parameters are properly formatted AFTER preflight modifications
+				const streamParams = { ...params, stream: true };
 
 				// Call onStart callback
 				onStart();
@@ -2671,11 +2772,8 @@ export class ClaudeService {
 									}
 									break;
 
-								case 'content_block_delta':
-									const delta = event.delta as Record<
-										string,
-										any
-									>;
+			 					case 'content_block_delta': {
+									const delta = event.delta as Record<string, any>;
 									const blockId = event.content_block?.id; // Prefer ID if available
 									const blockIndex = event.index; // Use index as fallback
 
@@ -3054,12 +3152,13 @@ export class ClaudeService {
 											}
 										}
 									}
-									break; // End of content_block_delta case
+			 						break; // End of content_block_delta case
+								}
 
-								case 'content_block_stop':
+			 					case 'content_block_stop': {
 									// No changes needed here specifically for text delta, but ensure thinking block logic is correct
 									const stoppedBlockId = event.content_block?.id;
-									const stoppedBlockIndex = event.index;
+									const stoppedBlockIndex = event.index; // (unused but kept for potential future logic)
 									const stoppedBlock = stoppedBlockId
 										? this.contentBlocksMap.get(stoppedBlockId)
 										: undefined;
@@ -3162,20 +3261,17 @@ export class ClaudeService {
 											}
 										}
 									}
-									break; // End of content_block_stop case
+			 						break; // End of content_block_stop case
+								}
 
-								case 'message_delta':
+			 					case 'message_delta': {
 									// Update usage stats
-									const usageDelta = event.delta as {
-										usage?: {
-											input_tokens: number;
-											output_tokens: number;
-										};
-									};
+									const usageDelta = event.delta as { usage?: { input_tokens: number; output_tokens: number } };
 									if (usageDelta?.usage) {
 										fullMessage.usage = usageDelta.usage;
 									}
 									break;
+								}
 
 								case 'message_stop':
 									logger.info(
