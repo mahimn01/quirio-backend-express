@@ -59,7 +59,7 @@ const openai = new OpenAI({
 });
 
 /**
- * Generates a concise chat title using GPT-4o based on the first exchange
+ * Generates a concise chat title using fast nano model based on the first exchange
  * and updates the Chat record. Runs asynchronously.
  * @param chatId - The ID of the chat to update.
  * @param initialUserQuery - The text of the first user message.
@@ -75,7 +75,7 @@ async function generateAndSaveChatTitle(
 	logger.info(`[${titleGenRequestId}] Starting background title generation for chat ${chatId}`);
 
 	try {
-		// Define the prompt for GPT-4o
+	// Define the prompt for fast title model
 		const titlePrompt = `
 Based on the following first user query and the first AI assistant response in a real estate context, generate a very concise and relevant chat title (max 7 words).
 
@@ -87,9 +87,9 @@ Provide ONLY the generated title in your response, nothing else. Do not wrap it 
 Example: Analyzing 123 Main St Investment
 `;
 
-		// Call OpenAI API
+		// Call OpenAI API (fast nano model)
 		const titleResponse = await openai.chat.completions.create({
-			model: 'gpt-4o', // Or another suitable model like gpt-3.5-turbo for speed/cost
+			model: process.env.TITLE_SUMMARY_MODEL || process.env.FAST_LLM_MODEL || 'gpt-5-nano', // fast & cheap
 			messages: [{ role: 'user', content: titlePrompt }],
 			temperature: 0.5,
 			max_tokens: 20, // Generous limit for a short title
@@ -100,7 +100,7 @@ Example: Analyzing 123 Main St Investment
 		let generatedTitle = titleResponse.choices[0]?.message?.content?.trim();
 
 		if (!generatedTitle) {
-			logger.warn(`[${titleGenRequestId}] GPT-4o returned empty title for chat ${chatId}. Falling back.`);
+			logger.warn(`[${titleGenRequestId}] Title model returned empty title for chat ${chatId}. Falling back.`);
 			// Fallback: Use first few words of user query
 			generatedTitle = initialUserQuery.split(' ').slice(0, 5).join(' ') + '...';
 		} else {

@@ -90,9 +90,9 @@ export async function classifyIntent(
         }
         `;
 
-		// Get classification from OpenAI
+		// Get classification from OpenAI (switched to fast nano model)
 		const classificationResponse = await openai.chat.completions.create({
-			model: 'gpt-4o',
+			model: process.env.FAST_LLM_MODEL || 'gpt-5-nano',
 			messages: [{ role: 'user', content: classificationPrompt }],
 			response_format: { type: 'json_object' },
 			temperature: 0.3,

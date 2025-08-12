@@ -7,8 +7,7 @@ metadata:
     # Use nginx-ingress controller
     kubernetes.io/ingress.class: "nginx"
     
-    # Google managed SSL certificate
-    networking.gke.io/managed-certificates: "quirio-ssl-cert"
+    # SSL certificate uploaded manually from Let's Encrypt
     
     # WebSocket support annotations
     nginx.ingress.kubernetes.io/proxy-read-timeout: "86400"    # 24 hours
@@ -23,14 +22,9 @@ metadata:
     nginx.ingress.kubernetes.io/session-cookie-max-age: "86400"
     nginx.ingress.kubernetes.io/session-cookie-path: "/"
     
-    # WebSocket upgrade headers
-    nginx.ingress.kubernetes.io/configuration-snippet: |
-      proxy_set_header Upgrade $http_upgrade;
-      proxy_set_header Connection "upgrade";
-      proxy_set_header Host $host;
-      proxy_set_header X-Real-IP $remote_addr;
-      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-      proxy_set_header X-Forwarded-Proto $scheme;
+    # WebSocket support - proper nginx-ingress annotations
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/upstream-hash-by: "$remote_addr"
       
     # Enable CORS for cross-origin requests
     nginx.ingress.kubernetes.io/enable-cors: "true"
@@ -51,7 +45,7 @@ spec:
   tls:
   - hosts:
     - server.quirio.io
-    # Google managed certificate will be automatically provisioned
+    secretName: quirio-tls-secret
   rules:
   - host: server.quirio.io
     http:

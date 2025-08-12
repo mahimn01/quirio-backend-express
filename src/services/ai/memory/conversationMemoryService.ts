@@ -103,7 +103,7 @@ ${turnContext}`;
 
 		try {
 			const response = await this.openai.chat.completions.create({
-				model: 'gpt-4o', // Perfect for this kind of structured data extraction
+				model: process.env.CONVERSATION_SUMMARY_MODEL || process.env.FAST_LLM_MODEL || 'gpt-5-nano', // Fast structured extraction model
 				messages: [
 					{ role: 'system', content: systemPrompt },
 					{ role: 'user', content: userPrompt },

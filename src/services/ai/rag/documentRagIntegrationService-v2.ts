@@ -699,15 +699,18 @@ class DocumentRagIntegrationServiceV2 {
 			const textContent = await documentProcessingService.extractTextFromPdfWithLlamaParse(tempPath);
 			const minChars = parseInt(process.env.MIN_RAG_TEXT_CHARS || '100', 10);
 			const acceptShort = String(process.env.RAG_ACCEPT_SHORT_DOCS || '').toLowerCase() === 'true';
-			if (!textContent || textContent.trim().length === 0) {
-				throw new Error('Insufficient text content extracted (0 chars)');
+			const rawLength = textContent ? textContent.length : 0;
+			const trimmedLength = textContent ? textContent.trim().length : 0;
+			const nonWhitespaceLength = textContent ? textContent.replace(/\s+/g, '').length : 0;
+			if (!textContent || trimmedLength === 0) {
+				logger.warn(`📄 Extracted whitespace-only or empty content for document ${documentId} (raw=${rawLength}, trimmed=${trimmedLength}, nonWhitespace=${nonWhitespaceLength}). Likely scanned/image PDF or failed text layer.`);
+				throw new Error(`Insufficient text content extracted (raw=${rawLength}, trimmed=${trimmedLength})`);
 			}
-			if (textContent.length < minChars) {
-				if (acceptShort && textContent.length >= Math.min(25, minChars * 0.25)) {
-					// Accept short content but tag metadata later via contentError flag
-					logger.warn(`⚠️ Accepting short document ${documentId}: ${textContent.length} < ${minChars} (RAG_ACCEPT_SHORT_DOCS=true)`);
+			if (rawLength < minChars) {
+				if (acceptShort && rawLength >= Math.min(25, minChars * 0.25)) {
+					logger.warn(`⚠️ Accepting short document ${documentId}: raw=${rawLength} < ${minChars} (RAG_ACCEPT_SHORT_DOCS=true)`);
 				} else {
-					throw new Error(`Insufficient text content extracted (${textContent.length} < ${minChars})`);
+					throw new Error(`Insufficient text content extracted (${rawLength} < ${minChars})`);
 				}
 			}
 

@@ -270,7 +270,7 @@ Provide analysis in this exact JSON format:
 }`;
 
 		const response = await this.openai.chat.completions.create({
-			model: 'gpt-4o-mini', // Using mini for speed while maintaining quality
+			model: process.env.QUERY_INTELLIGENCE_MODEL || process.env.FAST_LLM_MODEL || 'gpt-5-nano', // fast nano model
 			messages: [{ role: 'user', content: prompt }],
 			temperature: 0.1,
 			max_tokens: 800,

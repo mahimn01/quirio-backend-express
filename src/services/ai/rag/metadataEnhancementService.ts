@@ -172,7 +172,7 @@ class MetadataEnhancementService {
 	constructor() {
 		// Default configuration
 		this.config = {
-			model: process.env.METADATA_ENHANCEMENT_MODEL || 'gpt-3.5-turbo',
+			model: process.env.METADATA_ENHANCEMENT_MODEL || process.env.FAST_LLM_MODEL || 'gpt-5-nano',
 			batchSize: parseInt(process.env.METADATA_BATCH_SIZE || '5', 10),
 			maxTokens: parseInt(process.env.METADATA_MAX_TOKENS || '2000', 10), // Increased for richer metadata
 			temperature: parseFloat(process.env.METADATA_TEMPERATURE || '0.3'),
@@ -587,7 +587,7 @@ Generate the comprehensive JSON metadata object based on the document content.`;
 			externalReferences: [],
 			hasChecklists: textContent.toLowerCase().includes('checklist') || textContent.includes('☐') || textContent.includes('□'),
 			hasTables: textContent.includes('|') || textContent.toLowerCase().includes('table'),
-			hasFormulas: /[\$\%\+\-\*\/\=\d]+/.test(textContent),
+										hasFormulas: /[$%+*/=\d-]+/.test(textContent),
 			hasExamples: textContent.toLowerCase().includes('example') || textContent.toLowerCase().includes('e.g.'),
 			hasAppendices: textContent.toLowerCase().includes('appendix') || textContent.toLowerCase().includes('attachment'),
 			riskLevel: 'low',

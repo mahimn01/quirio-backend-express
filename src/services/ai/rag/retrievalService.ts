@@ -230,7 +230,7 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 
 			// Call OpenAI for reranking
 			const response = await this.openai.chat.completions.create({
-				model: 'gpt-4o',
+				model: process.env.RERANK_MODEL || process.env.FAST_LLM_MODEL || 'gpt-5-nano',
 				messages: [{ role: 'user', content: prompt }],
 				temperature: 0.1,
 				response_format: { type: 'json_object' },
@@ -512,7 +512,7 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 Query: ${query}`;
 
 			const response = await this.openai.chat.completions.create({
-				model: 'gpt-4o',
+				model: process.env.KEYWORD_MODEL || process.env.FAST_LLM_MODEL || 'gpt-5-nano',
 				messages: [{ role: 'user', content: prompt }],
 				temperature: 0.1,
 				response_format: { type: 'json_object' },

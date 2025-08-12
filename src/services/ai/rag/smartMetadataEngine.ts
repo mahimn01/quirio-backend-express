@@ -468,7 +468,7 @@ Provide semantic enhancements in JSON format:
 }`;
 
 			const response = await this.openai.chat.completions.create({
-				model: 'gpt-4o-mini', // Fast model for metadata enhancement
+				model: process.env.SMART_METADATA_MODEL || process.env.FAST_LLM_MODEL || 'gpt-5-nano', // fast metadata model
 				messages: [{ role: 'user', content: prompt }],
 				temperature: 0.1,
 				max_tokens: 300,
