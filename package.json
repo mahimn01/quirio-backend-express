@@ -30,13 +30,15 @@
     "deploy:migrate": "NODE_ENV=production npm run migrate:up",
     "deploy:check": "NODE_ENV=production npm run migrate:status",
     "init-real-estate-data": "ts-node src/services/real-estate-tools/scripts/cli.ts",
+  "rebuild-real-estate-data": "ts-node src/services/real-estate-tools/scripts/rebuildRealEstateTools.ts",
     "test-real-estate-init": "ts-node src/services/real-estate-tools/scripts/test-initialization.ts",
     "purge:system-docs": "ts-node src/scripts/purgeSystemDocuments.ts",
     "purge:system-docs:prod": "NODE_ENV=production ts-node src/scripts/purgeSystemDocuments.ts",
     "purge:system-docs:js": "NODE_ENV=production node dist/scripts/purgeSystemDocuments.js",
     "backfill:system-doc-refs": "ts-node src/scripts/backfillSystemDocReferences.ts",
     "backfill:system-doc-refs:prod": "NODE_ENV=production ts-node src/scripts/backfillSystemDocReferences.ts",
-    "backfill:system-doc-refs:js": "NODE_ENV=production node dist/scripts/backfillSystemDocReferences.js"
+  "backfill:system-doc-refs:js": "NODE_ENV=production node dist/scripts/backfillSystemDocReferences.js",
+  "llamaparse:smoke": "ts-node src/scripts/llamaparseSmokeTest.ts"
   },
   "author": "Santosh Shinde",
   "license": "Apache-2.0",

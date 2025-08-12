@@ -280,9 +280,25 @@ export class FormIndexDatabase {
   public async searchAll(query: string): Promise<FormIndex[]> {
     const startTime = Date.now();
     
+    // Try FTS if available via repository
+    try {
+      const rawDb = (this.repository as any).getRawDb?.() || (this.repository as any).db;
+      const rows = await rawDb.all(
+        `SELECT fi.* FROM form_index_fts fts JOIN form_index fi ON fi.rowid = fts.rowid WHERE form_index_fts MATCH ?`,
+        [query]
+      );
+      const ftsResults = rows.map((row: any) => (this as any).repository.mapRowToEntity(row));
+      const processingTime = Date.now() - startTime;
+      if (processingTime > 45) {
+        console.warn(`FormIndexDatabase.searchAll (FTS) exceeded target time: ${processingTime}ms`);
+      }
+      return ftsResults;
+    } catch {
+      // Fallback to in-memory filter if FTS not present
+    }
+
     const searchTerm = query.toLowerCase();
     const allForms = await this.repository.findAll();
-    
     const matchingForms = allForms.filter(form => {
       const searchableText = [
         form.formNumber,
@@ -292,11 +308,8 @@ export class FormIndexDatabase {
         ...form.usedFor,
         form.fullContent
       ].join(' ').toLowerCase();
-      
       return searchableText.includes(searchTerm);
     });
-    
-    // Sort by relevance
     const sortedForms = matchingForms.sort((a, b) => {
       const aScore = this.calculateFullTextScore(a, searchTerm);
       const bScore = this.calculateFullTextScore(b, searchTerm);

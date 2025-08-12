@@ -15,6 +15,17 @@ export class FormIndexRepository extends BaseRepository<FormIndex> {
         changes, related_forms, full_content, keywords, document_id,
         created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(form_number) DO UPDATE SET
+        title = excluded.title,
+        purpose = excluded.purpose,
+        used_for = excluded.used_for,
+        effective_date = excluded.effective_date,
+        changes = excluded.changes,
+        related_forms = excluded.related_forms,
+        full_content = excluded.full_content,
+        keywords = excluded.keywords,
+        document_id = excluded.document_id,
+        updated_at = excluded.updated_at
     `;
 
     const now = this.getCurrentTimestamp();
@@ -33,7 +44,7 @@ export class FormIndexRepository extends BaseRepository<FormIndex> {
       now
     ];
 
-    await this.db.run(sql, values);
+  await this.db.run(sql, values);
     return { ...item, createdAt: now, updatedAt: now };
   }
 
@@ -81,6 +92,23 @@ export class FormIndexRepository extends BaseRepository<FormIndex> {
     purpose?: string;
     usedFor?: string[];
   }): Promise<FormIndex[]> {
+    // Prefer FTS when keyword-only or purpose-only search
+    if ((!query.formNumber && !query.usedFor) && ((query.keywords && query.keywords.length) || query.purpose)) {
+      try {
+        const q = [
+          ...(query.keywords || []),
+          ...(query.purpose ? [query.purpose] : [])
+        ].join(' ');
+        const rows = await this.db.all(
+          `SELECT fi.* FROM form_index_fts fts JOIN form_index fi ON fi.rowid = fts.rowid WHERE form_index_fts MATCH ?`,
+          [q]
+        );
+        return rows.map(r => this.mapRowToEntity(r));
+      } catch {
+        // fall back to LIKE path below
+      }
+    }
+
     let sql = `SELECT * FROM form_index WHERE 1=1`;
     const params: any[] = [];
 
@@ -114,13 +142,22 @@ export class FormIndexRepository extends BaseRepository<FormIndex> {
 
   public async findByKeywords(keywords: string[]): Promise<FormIndex[]> {
     if (keywords.length === 0) return [];
-
-    const keywordConditions = keywords.map(() => `keywords LIKE ?`).join(' OR ');
-    const sql = `SELECT * FROM form_index WHERE ${keywordConditions} ORDER BY form_number`;
-    const params = keywords.map(keyword => `%${keyword}%`);
-
-    const rows = await this.db.all(sql, params);
-    return rows.map(row => this.mapRowToEntity(row));
+    // Try FTS first
+    try {
+      const query = keywords.join(' ');
+      const rows = await this.db.all(
+        `SELECT fi.* FROM form_index_fts fts JOIN form_index fi ON fi.rowid = fts.rowid WHERE form_index_fts MATCH ?`,
+        [query]
+      );
+      return rows.map(row => this.mapRowToEntity(row));
+    } catch {
+      // Fallback to LIKE
+      const keywordConditions = keywords.map(() => `keywords LIKE ?`).join(' OR ');
+      const sql = `SELECT * FROM form_index WHERE ${keywordConditions} ORDER BY form_number`;
+      const params = keywords.map(keyword => `%${keyword}%`);
+      const rows = await this.db.all(sql, params);
+      return rows.map(row => this.mapRowToEntity(row));
+    }
   }
 
   public async findByFormNumbers(formNumbers: string[]): Promise<FormIndex[]> {

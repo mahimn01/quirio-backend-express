@@ -187,12 +187,37 @@ class DataInitializer {
     try {
       // Build form indexes
       logger.info('Building form indexes...');
-      const formIndexes = await FormIndexBuilder.buildFormIndex();
-      
+      const rawFormIndexes = await FormIndexBuilder.buildFormIndex();
+
+      // Deduplicate by formNumber (keep entry with longest fullContent or most keywords)
+      const dedupedMap = new Map<string, any>();
+      for (const fi of rawFormIndexes) {
+        const key = String(fi.formNumber).trim();
+        if (!key) continue;
+        const existing = dedupedMap.get(key);
+        if (!existing) {
+          dedupedMap.set(key, fi);
+        } else {
+          const lenA = (existing.fullContent?.length || 0) + (existing.keywords?.length || 0) * 10;
+          const lenB = (fi.fullContent?.length || 0) + (fi.keywords?.length || 0) * 10;
+          if (lenB > lenA) dedupedMap.set(key, fi);
+        }
+      }
+      const formIndexes = Array.from(dedupedMap.values());
+      const removedDupes = rawFormIndexes.length - formIndexes.length;
+      if (removedDupes > 0) {
+        logger.info(`Deduplicated form indexes by formNumber: removed ${removedDupes} duplicates (kept ${formIndexes.length})`);
+      }
+
       // Store form indexes in database
       for (const formIndex of formIndexes) {
         try {
-          await databaseManager.formIndexRepo.create(formIndex);
+          const repo: any = (databaseManager as any).formIndexRepo;
+          if (typeof repo.upsert === 'function') {
+            await repo.upsert(formIndex);
+          } else {
+            await repo.create(formIndex);
+          }
           processedIndexes.formIndexes++;
         } catch (error) {
           const errorMessage = `Failed to store form index ${formIndex.formNumber}: ${error instanceof Error ? error.message : 'Unknown error'}`;
@@ -212,13 +237,55 @@ class DataInitializer {
     try {
       // Build compliance rules
       logger.info('Extracting compliance rules...');
-      const complianceRules = await ComplianceRulesExtractor.extractComplianceRules();
+      const rawComplianceRules = await ComplianceRulesExtractor.extractComplianceRules();
+      // Deduplicate by ruleId, prefer entries with more requirements and higher priority weight
+      const compMap = new Map<string, any>();
+      for (const rule of rawComplianceRules) {
+        const key = String(rule.ruleId).trim();
+        if (!key) continue;
+        const existing = compMap.get(key);
+        if (!existing) {
+          compMap.set(key, rule);
+        } else {
+          const scoreA = (existing.requirements?.length || 0) * 5 + (existing.penalties?.length || 0) * 2 + (10 - (existing.priority ?? 5));
+          const scoreB = (rule.requirements?.length || 0) * 5 + (rule.penalties?.length || 0) * 2 + (10 - (rule.priority ?? 5));
+          if (scoreB > scoreA) compMap.set(key, rule);
+        }
+      }
+      const complianceRules = Array.from(compMap.values());
+      const removedCompDupes = rawComplianceRules.length - complianceRules.length;
+      if (removedCompDupes > 0) {
+        logger.info(`Deduplicated compliance rules: removed ${removedCompDupes} duplicates (kept ${complianceRules.length})`);
+      }
       
       // Store compliance rules in database
       for (const rule of complianceRules) {
         try {
           await databaseManager.complianceRulesRepo.create(rule);
           processedIndexes.complianceRules++;
+          // Populate normalized link tables (best-effort; ignore errors)
+          try {
+            let run: (sql: string, params?: any[]) => Promise<any>;
+            try {
+              const db = await databaseManager.getDatabase();
+              run = (sql: string, params?: any[]) => db.run(sql, params);
+            } catch {
+              const { sequelize } = await import('../../../config/database');
+              run = (sql: string, params?: any[]) => sequelize.query(sql, { replacements: params, type: 'RAW' as any });
+            }
+            // Extract referenced form numbers from requirements text
+            const joined = (rule.requirements || []).join(' ');
+            const refs = this.extractFormReferences(joined);
+            for (const ref of refs) {
+              await run(`INSERT INTO compliance_rule_form(rule_id, form_number) VALUES (?, ?) ON CONFLICT DO NOTHING`, [rule.ruleId, ref]);
+            }
+            // Store requirements rows for exact filtering
+            for (const req of rule.requirements || []) {
+              await run(`INSERT INTO compliance_rule_requirements(rule_id, requirement) VALUES (?, ?) ON CONFLICT DO NOTHING`, [rule.ruleId, req]);
+            }
+          } catch (e) {
+            logger.debug('Non-fatal: failed to populate normalized compliance aux tables', e as any);
+          }
         } catch (error) {
           const errorMessage = `Failed to store compliance rule ${rule.ruleId}: ${error instanceof Error ? error.message : 'Unknown error'}`;
           logger.error(errorMessage);
@@ -237,13 +304,59 @@ class DataInitializer {
     try {
       // Build legal requirements
       logger.info('Processing legal requirements...');
-      const legalRequirements = await LegalRequirementsProcessor.processLegalRequirements();
+      const rawLegalRequirements = await LegalRequirementsProcessor.processLegalRequirements();
+      // Deduplicate by requirementId, prefer with more complianceSteps and penalties and longer obligation text
+      const legalMap = new Map<string, any>();
+      for (const req of rawLegalRequirements) {
+        const key = String(req.requirementId).trim();
+        if (!key) continue;
+        const existing = legalMap.get(key);
+        if (!existing) {
+          legalMap.set(key, req);
+        } else {
+          const scoreA = (existing.complianceSteps?.length || 0) * 3 + (existing.penalties?.length || 0) * 2 + (existing.obligation?.length || 0);
+          const scoreB = (req.complianceSteps?.length || 0) * 3 + (req.penalties?.length || 0) * 2 + (req.obligation?.length || 0);
+          if (scoreB > scoreA) legalMap.set(key, req);
+        }
+      }
+      const legalRequirements = Array.from(legalMap.values());
+      const removedLegalDupes = rawLegalRequirements.length - legalRequirements.length;
+      if (removedLegalDupes > 0) {
+        logger.info(`Deduplicated legal requirements: removed ${removedLegalDupes} duplicates (kept ${legalRequirements.length})`);
+      }
       
       // Store legal requirements in database
       for (const requirement of legalRequirements) {
         try {
-          await databaseManager.legalRequirementsRepo.create(requirement);
+          const lrepo: any = (databaseManager as any).legalRequirementsRepo;
+          if (typeof lrepo.upsert === 'function') {
+            await lrepo.upsert(requirement);
+          } else {
+            await lrepo.create(requirement);
+          }
           processedIndexes.legalRequirements++;
+          // Populate normalized subtables
+          try {
+            let run2: (sql: string, params?: any[]) => Promise<any>;
+            try {
+              const db = await databaseManager.getDatabase();
+              run2 = (sql: string, params?: any[]) => db.run(sql, params);
+            } catch {
+              const { sequelize } = await import('../../../config/database');
+              run2 = (sql: string, params?: any[]) => sequelize.query(sql, { replacements: params, type: 'RAW' as any });
+            }
+            for (const s of requirement.applicableScenarios || []) {
+              await run2(`INSERT INTO legal_requirement_scenarios(requirement_id, scenario) VALUES (?, ?) ON CONFLICT DO NOTHING`, [requirement.requirementId, s]);
+            }
+            for (const p of requirement.penalties || []) {
+              await run2(`INSERT INTO legal_requirement_penalties(requirement_id, penalty) VALUES (?, ?) ON CONFLICT DO NOTHING`, [requirement.requirementId, p]);
+            }
+            for (const st of requirement.complianceSteps || []) {
+              await run2(`INSERT INTO legal_requirement_steps(requirement_id, step) VALUES (?, ?) ON CONFLICT DO NOTHING`, [requirement.requirementId, st]);
+            }
+          } catch (e) {
+            logger.debug('Non-fatal: failed to populate normalized legal aux tables', e as any);
+          }
         } catch (error) {
           const errorMessage = `Failed to store legal requirement ${requirement.requirementId}: ${error instanceof Error ? error.message : 'Unknown error'}`;
           logger.error(errorMessage);
@@ -262,13 +375,56 @@ class DataInitializer {
     try {
       // Build disclosure matrix
       logger.info('Building disclosure matrix...');
-      const disclosureRules = await DisclosureMatrixBuilder.buildDisclosureMatrix();
+      const rawDisclosureRules = await DisclosureMatrixBuilder.buildDisclosureMatrix();
+      // Deduplicate by ruleId, prefer with more requiredDisclosures and more features covered
+      const discMap = new Map<string, any>();
+      for (const rule of rawDisclosureRules) {
+        const key = String(rule.ruleId).trim();
+        if (!key) continue;
+        const existing = discMap.get(key);
+        if (!existing) {
+          discMap.set(key, rule);
+        } else {
+          const aFeat = (existing.propertyCharacteristic?.features?.length || 0) + (existing.requiredDisclosures?.length || 0) * 3;
+          const bFeat = (rule.propertyCharacteristic?.features?.length || 0) + (rule.requiredDisclosures?.length || 0) * 3;
+          if (bFeat > aFeat) discMap.set(key, rule);
+        }
+      }
+      const disclosureRules = Array.from(discMap.values());
+      const removedDiscDupes = rawDisclosureRules.length - disclosureRules.length;
+      if (removedDiscDupes > 0) {
+        logger.info(`Deduplicated disclosure rules: removed ${removedDiscDupes} duplicates (kept ${disclosureRules.length})`);
+      }
       
       // Store disclosure rules in database
       for (const rule of disclosureRules) {
         try {
-          await databaseManager.disclosureRulesRepo.create(rule);
+          const drepo: any = (databaseManager as any).disclosureRulesRepo;
+          if (typeof drepo.upsert === 'function') {
+            await drepo.upsert(rule);
+          } else {
+            await drepo.create(rule);
+          }
           processedIndexes.disclosureRules++;
+          // Populate normalized required disclosures table
+          try {
+            let run3: (sql: string, params?: any[]) => Promise<any>;
+            try {
+              const db = await databaseManager.getDatabase();
+              run3 = (sql: string, params?: any[]) => db.run(sql, params);
+            } catch {
+              const { sequelize } = await import('../../../config/database');
+              run3 = (sql: string, params?: any[]) => sequelize.query(sql, { replacements: params, type: 'RAW' as any });
+            }
+            for (const rd of rule.requiredDisclosures || []) {
+              await run3(
+                `INSERT INTO disclosure_required_disclosures(rule_id, form_number, form_title, deadline, consequences, exemptions) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+                [rule.ruleId, rd.formNumber || null, rd.formTitle || null, rd.deadline || '', rd.consequences || '', JSON.stringify(rd.exemptions || [])]
+              );
+            }
+          } catch (e) {
+            logger.debug('Non-fatal: failed to populate normalized disclosure aux tables', e as any);
+          }
         } catch (error) {
           const errorMessage = `Failed to store disclosure rule ${rule.ruleId}: ${error instanceof Error ? error.message : 'Unknown error'}`;
           logger.error(errorMessage);

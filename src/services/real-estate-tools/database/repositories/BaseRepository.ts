@@ -59,6 +59,11 @@ export abstract class BaseRepository<T> implements DatabaseRepository<T> {
     await this.db.exec(`DELETE FROM ${this.tableName}`);
   }
 
+  // Provide safe access to raw DB for advanced queries (e.g., FTS joins)
+  public getRawDb(): Database<sqlite3.Database, sqlite3.Statement> {
+    return this.db;
+  }
+
   protected abstract mapRowToEntity(row: any): T;
   protected abstract getIdColumn(): string;
 

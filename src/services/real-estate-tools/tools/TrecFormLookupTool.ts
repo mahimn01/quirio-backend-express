@@ -157,6 +157,22 @@ export class TrecFormLookupTool {
     try {
       // Get all forms from the database
       const allForms = await this.formDatabase.getAllForms();
+      // Auto-recover: if empty, attempt a background re-initialization once
+      if (!allForms || allForms.length === 0) {
+  // no-op: ensure* not exported here; will fallback to DataInitializer below
+        try {
+          const { DataInitializer } = await import('../scripts/initializeData');
+          const init = new DataInitializer();
+          await init.initialize();
+          const postInit = await this.formDatabase.getAllForms();
+          if (postInit && postInit.length > 0) {
+            // Replace allForms for this response path
+            (allForms as any) = postInit;
+          }
+        } catch (e) {
+          console.warn('Auto-initialization of form index failed (non-fatal for list-all):', e);
+        }
+      }
       
       // Sort forms by form number for consistent ordering
       const sortedForms = allForms.sort((a, b) => a.formNumber.localeCompare(b.formNumber));

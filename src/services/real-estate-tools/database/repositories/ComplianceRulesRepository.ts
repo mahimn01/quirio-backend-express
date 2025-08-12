@@ -14,6 +14,16 @@ export class ComplianceRulesRepository extends BaseRepository<ComplianceRule> {
         rule_id, regulation, scenario, requirements, deadlines,
         penalties, source, jurisdiction, priority, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(rule_id) DO UPDATE SET
+        regulation = excluded.regulation,
+        scenario = excluded.scenario,
+        requirements = excluded.requirements,
+        deadlines = excluded.deadlines,
+        penalties = excluded.penalties,
+        source = excluded.source,
+        jurisdiction = excluded.jurisdiction,
+        priority = excluded.priority,
+        updated_at = excluded.updated_at
     `;
 
     const now = this.getCurrentTimestamp();
@@ -31,7 +41,7 @@ export class ComplianceRulesRepository extends BaseRepository<ComplianceRule> {
       now
     ];
 
-    await this.db.run(sql, values);
+  await this.db.run(sql, values);
     return { ...item, createdAt: now, updatedAt: now };
   }
 

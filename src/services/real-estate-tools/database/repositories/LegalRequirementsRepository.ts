@@ -15,6 +15,16 @@ export class LegalRequirementsRepository extends BaseRepository<LegalRequirement
         jurisdiction, penalties, compliance_steps, source,
         last_updated, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(requirement_id) DO UPDATE SET
+        category = excluded.category,
+        obligation = excluded.obligation,
+        applicable_scenarios = excluded.applicable_scenarios,
+        jurisdiction = excluded.jurisdiction,
+        penalties = excluded.penalties,
+        compliance_steps = excluded.compliance_steps,
+        source = excluded.source,
+        last_updated = excluded.last_updated,
+        updated_at = excluded.updated_at
     `;
 
     const now = this.getCurrentTimestamp();
@@ -32,7 +42,7 @@ export class LegalRequirementsRepository extends BaseRepository<LegalRequirement
       now
     ];
 
-    await this.db.run(sql, values);
+  await this.db.run(sql, values);
     return { ...item, createdAt: now, updatedAt: now };
   }
 

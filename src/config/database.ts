@@ -126,6 +126,8 @@ const connectDB = async (): Promise<void> => {
 			const { default: documentProcessingService } = await import('../services/ai/rag/documentProcessingService');
 			if (typeof (documentProcessingService as any).refreshLlamaParseKeys === 'function') {
 				(documentProcessingService as any).refreshLlamaParseKeys();
+				const health = (documentProcessingService as any).llamaHealth?.() || (documentProcessingService as any).getLlamaHealth?.();
+				if (health) console.log('LlamaParse health after secrets load:', health);
 			}
 		} catch (e) {
 			console.log('Could not refresh LlamaParse keys (service may not be imported yet):', e instanceof Error ? e.message : e);

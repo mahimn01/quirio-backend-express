@@ -39,7 +39,12 @@ class DocumentProcessingService {
 	private openai: OpenAI;
 	private chunkingConfig: ChunkingConfig;
 	private metadataEnhancementEnabled: boolean;
-	private llamaParse?: LlamaParseReader;
+		private llamaParse?: LlamaParseReader;
+		private llamaParseResultType: 'text' | 'markdown' = 'markdown';
+		private llamaParseSplitByPage = true;
+		private llamaParseOcr: string | undefined; // e.g., 'always' | 'auto'
+		private llamaBaseUrl?: string; // resolved base URL used for LlamaParse
+		private llamaRegion?: string;  // resolved region hint
 	private llamaApiKeys: string[];
 	private currentKeyIndex: number;
 	private fallbackToPdfJs: boolean;
@@ -57,20 +62,28 @@ class DocumentProcessingService {
 		this.openai = new OpenAI({ apiKey: openaiApiKey });
 
 		// LlamaParse configuration with multiple API keys for rotation
-		// Prefer dedicated LlamaParse keys if provided, then fall back to Llama Cloud keys.
-		this.llamaApiKeys = [
+		// Priority order:
+		// 1. Explicit LLAMAPARSE_API_KEY* (dedicated parsing keys)
+		// 2. LLAMA_CLOUD_API_KEY* (fallback – broader cloud keys if they work for parsing)
+		// We also de-duplicate while preserving order.
+		const rawKeys = [
+			process.env.LLAMAPARSE_API_KEY || '',
+			process.env.LLAMAPARSE_API_KEY_1 || '',
+			process.env.LLAMAPARSE_API_KEY_2 || '',
+			process.env.LLAMAPARSE_API_KEY_3 || '',
 			process.env.LLAMA_CLOUD_API_KEY || '',
 			process.env.LLAMA_CLOUD_API_KEY_1 || '',
 			process.env.LLAMA_CLOUD_API_KEY_2 || '',
-			process.env.LLAMA_CLOUD_API_KEY_3 || ''
-		].filter(key => key.length > 0); // Remove empty keys (Cloud keys only per configuration)
+			process.env.LLAMA_CLOUD_API_KEY_3 || '',
+		];
+		this.llamaApiKeys = Array.from(new Set(rawKeys.filter(k => k.length > 0)));
 		
 		this.currentKeyIndex = 0;
 		
 		if (this.llamaApiKeys.length === 0) {
-			logger.warn('No LLAMA_CLOUD_API_KEY found, LlamaParse will not be available');
+			logger.warn('No LLAMAPARSE_API_KEY / LLAMA_CLOUD_API_KEY values found, LlamaParse will not be available');
 		} else {
-			logger.info(`LlamaParse configured with ${this.llamaApiKeys.length} API key(s)`);
+			logger.info(`LlamaParse configured with ${this.llamaApiKeys.length} API key(s) (priority: dedicated > cloud)`);
 			// Initialize with first key
 			this.initializeLlamaParseWithCurrentKey();
 		}
@@ -100,9 +113,14 @@ class DocumentProcessingService {
 		logger.info(
 			`Metadata enhancement: ${this.metadataEnhancementEnabled ? 'enabled' : 'disabled'}`,
 		);
-		logger.info(
-			`LlamaParse: ${this.llamaApiKeys.length > 0 ? `configured with ${this.llamaApiKeys.length} key(s)` : 'not configured'}`,
-		);
+			logger.info(
+				`LlamaParse: ${this.llamaApiKeys.length > 0 ? `configured with ${this.llamaApiKeys.length} key(s)` : 'not configured'}`,
+			);
+			// Read optional LlamaParse tuning from env
+			this.llamaParseResultType = (process.env.LLAMAPARSE_RESULT_TYPE as any) === 'text' ? 'text' : 'markdown';
+			this.llamaParseSplitByPage = (process.env.LLAMAPARSE_SPLIT_BY_PAGE || 'true').toLowerCase() !== 'false';
+			this.llamaParseOcr = process.env.LLAMAPARSE_OCR?.trim() || undefined;
+			logger.info(`LlamaParse options: resultType=${this.llamaParseResultType}, splitByPage=${this.llamaParseSplitByPage}, ocr=${this.llamaParseOcr ?? 'default'}`);
 		logger.info(`Min extracted chars threshold: ${this.minExtractedChars}`);
 		logger.info(
 			`Fallbacks: PDF.js=${this.fallbackToPdfJs ? 'enabled' : 'disabled'}, Basic=${this.fallbackToBasicParsing ? 'enabled' : 'disabled'}`,
@@ -114,26 +132,31 @@ class DocumentProcessingService {
 	 */
 	public refreshLlamaParseKeys(): void {
 		const previousCount = this.llamaApiKeys?.length || 0;
-		this.llamaApiKeys = [
+		const refreshedRaw = [
+			process.env.LLAMAPARSE_API_KEY || '',
+			process.env.LLAMAPARSE_API_KEY_1 || '',
+			process.env.LLAMAPARSE_API_KEY_2 || '',
+			process.env.LLAMAPARSE_API_KEY_3 || '',
 			process.env.LLAMA_CLOUD_API_KEY || '',
 			process.env.LLAMA_CLOUD_API_KEY_1 || '',
 			process.env.LLAMA_CLOUD_API_KEY_2 || '',
-			process.env.LLAMA_CLOUD_API_KEY_3 || ''
-		].filter(k => k.length > 0);
+			process.env.LLAMA_CLOUD_API_KEY_3 || '',
+		];
+		this.llamaApiKeys = Array.from(new Set(refreshedRaw.filter(k => k.length > 0)));
 		if (this.llamaApiKeys.length === 0) {
-			logger.warn('refreshLlamaParseKeys: No LLAMA_CLOUD_API_KEY* values present');
+			logger.warn('refreshLlamaParseKeys: No LLAMAPARSE_API_KEY* or LLAMA_CLOUD_API_KEY* values present');
 			this.llamaParse = undefined;
 			return;
 		}
 		if (this.currentKeyIndex >= this.llamaApiKeys.length) this.currentKeyIndex = 0;
 		this.initializeLlamaParseWithCurrentKey();
-		logger.info(`🔄 Refreshed LlamaParse API keys (cloud only): now have ${this.llamaApiKeys.length} (was ${previousCount})`);
+		logger.info(`🔄 Refreshed LlamaParse API keys: now have ${this.llamaApiKeys.length} (was ${previousCount})`);
 	}
 
 	/**
 	 * Initialize LlamaParse with current API key
 	 */
-	private initializeLlamaParseWithCurrentKey(): void {
+		private initializeLlamaParseWithCurrentKey(): void {
 		if (this.llamaApiKeys.length === 0) {
 			return;
 		}
@@ -141,20 +164,36 @@ class DocumentProcessingService {
 		const currentKey = this.llamaApiKeys[this.currentKeyIndex];
 		// Prefer explicit LlamaParse API base URL to avoid accidentally using LlamaCloud endpoints
 		// which can cause "Invalid authentication token" if the token type is for LlamaParse.
+		// Region-aware base URL resolution if explicit not provided.
+		// Supports overrides: LLAMAPARSE_BASE_URL > LLAMA_PARSE_BASE_URL > region inference.
+		// Known public endpoints (subject to provider updates):
+		//   US: https://api.llamaparse.com
+		//   EU: https://api.eu.llamaparse.com
+		// (Fallback remains US if region unrecognized)
+		const region = (process.env.LLAMAPARSE_REGION || process.env.LLAMA_PARSE_REGION || '').toLowerCase();
+		let inferredBase = 'https://api.llamaparse.com';
+		if (region === 'eu' || region === 'europe') inferredBase = 'https://api.eu.llamaparse.com';
 		const llamaParseBaseUrl = process.env.LLAMAPARSE_BASE_URL?.trim() ||
 			process.env.LLAMA_PARSE_BASE_URL?.trim() ||
-			"https://api.llamaparse.com"; // known public endpoint for LlamaParse
+			inferredBase;
 
-		this.llamaParse = new LlamaParseReader({
-			apiKey: currentKey,
-			resultType: "text", // "text" or "markdown"
-			verbose: false,
-			// Many versions of LlamaIndex's LlamaParseReader accept baseUrl; provide it explicitly
-			// so we don't hit the wrong service domain with a valid token.
-			baseUrl: llamaParseBaseUrl as any,
-		});
+		// Store for health reporting
+		this.llamaBaseUrl = llamaParseBaseUrl;
+		this.llamaRegion = region || undefined;
 
-		logger.debug(`Initialized LlamaParse with key ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length} (baseUrl=${llamaParseBaseUrl})`);
+			// Build options with flexible typing to support newer LlamaParse params (ocr, splitByPage, etc.)
+			const options: any = {
+				apiKey: currentKey,
+				resultType: this.llamaParseResultType, // "text" or "markdown"
+				verbose: false,
+				baseUrl: llamaParseBaseUrl,
+				splitByPage: this.llamaParseSplitByPage,
+			};
+			if (this.llamaParseOcr) options.ocr = this.llamaParseOcr; // e.g., 'always' for scanned PDFs
+
+			this.llamaParse = new LlamaParseReader(options as any);
+
+		logger.debug(`Initialized LlamaParse with key ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length} (baseUrl=${llamaParseBaseUrl}, region=${region || 'default'})`);
 	}
 
 	/**
@@ -171,6 +210,21 @@ class DocumentProcessingService {
 		logger.warn(`Rotating LlamaParse API key ${prevIndex + 1} -> ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length}`);
 		this.initializeLlamaParseWithCurrentKey();
 		return true;
+	}
+
+	// Provide minimal health snapshot for LlamaParse config
+	public llamaHealth() {
+		return {
+			configuredKeys: this.llamaApiKeys.length,
+			currentKeyIndex: this.currentKeyIndex,
+			options: {
+				resultType: this.llamaParseResultType,
+				splitByPage: this.llamaParseSplitByPage,
+				ocr: this.llamaParseOcr ?? null,
+			},
+			endpoint: this.llamaBaseUrl || null,
+			region: this.llamaRegion || null,
+		};
 	}
 
 	/**
@@ -358,7 +412,7 @@ class DocumentProcessingService {
 	 * @param filePath Path to the file
 	 * @returns Extracted text and metadata
 	 */
-	private async extractWithLlamaParseInternal(
+		private async extractWithLlamaParseInternal(
 		filePath: string,
 	): Promise<{ text: string; metadata: any }> {
 		try {
@@ -375,11 +429,36 @@ class DocumentProcessingService {
 	  - Current API Key: ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length}`);
 
 			// Use LlamaParse to extract text from the document
-			const documents = await this.llamaParse!.loadData(filePath);
+					const documents = await this.llamaParse!.loadData(filePath);
 
 			if (!documents || documents.length === 0) {
-				logger.warn('LlamaParse returned empty result');
-				throw new Error('No documents returned from LlamaParse');
+						logger.warn('LlamaParse returned empty result');
+						// Try a single alternate configuration (toggle resultType) before failing
+						const altType = this.llamaParseResultType === 'markdown' ? 'text' : 'markdown';
+						logger.info(`Retrying LlamaParse once with alternate resultType=${altType}`);
+						const originalType = this.llamaParseResultType;
+						this.llamaParseResultType = altType as any;
+						this.initializeLlamaParseWithCurrentKey();
+						const altDocs = await this.llamaParse!.loadData(filePath);
+						// Restore original configuration for subsequent calls
+						this.llamaParseResultType = originalType;
+						this.initializeLlamaParseWithCurrentKey();
+						if (!altDocs || altDocs.length === 0) {
+							throw new Error('No documents returned from LlamaParse');
+						}
+						// Use alternate docs
+						const altTextContent = altDocs.map((doc: any) => doc.getText()).join('\n\n');
+						return {
+							text: altTextContent,
+							metadata: {
+								pages: altDocs.length,
+								filename: path.basename(filePath),
+								extractionMethod: 'llamaparse',
+								totalCharacters: altTextContent.length,
+								documentsProcessed: altDocs.length,
+								altResultTypeUsed: altType,
+							},
+						};
 			}
 
 			// Combine all document texts

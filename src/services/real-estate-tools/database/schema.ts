@@ -13,6 +13,9 @@ export class DatabaseSchema {
     await this.createComplianceRulesTable();
     await this.createLegalRequirementsTable();
     await this.createDisclosureRulesTable();
+  await this.createFormIndexFts();
+  await this.createNormalizedAuxTables();
+  await this.ensureOptionalColumns();
     await this.createIndexes();
   }
 
@@ -30,7 +33,9 @@ export class DatabaseSchema {
         keywords TEXT,          -- JSON array
         document_id TEXT,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  -- optional versioning
+  superseded_by TEXT
       )
     `;
     await this.db.exec(sql);
@@ -49,7 +54,11 @@ export class DatabaseSchema {
         jurisdiction TEXT NOT NULL CHECK (jurisdiction IN ('federal', 'texas', 'both')),
         priority INTEGER NOT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  -- optional versioning
+  effective_from TEXT,
+  effective_to TEXT,
+  superseded_by TEXT
       )
     `;
     await this.db.exec(sql);
@@ -68,7 +77,11 @@ export class DatabaseSchema {
         source TEXT NOT NULL,
         last_updated TEXT,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  -- optional versioning
+  effective_from TEXT,
+  effective_to TEXT,
+  superseded_by TEXT
       )
     `;
     await this.db.exec(sql);
@@ -91,6 +104,136 @@ export class DatabaseSchema {
       )
     `;
     await this.db.exec(sql);
+  }
+
+  /**
+   * Create FTS5 virtual table for fast full-text search over forms and keep it in sync via triggers
+   */
+  private async createFormIndexFts(): Promise<void> {
+    // Enable FTS5 virtual table
+    const createFts = `
+      CREATE VIRTUAL TABLE IF NOT EXISTS form_index_fts USING fts5(
+        form_number UNINDEXED,
+        title,
+        purpose,
+        keywords,
+        full_content,
+        content='form_index',
+        content_rowid='rowid'
+      );
+    `;
+    await this.db.exec(createFts);
+
+    // Seed FTS table if empty
+    const seedFts = `
+      INSERT INTO form_index_fts(rowid, form_number, title, purpose, keywords, full_content)
+      SELECT rowid, form_number, title, purpose, COALESCE(keywords, '[]'), COALESCE(full_content, '') FROM form_index
+      WHERE NOT EXISTS (SELECT 1 FROM form_index_fts LIMIT 1);
+    `;
+    await this.db.exec(seedFts);
+
+    // Triggers to keep FTS in sync
+    const triggers = [
+      `CREATE TRIGGER IF NOT EXISTS form_index_ai AFTER INSERT ON form_index BEGIN
+         INSERT INTO form_index_fts(rowid, form_number, title, purpose, keywords, full_content)
+         VALUES (new.rowid, new.form_number, new.title, new.purpose, COALESCE(new.keywords, '[]'), COALESCE(new.full_content, ''));
+       END;`,
+      `CREATE TRIGGER IF NOT EXISTS form_index_ad AFTER DELETE ON form_index BEGIN
+         INSERT INTO form_index_fts(form_index_fts, rowid, form_number, title, purpose, keywords, full_content)
+         VALUES('delete', old.rowid, old.form_number, old.title, old.purpose, COALESCE(old.keywords, '[]'), COALESCE(old.full_content, ''));
+       END;`,
+      `CREATE TRIGGER IF NOT EXISTS form_index_au AFTER UPDATE ON form_index BEGIN
+         INSERT INTO form_index_fts(form_index_fts, rowid, form_number, title, purpose, keywords, full_content)
+         VALUES('delete', old.rowid, old.form_number, old.title, old.purpose, COALESCE(old.keywords, '[]'), COALESCE(old.full_content, ''));
+         INSERT INTO form_index_fts(rowid, form_number, title, purpose, keywords, full_content)
+         VALUES (new.rowid, new.form_number, new.title, new.purpose, COALESCE(new.keywords, '[]'), COALESCE(new.full_content, ''));
+       END;`
+    ];
+    for (const trg of triggers) {
+      await this.db.exec(trg);
+    }
+  }
+
+  /**
+   * Create normalized auxiliary tables to improve precision without breaking existing JSON schema
+   */
+  private async createNormalizedAuxTables(): Promise<void> {
+    const statements = [
+      // Link compliance rules to referenced forms
+      `CREATE TABLE IF NOT EXISTS compliance_rule_form (
+        rule_id TEXT NOT NULL,
+        form_number TEXT NOT NULL,
+        PRIMARY KEY(rule_id, form_number)
+      );`,
+      // Compliance rule requirements
+      `CREATE TABLE IF NOT EXISTS compliance_rule_requirements (
+        rule_id TEXT NOT NULL,
+        requirement TEXT NOT NULL
+      );`,
+      // Legal requirement breakdown tables
+      `CREATE TABLE IF NOT EXISTS legal_requirement_scenarios (
+        requirement_id TEXT NOT NULL,
+        scenario TEXT NOT NULL
+      );`,
+      `CREATE TABLE IF NOT EXISTS legal_requirement_penalties (
+        requirement_id TEXT NOT NULL,
+        penalty TEXT NOT NULL
+      );`,
+      `CREATE TABLE IF NOT EXISTS legal_requirement_steps (
+        requirement_id TEXT NOT NULL,
+        step TEXT NOT NULL
+      );`,
+      // Disclosure rule required disclosures (flattened)
+      `CREATE TABLE IF NOT EXISTS disclosure_required_disclosures (
+        rule_id TEXT NOT NULL,
+        form_number TEXT,
+        form_title TEXT,
+        deadline TEXT,
+        consequences TEXT,
+        exemptions TEXT -- JSON array
+      );`,
+      // Controlled vocabulary tables (optional governance)
+      `CREATE TABLE IF NOT EXISTS vocab_property_type (type TEXT PRIMARY KEY);`,
+      `CREATE TABLE IF NOT EXISTS vocab_property_feature (feature TEXT PRIMARY KEY);`,
+      `CREATE TABLE IF NOT EXISTS vocab_category (category TEXT PRIMARY KEY);`,
+      `CREATE TABLE IF NOT EXISTS vocab_scenario (scenario TEXT PRIMARY KEY);`
+    ];
+    for (const sql of statements) {
+      await this.db.exec(sql);
+    }
+    // Helpful indexes
+    const idx = [
+      `CREATE INDEX IF NOT EXISTS idx_crf_form ON compliance_rule_form(form_number);`,
+      `CREATE INDEX IF NOT EXISTS idx_crr_rule ON compliance_rule_requirements(rule_id);`,
+      `CREATE INDEX IF NOT EXISTS idx_lrs_req ON legal_requirement_scenarios(requirement_id);`,
+      `CREATE INDEX IF NOT EXISTS idx_lrp_req ON legal_requirement_penalties(requirement_id);`,
+      `CREATE INDEX IF NOT EXISTS idx_lrs_step ON legal_requirement_steps(requirement_id);`,
+      `CREATE INDEX IF NOT EXISTS idx_drd_rule ON disclosure_required_disclosures(rule_id);`
+    ];
+    for (const sql of idx) {
+      await this.db.exec(sql);
+    }
+  }
+
+  /**
+   * Add optional columns safely if they don't exist (idempotent)
+   */
+  private async ensureOptionalColumns(): Promise<void> {
+    const addColumnIfMissing = async (table: string, column: string, ddl: string) => {
+      const rows = await this.db.all(`PRAGMA table_info(${table});`);
+      const exists = rows.some((r: any) => r.name === column);
+      if (!exists) {
+        await this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl};`);
+      }
+    };
+
+    await addColumnIfMissing('form_index', 'superseded_by', 'superseded_by TEXT');
+    await addColumnIfMissing('compliance_rules', 'effective_from', 'effective_from TEXT');
+    await addColumnIfMissing('compliance_rules', 'effective_to', 'effective_to TEXT');
+    await addColumnIfMissing('compliance_rules', 'superseded_by', 'superseded_by TEXT');
+    await addColumnIfMissing('legal_requirements', 'effective_from', 'effective_from TEXT');
+    await addColumnIfMissing('legal_requirements', 'effective_to', 'effective_to TEXT');
+    await addColumnIfMissing('legal_requirements', 'superseded_by', 'superseded_by TEXT');
   }
 
   private async createIndexes(): Promise<void> {

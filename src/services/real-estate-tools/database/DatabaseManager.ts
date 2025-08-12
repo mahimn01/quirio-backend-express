@@ -14,11 +14,14 @@ import {
   LegalRequirementsDatabase,
   DisclosureMatrixDatabase
 } from './operations';
+import { sequelize } from '../../../config/database';
+import { PgFormIndexRepository, PgComplianceRulesRepository, PgLegalRequirementsRepository, PgDisclosureRulesRepository } from './pg/PgRepositories';
 
 export class DatabaseManager {
   private static instance: DatabaseManager;
   private db: Database<sqlite3.Database, sqlite3.Statement> | null = null;
   private schema: DatabaseSchema | null = null;
+  private usePg = false;
   
   // Repository instances
   private _formIndexRepo: FormIndexRepository | null = null;
@@ -32,6 +35,7 @@ export class DatabaseManager {
   private _legalRequirementsDb: LegalRequirementsDatabase | null = null;
   private _disclosureMatrixDb: DisclosureMatrixDatabase | null = null;
 
+  // eslint-disable-next-line @typescript-eslint/no-empty-function
   private constructor() {}
 
   public static getInstance(): DatabaseManager {
@@ -43,23 +47,46 @@ export class DatabaseManager {
 
   public async initialize(): Promise<void> {
     try {
-      this.db = await realEstateDb.connect();
-      this.schema = new DatabaseSchema(this.db);
-      
-      // Create tables and indexes
-      await this.schema.createTables();
-      
-      // Initialize repositories
-      this._formIndexRepo = new FormIndexRepository(this.db);
-      this._complianceRulesRepo = new ComplianceRulesRepository(this.db);
-      this._legalRequirementsRepo = new LegalRequirementsRepository(this.db);
-      this._disclosureRulesRepo = new DisclosureRulesRepository(this.db);
+  // Determine backend: default to Postgres in non-development/test environments unless explicitly overridden to 'sqlite'.
+  const configured = String(process.env.REAL_ESTATE_DB || '').toLowerCase();
+  const usePg = configured === 'postgres' || (configured === '' && !['development','test'].includes(String(process.env.NODE_ENV)));
+  this.usePg = usePg;
+  if (usePg) {
+        // Use Postgres via main Sequelize connection
+        // Initialize repositories backed by Postgres
+        const pgFormRepo: any = new PgFormIndexRepository(sequelize);
+        const pgComplianceRepo: any = new PgComplianceRulesRepository(sequelize);
+        const pgLegalRepo: any = new PgLegalRequirementsRepository(sequelize);
+        const pgDisclosureRepo: any = new PgDisclosureRulesRepository(sequelize);
 
-      // Initialize database operation classes
-      this._formIndexDb = new FormIndexDatabase(this._formIndexRepo);
-      this._complianceRulesDb = new ComplianceRulesDatabase(this._complianceRulesRepo);
-      this._legalRequirementsDb = new LegalRequirementsDatabase(this._legalRequirementsRepo);
-      this._disclosureMatrixDb = new DisclosureMatrixDatabase(this._disclosureRulesRepo);
+        // Adapters to match existing repository interface where used by operation classes
+        this._formIndexRepo = pgFormRepo as unknown as any;
+        this._complianceRulesRepo = pgComplianceRepo as unknown as any;
+        this._legalRequirementsRepo = pgLegalRepo as unknown as any;
+        this._disclosureRulesRepo = pgDisclosureRepo as unknown as any;
+
+        // Initialize operation classes with Postgres-backed repos
+        this._formIndexDb = new FormIndexDatabase(this._formIndexRepo as any);
+        this._complianceRulesDb = new ComplianceRulesDatabase(this._complianceRulesRepo as any);
+        this._legalRequirementsDb = new LegalRequirementsDatabase(this._legalRequirementsRepo as any);
+        this._disclosureMatrixDb = new DisclosureMatrixDatabase(this._disclosureRulesRepo as any);
+      } else {
+        // Default: SQLite local file
+        this.db = await realEstateDb.connect();
+        this.schema = new DatabaseSchema(this.db);
+        // Create tables and indexes
+        await this.schema.createTables();
+        // Initialize repositories
+        this._formIndexRepo = new FormIndexRepository(this.db);
+        this._complianceRulesRepo = new ComplianceRulesRepository(this.db);
+        this._legalRequirementsRepo = new LegalRequirementsRepository(this.db);
+        this._disclosureRulesRepo = new DisclosureRulesRepository(this.db);
+        // Initialize operation classes
+        this._formIndexDb = new FormIndexDatabase(this._formIndexRepo);
+        this._complianceRulesDb = new ComplianceRulesDatabase(this._complianceRulesRepo);
+        this._legalRequirementsDb = new LegalRequirementsDatabase(this._legalRequirementsRepo);
+        this._disclosureMatrixDb = new DisclosureMatrixDatabase(this._disclosureRulesRepo);
+      }
 
       console.log('Real Estate Tools Database Manager initialized successfully');
     } catch (error) {
@@ -69,6 +96,11 @@ export class DatabaseManager {
   }
 
   public async recreateSchema(): Promise<void> {
+    if (this.usePg) {
+      // Schema is managed via migrations in Postgres mode; nothing to do here.
+      console.log('Postgres mode: recreateSchema is managed by migrations; skipping.');
+      return;
+    }
     if (!this.schema) {
       throw new Error('Database Manager not initialized');
     }
@@ -78,7 +110,7 @@ export class DatabaseManager {
   }
 
   public async close(): Promise<void> {
-    if (this.db) {
+  if (this.db) {
       await realEstateDb.close();
       this.db = null;
       this.schema = null;
@@ -153,6 +185,9 @@ export class DatabaseManager {
 
   // Utility methods
   public async getDatabase(): Promise<Database<sqlite3.Database, sqlite3.Statement>> {
+    if (this.usePg) {
+      throw new Error('Not available in Postgres mode');
+    }
     if (!this.db) {
       throw new Error('Database Manager not initialized');
     }
@@ -160,13 +195,17 @@ export class DatabaseManager {
   }
 
   public async executeTransaction<T>(
-    callback: (db: Database<sqlite3.Database, sqlite3.Statement>) => Promise<T>
+    callback: (db: any) => Promise<T>
   ): Promise<T> {
-    if (!this.db) {
-      throw new Error('Database Manager not initialized');
+    if (this.usePg) {
+      // Execute without explicit tx binding; underlying repos perform atomic ops or we can wire a tx if needed later
+      return await callback(sequelize);
+    } else {
+      if (!this.db) {
+        throw new Error('Database Manager not initialized');
+      }
+      return await realEstateDb.executeTransaction(callback);
     }
-    
-    return await realEstateDb.executeTransaction(callback);
   }
 
   public async getStats(): Promise<{
@@ -185,6 +224,7 @@ export class DatabaseManager {
 
   public async clearAllData(): Promise<void> {
     await this.executeTransaction(async () => {
+      // Order matters due to FKs in aux tables; TRUNCATE ... CASCADE is used in Postgres repos
       await this.formIndexRepo.truncate();
       await this.complianceRulesRepo.truncate();
       await this.legalRequirementsRepo.truncate();
@@ -199,12 +239,16 @@ export class DatabaseManager {
     stats?: any;
   }> {
     try {
-      if (!this.db) {
-        return { status: 'unhealthy', message: 'Database not initialized' };
+      if (this.usePg) {
+        // Test Postgres connection
+        await sequelize.query('SELECT 1');
+      } else {
+        if (!this.db) {
+          return { status: 'unhealthy', message: 'Database not initialized' };
+        }
+        // Test SQLite connection
+        await this.db.get('SELECT 1');
       }
-
-      // Test database connection
-      await this.db.get('SELECT 1');
       
       // Get basic stats
       const stats = await this.getStats();

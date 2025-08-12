@@ -15,6 +15,7 @@ import rateLimitController from './controllers/rateLimitController';
 import emailTestController from './controllers/emailTestController';
 import assetController from './controllers/assetController';
 import { createHandler } from './utils/routeHandler';
+import documentProcessingService from './services/ai/rag/documentProcessingService';
 import documentRagIntegrationService from './services/ai/rag/documentRagIntegrationService-v2';
 import enterpriseDocumentsRouter from './routes/enterpriseDocuments';
 
@@ -367,6 +368,9 @@ export default function registerRoutes(): Router {
 					[USER_DOCUMENTS_SEARCH_TOOL.function.name]: { query: 'test', searchType: 'semantic', maxResults: 1 }
 				};
 
+				// Use a harmless synthetic user id so auth-required tools (user documents) return clean empty-success instead of auth errors
+				const healthCheckUserId = process.env.HEALTH_CHECK_USER_ID || 'health-check';
+
 				// Helper to execute a single tool with timeout
 				const runWithTimeout = async (fn: () => Promise<any>, ms = 4000) => {
 					return await Promise.race([
@@ -387,7 +391,7 @@ export default function registerRoutes(): Router {
 						// handlers.ts exports default; use default property from dynamic import
 						const { default: handleToolCalls } = await import('./services/ai/tools/handlers');
 						const toolCalls = [{ id: `health-${toolName}`, name: toolName, input: samples[toolName], type: 'tool_use' as const }];
-						const execResult = await runWithTimeout(() => handleToolCalls(toolCalls, [], '', {}, undefined), 4000);
+						const execResult = await runWithTimeout(() => handleToolCalls(toolCalls, [], '', {}, healthCheckUserId), 4000);
 						const first = execResult.toolResults?.[0];
 						if (first?.output) {
 							outputSnippet = first.output.substring(0, 200);
@@ -414,7 +418,19 @@ export default function registerRoutes(): Router {
 					totalLatencyMs: Date.now() - start,
 				};
 
-				res.json({ status: summary.errors === 0 && summary.timeouts === 0 ? 'healthy' : 'degraded', generatedAt: new Date().toISOString(), summary, results });
+				let llamaParse: any = null;
+				try {
+					llamaParse = documentProcessingService.llamaHealth();
+				} catch (e) {
+					llamaParse = { error: e instanceof Error ? e.message : 'Unable to load llamaHealth' };
+				}
+				res.json({
+					status: summary.errors === 0 && summary.timeouts === 0 ? 'healthy' : 'degraded',
+					generatedAt: new Date().toISOString(),
+					summary,
+					results,
+					llamaParse
+				});
 			} catch (err) {
 				res.status(500).json({ status: 'error', error: err instanceof Error ? err.message : 'Unknown error' });
 			}

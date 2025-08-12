@@ -15,6 +15,16 @@ export class DisclosureRulesRepository extends BaseRepository<DisclosureRule> {
         property_locations, property_features, required_disclosures,
         source, jurisdiction, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(rule_id) DO UPDATE SET
+        property_age_min = excluded.property_age_min,
+        property_age_max = excluded.property_age_max,
+        property_types = excluded.property_types,
+        property_locations = excluded.property_locations,
+        property_features = excluded.property_features,
+        required_disclosures = excluded.required_disclosures,
+        source = excluded.source,
+        jurisdiction = excluded.jurisdiction,
+        updated_at = excluded.updated_at
     `;
 
     const now = this.getCurrentTimestamp();
@@ -32,7 +42,7 @@ export class DisclosureRulesRepository extends BaseRepository<DisclosureRule> {
       now
     ];
 
-    await this.db.run(sql, values);
+  await this.db.run(sql, values);
     return { ...item, createdAt: now, updatedAt: now };
   }
 

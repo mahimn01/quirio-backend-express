@@ -667,7 +667,16 @@ class DocumentRagIntegrationServiceV2 {
 			throw new Error(`File not found: ${fileReference}`);
 		}
 
-		// Get file stream for processing
+			// Skip vectorization for Real Estate system docs when configured
+			if (documentType === 'system' && process.env.RE_SKIP_REAL_ESTATE_RAG === 'true') {
+				const docType = (document as any).documentType || '';
+				if (typeof docType === 'string' && docType.toLowerCase().includes('real_estate')) {
+					logger.info(`⏭️ Skipping RAG processing for real estate system doc ${documentId}`);
+					return;
+				}
+			}
+
+			// Get file stream for processing
 		const fileStream = await fileStorage.openReadStream(fileReference);
 		const tempPath = `/tmp/rag-processing-${documentId}-${Date.now()}.pdf`;
 		
@@ -800,7 +809,11 @@ class DocumentRagIntegrationServiceV2 {
 			const systemDocuments = await SystemDocument.findAll({
 				where: {
 					isRagEnabled: true,
-					isSystemDocument: true
+					isSystemDocument: true,
+					// Skip Real Estate tools system docs if configured
+					...(process.env.RE_SKIP_REAL_ESTATE_RAG === 'true' ? {
+						documentType: { [Op.notILike as any]: '%real_estate%'}
+					} : {})
 				},
 				limit: batchSize,
 				offset: offset,
