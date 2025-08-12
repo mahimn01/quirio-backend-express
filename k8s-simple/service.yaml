@@ -4,8 +4,7 @@ metadata:
   name: quirio-backend-service
   namespace: default
   annotations:
-    # Link to BackendConfig for WebSocket timeout configuration
-    cloud.google.com/backend-config: '{"default": "quirio-websocket-config"}'
+    # BackendConfig no longer needed - nginx-ingress handles WebSocket routing
 spec:
   selector:
     app: quirio-backend
@@ -14,9 +13,6 @@ spec:
     port: 80
     targetPort: 8080
     protocol: TCP
-  type: LoadBalancer
-  # CRITICAL: Session affinity ensures WebSocket connections stay with same pod
-  sessionAffinity: ClientIP
-  sessionAffinityConfig:
-    clientIP:
-      timeoutSeconds: 86400  # 24 hours - matches BackendConfig timeout
+  type: ClusterIP
+  # Session affinity now handled by nginx-ingress at application layer
+  sessionAffinity: None

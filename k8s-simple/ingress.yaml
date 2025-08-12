@@ -1,0 +1,65 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: quirio-backend-ingress
+  namespace: default
+  annotations:
+    # Use nginx-ingress controller
+    kubernetes.io/ingress.class: "nginx"
+    
+    # Google managed SSL certificate
+    networking.gke.io/managed-certificates: "quirio-ssl-cert"
+    
+    # WebSocket support annotations
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "86400"    # 24 hours
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "86400"    # 24 hours
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "60"    # 1 minute
+    
+    # Session affinity for WebSocket sticky sessions
+    nginx.ingress.kubernetes.io/affinity: "cookie"
+    nginx.ingress.kubernetes.io/affinity-mode: "persistent"
+    nginx.ingress.kubernetes.io/session-cookie-name: "quirio-backend-affinity"
+    nginx.ingress.kubernetes.io/session-cookie-expires: "86400"  # 24 hours
+    nginx.ingress.kubernetes.io/session-cookie-max-age: "86400"
+    nginx.ingress.kubernetes.io/session-cookie-path: "/"
+    
+    # WebSocket upgrade headers
+    nginx.ingress.kubernetes.io/configuration-snippet: |
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_set_header Connection "upgrade";
+      proxy_set_header Host $host;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      
+    # Enable CORS for cross-origin requests
+    nginx.ingress.kubernetes.io/enable-cors: "true"
+    nginx.ingress.kubernetes.io/cors-allow-origin: "https://quirio.io,https://www.quirio.io,https://quirio-git-optimizing-quirio.vercel.app,https://quirio.vercel.app"
+    nginx.ingress.kubernetes.io/cors-allow-methods: "GET,POST,PUT,DELETE,PATCH,OPTIONS"
+    nginx.ingress.kubernetes.io/cors-allow-headers: "Origin,X-Requested-With,Content-Type,Accept,Authorization,X-CSRF-Token,X-API-Key"
+    nginx.ingress.kubernetes.io/cors-allow-credentials: "true"
+    nginx.ingress.kubernetes.io/cors-max-age: "86400"
+    
+    # SSL and security
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    
+    # Request size limits
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    
+spec:
+  tls:
+  - hosts:
+    - server.quirio.io
+    # Google managed certificate will be automatically provisioned
+  rules:
+  - host: server.quirio.io
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: quirio-backend-service
+            port:
+              number: 80
