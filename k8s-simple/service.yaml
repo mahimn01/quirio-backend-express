@@ -10,4 +10,10 @@ spec:
   - name: http
     port: 80
     targetPort: 8080
+    protocol: TCP
   type: LoadBalancer
+  # CRITICAL: Session affinity ensures WebSocket connections stay with same pod
+  sessionAffinity: ClientIP
+  sessionAffinityConfig:
+    clientIP:
+      timeoutSeconds: 10800  # 3 hours - keeps connection sticky to same pod
