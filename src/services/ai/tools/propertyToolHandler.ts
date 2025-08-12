@@ -1807,6 +1807,26 @@ async function handlePropertyDataToolCall(
 				throw new Error(`Unsupported property data action: ${action}`);
 		} // End switch
 
+		// --- Final array normalization before building return payload ---
+		try {
+			// Coerce local properties variable to array defensively (in case any branch skipped ensureArray)
+			// This prevents runtime errors like `properties.map is not a function`.
+			if (!Array.isArray(properties)) {
+				logger.warn('[PropertyTool] properties variable not an array at end of switch; coercing with ensureArray');
+				properties = ensureArray(properties);
+				// Also normalize any structuredPayload that referenced the previous value
+				if (structuredPayload && structuredPayload.type === 'propertyList') {
+					(structuredPayload as any).properties = properties;
+				}
+			}
+			// Wrap all existing structuredPayload propertyList arrays with ensureArray (idempotent if already array)
+			if (structuredPayload && structuredPayload.type === 'propertyList') {
+				(structuredPayload as any).properties = ensureArray(structuredPayload.properties);
+			}
+		} catch (normErr) {
+			logger.error('[PropertyTool] Error during final properties normalization', normErr);
+		}
+
 		// --- Return structured result ---
 		// Final defensive normalization: ensure any downstream mutation didn't convert properties
 		try {
