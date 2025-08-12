@@ -58,8 +58,8 @@ export async function ensureRealEstateToolsInitialized(): Promise<RealEstateTool
       disclosureRulesCount: 0
     }));
 
-    const hasData = Object.values(preStats).some(v => v > 0);
-    if (hasData && initMode === 'if-empty') {
+    const hasAllData = preStats.formIndexCount > 0 && preStats.complianceRulesCount > 0 && preStats.legalRequirementsCount > 0 && preStats.disclosureRulesCount > 0;
+    if (hasAllData && initMode === 'if-empty') {
       status.formIndexCount = preStats.formIndexCount;
       status.complianceRulesCount = preStats.complianceRulesCount;
       status.legalRequirementsCount = preStats.legalRequirementsCount;
@@ -70,6 +70,9 @@ export async function ensureRealEstateToolsInitialized(): Promise<RealEstateTool
       status.lastInitTime = new Date().toISOString();
       logger.info('[RealEstateTools] Initialization skipped (data already present)');
       return getRealEstateToolsStatus();
+    }
+    if (!hasAllData && initMode === 'if-empty') {
+      logger.info('[RealEstateTools] Partial data detected (will rebuild). Counts before rebuild: ', preStats);
     }
 
     logger.info('[RealEstateTools] Starting data initialization (mode=' + initMode + ')');
