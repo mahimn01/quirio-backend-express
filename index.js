@@ -15,9 +15,7 @@ import './src/server';
 		const { DataInitializer } = await import('./src/services/real-estate-tools/scripts/initializeData');
 		const dbm = DatabaseManager.getInstance();
 		await dbm.initialize();
-		logger.info('[StartupRebuild] Clearing existing specialized data');
-		await dbm.clearAllData();
-		logger.info('[StartupRebuild] Running data initialization');
+		logger.info('[StartupRebuild] Running data initialization (conditional wipe inside initializer)');
 		const init = new DataInitializer();
 		const result = await init.initialize();
 		if (!result.success) {

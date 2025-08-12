@@ -69,6 +69,35 @@ class DataInitializer {
       // Load system documents
       const documents = await this.loadSystemDocuments();
       logger.info(`Loaded ${documents.length} system documents for processing`);
+      if (documents.length === 0) {
+        logger.warn('[DataInitializer] No system documents found. Skipping data wipe & rebuild to preserve existing specialized data.');
+        const safeCount = async (fn: () => Promise<number>) => { try { return await fn(); } catch { return 0; } };
+        const processedIndexes = {
+          formIndexes: await safeCount(() => databaseManager.formIndexRepo.count()),
+          complianceRules: await safeCount(() => databaseManager.complianceRulesRepo.count()),
+          legalRequirements: await safeCount(() => databaseManager.legalRequirementsRepo.count()),
+          disclosureRules: await safeCount(() => databaseManager.disclosureRulesRepo.count())
+        };
+        const processingTime = Date.now() - this.startTime;
+        const result: InitializationResult = {
+          success: true,
+          totalDocuments: 0,
+          processedIndexes,
+          validationResults: { passed: 0, failed: 0, warnings: 1 },
+          processingTime,
+          errors: this.errors
+        };
+        this.validationResults.push({
+          type: 'form',
+          id: 'no_system_documents',
+          status: 'warning',
+          message: 'Initialization skipped because no system documents were discovered. Existing data retained.'
+        });
+        this.logResults(result);
+        return result;
+      }
+      logger.info('Clearing existing specialized data before rebuild (documents present)...');
+      try { await databaseManager.clearAllData(); } catch (e) { logger.error('Failed clearing existing data before rebuild', e); }
 
       // Process documents and build indexes
       const processedIndexes = await this.processDocuments(documents);
@@ -129,11 +158,7 @@ class DataInitializer {
     try {
       logger.info('Initializing database...');
       await databaseManager.initialize();
-      
-      // Clear existing data to ensure clean initialization
-      logger.info('Clearing existing data...');
-      await databaseManager.clearAllData();
-      
+      // (Deferring data clearing until after confirming documents exist)
       logger.info('Database initialized successfully');
     } catch (error) {
       const errorMessage = `Database initialization failed: ${error instanceof Error ? error.message : 'Unknown error'}`;
