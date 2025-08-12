@@ -159,7 +159,7 @@ export class WebSocketStateManager {
   }
 
   /**
-   * Get sockets on current pod only
+   * Get sockets on current pod only (with validation)
    */
   async getLocalSockets(socketIds: string[]): Promise<string[]> {
     const localSockets: string[] = [];
@@ -175,6 +175,35 @@ export class WebSocketStateManager {
     }
 
     return localSockets;
+  }
+
+  /**
+   * Validate and clean up stale Redis entries for a room
+   */
+  async validateRoomSockets(roomId: string, activeSocketIds: string[]): Promise<void> {
+    const redisSocketIds = await this.redis.smembers(`ws:room:${roomId}`);
+    const staleSocketIds: string[] = [];
+    
+    for (const socketId of redisSocketIds) {
+      // Check if socket still exists in Redis state
+      const stateStr = await this.redis.hget('ws:sockets', socketId);
+      if (!stateStr) {
+        staleSocketIds.push(socketId);
+        continue;
+      }
+      
+      // Check if socket is on current pod but not in active list
+      const state: SocketState = JSON.parse(stateStr);
+      if (state.podId === this.podId && !activeSocketIds.includes(socketId)) {
+        staleSocketIds.push(socketId);
+      }
+    }
+    
+    // Clean up stale entries
+    if (staleSocketIds.length > 0) {
+      await Promise.all(staleSocketIds.map(socketId => this.unregisterSocket(socketId)));
+      logger.info(`[WS-STATE] Cleaned up ${staleSocketIds.length} stale sockets from room ${roomId}`);
+    }
   }
 
   /**

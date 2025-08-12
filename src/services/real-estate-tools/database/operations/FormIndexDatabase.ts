@@ -1,6 +1,8 @@
 import { FormIndexRepository } from '../repositories/FormIndexRepository';
 import { databaseManager } from '../DatabaseManager';
 import { FormIndex, FormQuery, FormResult } from '../../types';
+import { LRUCache } from '../../cache/LRUCache';
+import RealEstateMetrics from '../../metrics/RealEstateMetrics';
 
 /**
  * FormIndexDatabase - Optimized database operations for TREC Form Lookup Tool
@@ -12,6 +14,11 @@ export class FormIndexDatabase {
   private allFormsCache: { data: FormIndex[]; ts: number } | null = null;
   private byIdCache = new Map<string, { item: FormIndex; ts: number }>();
   private cacheTTLms = 30_000; // 30s TTL – small to keep data reasonably fresh
+  // New LRU caches for hot query patterns
+  private keywordCache = new LRUCache<string, FormIndex[]>({ max: 100, ttlMs: 30_000 });
+  private purposeCache = new LRUCache<string, FormIndex[]>({ max: 100, ttlMs: 30_000 });
+  private usageCache = new LRUCache<string, FormIndex[]>({ max: 100, ttlMs: 30_000 });
+  private comprehensiveCache = new LRUCache<string, FormIndex[]>({ max: 200, ttlMs: 30_000 });
 
   constructor(repository: FormIndexRepository) {
     this.repository = repository;
@@ -26,11 +33,17 @@ export class FormIndexDatabase {
     const mem = databaseManager.formMemoryIndex;
     if (mem) {
       const r = mem.getByNumber(formNumber);
-      if (r) return r;
+      if (r) {
+        RealEstateMetrics.increment('form_lookup.by_number.memory_hit');
+        RealEstateMetrics.recordLatency('form_lookup.by_number', Date.now() - startTime);
+        return r;
+      }
     }
     const key = formNumber.toUpperCase();
     const cached = this.byIdCache.get(key);
     if (cached && (Date.now() - cached.ts) < this.cacheTTLms) {
+      RealEstateMetrics.increment('form_lookup.by_number.cache_hit');
+      RealEstateMetrics.recordLatency('form_lookup.by_number', Date.now() - startTime);
       return cached.item;
     }
 
@@ -43,7 +56,9 @@ export class FormIndexDatabase {
       console.warn(`FormIndexDatabase.findByFormNumber exceeded target time: ${processingTime}ms`);
     }
     
-    return result;
+  RealEstateMetrics.increment('form_lookup.by_number.db_fallback');
+  RealEstateMetrics.recordLatency('form_lookup.by_number', Date.now() - startTime);
+  return result;
   }
 
   /**
@@ -56,8 +71,10 @@ export class FormIndexDatabase {
     let results: FormIndex[];
     if (mem) {
       results = mem.partialNumber(partialNumber);
+      RealEstateMetrics.increment('form_lookup.partial.memory_hit');
     } else {
       results = await this.repository.search({ formNumber: partialNumber.toUpperCase() });
+      RealEstateMetrics.increment('form_lookup.partial.db_fallback');
     }
     
     const processingTime = Date.now() - startTime;
@@ -65,7 +82,8 @@ export class FormIndexDatabase {
       console.warn(`FormIndexDatabase.findByPartialFormNumber exceeded target time: ${processingTime}ms`);
     }
     
-    return results;
+  RealEstateMetrics.recordLatency('form_lookup.partial', Date.now() - startTime);
+  return results;
   }
 
   /**
@@ -77,13 +95,18 @@ export class FormIndexDatabase {
     
     // Normalize keywords
     const normalizedKeywords = keywords.map(k => k.toLowerCase().trim());
+  const cacheKey = normalizedKeywords.sort().join('|');
+  const cached = this.keywordCache.get(cacheKey);
+  if (cached) { RealEstateMetrics.increment('form_lookup.keywords.cache_hit'); RealEstateMetrics.recordLatency('form_lookup.keywords', Date.now() - startTime); return cached; }
     
     const mem = databaseManager.formMemoryIndex;
     let results: FormIndex[];
     if (mem) {
       results = mem.searchByKeywords(normalizedKeywords);
+      RealEstateMetrics.increment('form_lookup.keywords.memory_hit');
     } else {
       results = await this.repository.findByKeywords(normalizedKeywords);
+      RealEstateMetrics.increment('form_lookup.keywords.db_fallback');
     }
     
     // Rank results by keyword match count
@@ -94,7 +117,10 @@ export class FormIndexDatabase {
       console.warn(`FormIndexDatabase.findByKeywords exceeded target time: ${processingTime}ms`);
     }
     
-    return rankedResults;
+  this.keywordCache.set(cacheKey, rankedResults);
+  RealEstateMetrics.increment('form_lookup.keywords.miss');
+  RealEstateMetrics.recordLatency('form_lookup.keywords', Date.now() - startTime);
+  return rankedResults;
   }
 
   /**
@@ -104,11 +130,16 @@ export class FormIndexDatabase {
   public async findByPurpose(keywords: string[]): Promise<FormIndex[]> {
     const startTime = Date.now();
     const mem = databaseManager.formMemoryIndex;
+  const cacheKey = keywords.map(k => k.toLowerCase().trim()).sort().join('|');
+  const cached = this.purposeCache.get(cacheKey);
+  if (cached) { RealEstateMetrics.increment('form_lookup.purpose.cache_hit'); RealEstateMetrics.recordLatency('form_lookup.purpose', Date.now() - startTime); return cached; }
     let results: FormIndex[];
     if (mem) {
       results = mem.searchPurpose(keywords);
+      RealEstateMetrics.increment('form_lookup.purpose.memory_hit');
     } else {
       results = await this.repository.search({ purpose: keywords.join(' ').toLowerCase() });
+      RealEstateMetrics.increment('form_lookup.purpose.db_fallback');
     }
     
     const processingTime = Date.now() - startTime;
@@ -116,7 +147,10 @@ export class FormIndexDatabase {
       console.warn(`FormIndexDatabase.findByPurpose exceeded target time: ${processingTime}ms`);
     }
     
-    return results;
+  this.purposeCache.set(cacheKey, results);
+  RealEstateMetrics.increment('form_lookup.purpose.miss');
+  RealEstateMetrics.recordLatency('form_lookup.purpose', Date.now() - startTime);
+  return results;
   }
 
   /**
@@ -127,13 +161,18 @@ export class FormIndexDatabase {
     const startTime = Date.now();
     
     const normalizedUsage = usageCategories.map(u => u.toLowerCase().trim());
+  const cacheKey = normalizedUsage.sort().join('|');
+  const cached = this.usageCache.get(cacheKey);
+  if (cached) { RealEstateMetrics.increment('form_lookup.usage.cache_hit'); RealEstateMetrics.recordLatency('form_lookup.usage', Date.now() - startTime); return cached; }
     
     const mem = databaseManager.formMemoryIndex;
     let results: FormIndex[];
     if (mem) {
       results = mem.searchUsage(normalizedUsage);
+      RealEstateMetrics.increment('form_lookup.usage.memory_hit');
     } else {
       results = await this.repository.search({ usedFor: normalizedUsage });
+      RealEstateMetrics.increment('form_lookup.usage.db_fallback');
     }
     
     const processingTime = Date.now() - startTime;
@@ -141,7 +180,10 @@ export class FormIndexDatabase {
       console.warn(`FormIndexDatabase.findByUsage exceeded target time: ${processingTime}ms`);
     }
     
-    return results;
+  this.usageCache.set(cacheKey, results);
+  RealEstateMetrics.increment('form_lookup.usage.miss');
+  RealEstateMetrics.recordLatency('form_lookup.usage', Date.now() - startTime);
+  return results;
   }
 
   /**
@@ -193,6 +235,9 @@ export class FormIndexDatabase {
    */
   public async comprehensiveSearch(query: FormQuery): Promise<FormIndex[]> {
     const startTime = Date.now();
+  const cacheKey = JSON.stringify({ f: [...query.formNumbers].sort(), k: [...query.keywords].sort() });
+  const cached = this.comprehensiveCache.get(cacheKey);
+  if (cached) { RealEstateMetrics.increment('form_lookup.comprehensive.cache_hit'); RealEstateMetrics.recordLatency('form_lookup.comprehensive', Date.now() - startTime); return cached; }
     
     const results: FormIndex[] = [];
     
@@ -227,7 +272,10 @@ export class FormIndexDatabase {
       console.warn(`FormIndexDatabase.comprehensiveSearch exceeded target time: ${processingTime}ms`);
     }
     
-    return rankedResults;
+  this.comprehensiveCache.set(cacheKey, rankedResults);
+  RealEstateMetrics.increment('form_lookup.comprehensive.miss');
+  RealEstateMetrics.recordLatency('form_lookup.comprehensive', Date.now() - startTime);
+  return rankedResults;
   }
 
   /**
@@ -399,6 +447,10 @@ export class FormIndexDatabase {
   public invalidateCache(): void {
     this.allFormsCache = null;
     this.byIdCache.clear();
+  this.keywordCache.clear();
+  this.purposeCache.clear();
+  this.usageCache.clear();
+  this.comprehensiveCache.clear();
   }
 
   private rankSearchResults(forms: FormIndex[], query: FormQuery): FormIndex[] {

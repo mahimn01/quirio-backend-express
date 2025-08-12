@@ -524,10 +524,13 @@ class WebSocketService {
 				logger.info(
 					`[SOCKET] User ${userId} disconnected from WebSocket. Socket: ${socketId}, Reason: ${reason}`,
 				);
-				// Unregister from Redis state manager
-				wsStateManager.unregisterSocket(socketId).catch(error => {
+				// Immediate Redis cleanup to prevent state drift
+				wsStateManager.unregisterSocket(socketId).then(() => {
+					logger.debug(`[SOCKET] Successfully unregistered socket ${socketId} from Redis`);
+				}).catch(error => {
 					logger.error(`[SOCKET] Failed to unregister socket from Redis: ${error.message}`);
 				});
+				
 				this.cleanupSocket(userId, socket.id);
 				logger.debug(
 					`[SOCKET] Cleanup completed for socket ${socketId}, user ${userId}`,
@@ -535,7 +538,24 @@ class WebSocketService {
 			});
 		});
 
+		// Start periodic Redis state cleanup
+		this.startPeriodicCleanup();
+
 		logger.info('[SOCKET] WebSocket service fully initialized and ready');
+	}
+
+	/**
+	 * Start periodic cleanup of stale Redis state
+	 */
+	private startPeriodicCleanup(): void {
+		setInterval(async () => {
+			try {
+				await wsStateManager.cleanupStaleConnections(300000); // 5 minutes
+				logger.debug('[SOCKET] Periodic Redis state cleanup completed');
+			} catch (error) {
+				logger.error(`[SOCKET] Periodic cleanup failed: ${error}`);
+			}
+		}, 60000); // Run every minute
 	}
 
 	/**
@@ -967,18 +987,26 @@ class WebSocketService {
 			// Get all sockets in this chat room from Redis (across all pods)
 			const roomSockets = await wsStateManager.getRoomSockets(`chat:${chatId}`);
 			
+			// Get currently active local sockets for validation
+			const activeLocalSocketIds = Array.from(this.io.sockets.sockets.keys());
+			
+			// Validate and clean up stale Redis entries
+			await wsStateManager.validateRoomSockets(`chat:${chatId}`, activeLocalSocketIds);
+			
 			// Filter for sockets on current pod and emit to them
 			let localEmissions = 0;
+			let validatedSockets = 0;
 			for (const socketState of roomSockets) {
 				const socket = this.io.sockets.sockets.get(socketState.socketId);
 				if (socket) {
 					socket.emit(event, data);
 					localEmissions++;
 				}
+				validatedSockets++;
 			}
 
 			logger.info(
-				`[SOCKET] Event ${event} sent to chat ${chatId} (${localEmissions} local sockets, ${roomSockets.length} total across all pods)`,
+				`[SOCKET] Event ${event} sent to chat ${chatId} (${localEmissions} local sockets, ${roomSockets.length} total across all pods, ${validatedSockets} validated)`,
 			);
 		} catch (error) {
 			logger.error(`[SOCKET] Failed to emit to chat ${chatId} via Redis: ${error}. Falling back to local emit.`);

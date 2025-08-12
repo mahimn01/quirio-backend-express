@@ -104,15 +104,7 @@ export class DatabaseManager {
           }
         }
         // Build memory index if enabled
-        if (process.env.REAL_ESTATE_TOOLS_MEMORY_INDEX === '1') {
-          try {
-            const forms = await this._formIndexRepo.findAll();
-            this.memoryIndex = createFormIndexMemoryIndex(forms as any);
-            console.log(`[RealEstateTools:init] Memory form index built with ${forms.length} forms`);
-          } catch (e) {
-            console.warn('[RealEstateTools:init] Memory index build failed:', e);
-          }
-        }
+  await this.maybeBuildMemoryIndex();
       } else {
         // Default: SQLite local file
         this.db = await realEstateDb.connect();
@@ -129,15 +121,7 @@ export class DatabaseManager {
         this._complianceRulesDb = new ComplianceRulesDatabase(this._complianceRulesRepo);
         this._legalRequirementsDb = new LegalRequirementsDatabase(this._legalRequirementsRepo);
         this._disclosureMatrixDb = new DisclosureMatrixDatabase(this._disclosureRulesRepo);
-        if (process.env.REAL_ESTATE_TOOLS_MEMORY_INDEX === '1') {
-          try {
-            const forms = await this._formIndexRepo.findAll();
-            this.memoryIndex = createFormIndexMemoryIndex(forms as any);
-            console.log(`[RealEstateTools:init] Memory form index built with ${forms.length} forms`);
-          } catch (e) {
-            console.warn('[RealEstateTools:init] Memory index build failed:', e);
-          }
-        }
+  await this.maybeBuildMemoryIndex();
       }
 
         const initTime = Date.now() - initStart;
@@ -158,6 +142,18 @@ export class DatabaseManager {
 
   public get formMemoryIndex(): FormIndexMemoryIndex | null {
     return this.memoryIndex;
+  }
+
+  private async maybeBuildMemoryIndex(): Promise<void> {
+    if (process.env.REAL_ESTATE_TOOLS_MEMORY_INDEX !== '1') return;
+    if (!this._formIndexRepo) return; // should not happen if initialize logic ran
+    try {
+      const forms = await this._formIndexRepo!.findAll();
+      this.memoryIndex = createFormIndexMemoryIndex(forms as any);
+      console.log(`[RealEstateTools:init] Memory form index built with ${forms.length} forms`);
+    } catch (e) {
+      console.warn('[RealEstateTools:init] Memory index build failed:', e);
+    }
   }
 
   public async recreateSchema(): Promise<void> {
