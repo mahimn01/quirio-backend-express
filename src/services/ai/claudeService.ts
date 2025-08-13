@@ -17,6 +17,9 @@ import { aiRateLimiter, RateLimitError } from './aiRateLimiter';
 import { circuitBreakerManager, CIRCUIT_BREAKER_CONFIGS } from '../circuitBreaker';
 import { promptCacheManager } from './claude/promptCacheManager';
 import { estimateMessagesTokens, trimConversation } from './claude/tokenEstimator';
+
+// Global noop utility for default callbacks
+const NOOP = () => { /* intentional noop */ };
 import { decideModel } from './claude/modelRouter';
 import { aiMetricsCollector } from './aiMetricsCollector';
 
@@ -1974,8 +1977,7 @@ export class ClaudeService {
 		}
 	}
 
-/** Shared no-op callback */
-const noop = () => { /* intentional noop */ };
+// (removed inline noop; using global NOOP)
 
 	/**
 	 * Determines if extended thinking should be used for the given query
@@ -2130,8 +2132,8 @@ const noop = () => { /* intentional noop */ };
 		options: StreamingOptions = {},
 	): Promise<ClaudeResponse> {
 		const {
-			onStart = noop,
-			onChunk = noop,
+			onStart = NOOP,
+			onChunk = NOOP,
 			onContentBlock = (contentBlock: any) => {
 				// Track positions for tool use blocks
 				if (contentBlock.type === 'tool_use') {
@@ -2179,11 +2181,11 @@ const noop = () => { /* intentional noop */ };
 				}
 			},
 
-			onToolCallUpdate = noop,
-			onToolCallComplete = noop,
-			onComplete = noop,
-			onError = noop,
-			onThinkingProgress = noop, // Callback for thinking progress
+			onToolCallUpdate = NOOP,
+			onToolCallComplete = NOOP,
+			onComplete = NOOP,
+			onError = NOOP,
+			onThinkingProgress = NOOP, // Callback for thinking progress
 			onThinkingChunk = (chunk, fullThinking, signature) => {
 				logger.debug(`[${requestId}] Received thinking chunk${signature ? ' with signature' : ''}. Chunk length: ${chunk.length}`);
 				const thinkingContentBuffer = fullThinking; // Keep track of full thinking content
@@ -2391,11 +2393,12 @@ const noop = () => { /* intentional noop */ };
 				try {
 					// 1. Decide model (simple vs complex) only on first retry attempt
 					if (retries === 0) {
+						const userLastMessage = Array.isArray(params.messages) ? params.messages[params.messages.length - 1] : undefined;
+						const userQueryText = typeof userLastMessage?.content === 'string' ? userLastMessage.content : (Array.isArray(userLastMessage?.content) ? userLastMessage.content.map((c:any)=>c.text||'').join(' ') : '');
 						const routing = decideModel({
-							intent: intentData?.intent,
-							messageCount: params.messages?.length || 0,
-							toolCount: params.tools?.length || 0,
-							maxTokens: params.max_tokens,
+							userQuery: userQueryText,
+							hasTools: (params.tools?.length || 0) > 0,
+							enableExtendedThinking: !!enableExtendedThinking
 						});
 						if (routing.model && routing.model !== params.model) {
 							logger.info(`[${requestId}] Routing model override ${params.model} -> ${routing.model} (${routing.reason})`);
@@ -2407,41 +2410,47 @@ const noop = () => { /* intentional noop */ };
 
 					// 2. Prompt cache segment tagging (system + tool schemas) if not already processed
 					if (params.tools && Array.isArray(params.tools) && params.tools.length > 0) {
-						promptCacheManager.resetEphemeral();
-						// Persistent segment: tool schemas hash combined
-						const toolSchemaStrings = params.tools.map(t => JSON.stringify(t)).join('\n');
-						const toolSegment = promptCacheManager.addPersistentSegment('tool_schemas', toolSchemaStrings);
-						// Mark each tool with cache_control if not present
-						params.tools = params.tools.map(t => ({
-							...t,
-							cache_control: t.cache_control || { type: 'ephemeral' } // tools are dynamic; treat as ephemeral but hashed above for metrics
-						}));
-						logger.debug(`[${requestId}] Tool schemas segment hash=${toolSegment.hash.substring(0,8)} size=${toolSegment.length}`);
-						cacheSegments.push({ name: toolSegment.name, hash: toolSegment.hash, length: toolSegment.length });
-
-						// Tool schema stubbing: if unchanged from last call for this thread, replace large fields with stub
 						try {
-							const threadId = (params as any).thread_id || (params as any).chat_id || 'global';
-							const previousHash = ClaudeService.lastToolSchemaHashPerThread.get(threadId);
-							if (previousHash && previousHash === toolSegment.hash) {
-								const ORIGINAL_TOTAL = params.tools.reduce((sum: number, t: any) => sum + JSON.stringify(t).length, 0);
-								originalToolBytes = ORIGINAL_TOTAL;
-								params.tools = params.tools.map((t: any) => ({
-									name: t.name,
-									// Provide only minimal description instructing model to rely on cached schema
-									description: `Same schema as previously sent (hash=${toolSegment.hash.substring(0,8)}). Use arguments per prior definition.`,
-									input_schema: { type: 'object', properties: {}, additionalProperties: true }, // allow flexibility
-									cache_control: { type: 'persistent' }
+							const toolSchemaStrings = params.tools.map(t => JSON.stringify(t)).join('\n');
+							const prepared = promptCacheManager.prepareSegments([
+								{ id: 'tool_schemas', content: toolSchemaStrings, ttlMs: 60 * 60 * 1000 }
+							]);
+							const toolSegment = prepared.find(p => p.id === 'tool_schemas');
+							if (toolSegment) {
+								logger.debug(`[${requestId}] Tool schemas segment hash=${toolSegment.hash.substring(0,8)} size=${toolSchemaStrings.length}`);
+								cacheSegments.push({ name: toolSegment.id, hash: toolSegment.hash, length: toolSchemaStrings.length });
+								// Mark each tool with cache_control if not present
+								params.tools = params.tools.map(t => ({
+									...t,
+									cache_control: t.cache_control || toolSegment.cache_control
 								}));
-								const STUB_TOTAL = params.tools.reduce((sum: number, t: any) => sum + JSON.stringify(t).length, 0);
-								stubToolBytes = STUB_TOTAL;
-								stubApplied = true;
-								logger.info(`[${requestId}] Tool schema stubbing applied (prev hash match). Size ${ORIGINAL_TOTAL} -> ${STUB_TOTAL}`);
-							} else {
-								ClaudeService.lastToolSchemaHashPerThread.set(threadId, toolSegment.hash);
+
+								// Tool schema stubbing (hash compare)
+								try {
+									const threadId = (params as any).thread_id || (params as any).chat_id || 'global';
+									const previousHash = ClaudeService.lastToolSchemaHashPerThread.get(threadId);
+									if (previousHash && previousHash === toolSegment.hash) {
+										const ORIGINAL_TOTAL = params.tools.reduce((sum: number, t: any) => sum + JSON.stringify(t).length, 0);
+										originalToolBytes = ORIGINAL_TOTAL;
+										params.tools = params.tools.map((t: any) => ({
+											name: t.name,
+											description: `Same schema as previously sent (hash=${toolSegment.hash.substring(0,8)}). Use arguments per prior definition.`,
+											input_schema: { type: 'object', properties: {}, additionalProperties: true },
+											cache_control: { type: 'persistent' }
+										}));
+										const STUB_TOTAL = params.tools.reduce((sum: number, t: any) => sum + JSON.stringify(t).length, 0);
+										stubToolBytes = STUB_TOTAL;
+										stubApplied = true;
+										logger.info(`[${requestId}] Tool schema stubbing applied (prev hash match). Size ${ORIGINAL_TOTAL} -> ${STUB_TOTAL}`);
+									} else {
+										ClaudeService.lastToolSchemaHashPerThread.set(threadId, toolSegment.hash);
+									}
+								} catch (stubErr) {
+									logger.warn(`[${requestId}] Tool schema stubbing failed:`, stubErr);
+								}
 							}
-						} catch (stubErr) {
-							logger.warn(`[${requestId}] Tool schema stubbing failed:`, stubErr);
+						} catch (cacheErr) {
+							logger.warn(`[${requestId}] Prompt cache preparation failed`, cacheErr);
 						}
 					}
 
@@ -2452,27 +2461,29 @@ const noop = () => { /* intentional noop */ };
 						if (originalTokenEstimate > maxContextBudget) {
 							// Keep a copy before trim for summarization
 							const preTrimMessages = [...params.messages];
-							const { trimmedMessages, removedCount } = trimConversation(params.messages, { maxTokens: maxContextBudget, preserveSystem: true });
-							logger.warn(`[${requestId}] Trimmed conversation messages due to token estimate ${originalTokenEstimate} > ${maxContextBudget}. Removed ${removedCount} older turns.`);
-							params.messages = trimmedMessages;
-							messagesRemoved = removedCount;
-							trimmedTokenEstimate = estimateMessagesTokens(params.messages);
-
-							// Create lightweight inline summary of removed context (avoid extra API call)
-							try {
-								const removed = preTrimMessages.slice(0, removedCount).filter(m => m.role !== 'system');
-								if (removed.length) {
-									const summaryPieces = removed.slice(-10).map((m: any) => {
-										const content = typeof m.content === 'string' ? m.content : (Array.isArray(m.content) ? m.content.map((c:any)=>c.text||'').join(' ') : JSON.stringify(m.content));
-										return `${m.role === 'user' ? 'User' : 'Assistant'}: ${content.substring(0,160).replace(/\s+/g,' ').trim()}`;
-									});
-									const syntheticSummary = `Previous ${removed.length} turns summarized (trimmed for context budget):\n` + summaryPieces.join('\n');
-									params.messages.unshift({ role: 'system', content: syntheticSummary, synthetic: true });
-									trimmedTokenEstimate = estimateMessagesTokens(params.messages);
-									logger.info(`[${requestId}] Injected synthetic summary for trimmed turns (len=${syntheticSummary.length}).`);
+							// Reserve 4000 tokens for output/thinking headroom
+							const { messages: trimmed, decision } = trimConversation(params.messages, { maxInputTokens: maxContextBudget, reserveForOutput: 4000 });
+							if (decision.removedMessages > 0) {
+								logger.warn(`[${requestId}] Trimmed conversation messages due to token estimate ${originalTokenEstimate} > ${maxContextBudget}. Removed ${decision.removedMessages} older turns.`);
+								params.messages = trimmed;
+								messagesRemoved = decision.removedMessages;
+								trimmedTokenEstimate = decision.trimmedTokens;
+								// Create lightweight inline summary of removed context (avoid extra API call)
+								try {
+									const removed = preTrimMessages.slice(0, decision.removedMessages).filter(m => m.role !== 'system');
+									if (removed.length) {
+										const summaryPieces = removed.slice(-10).map((m: any) => {
+											const content = typeof m.content === 'string' ? m.content : (Array.isArray(m.content) ? m.content.map((c:any)=>c.text||'').join(' ') : JSON.stringify(m.content));
+											return `${m.role === 'user' ? 'User' : 'Assistant'}: ${content.substring(0,160).replace(/\s+/g,' ').trim()}`;
+										});
+										const syntheticSummary = `Previous ${removed.length} turns summarized (trimmed for context budget):\n` + summaryPieces.join('\n');
+										params.messages.unshift({ role: 'system', content: syntheticSummary, synthetic: true });
+										trimmedTokenEstimate = estimateMessagesTokens(params.messages);
+										logger.info(`[${requestId}] Injected synthetic summary for trimmed turns (len=${syntheticSummary.length}).`);
+									}
+								} catch (sumErr) {
+									logger.error(`[${requestId}] Failed to build synthetic trimmed summary:`, sumErr);
 								}
-							} catch (sumErr) {
-								logger.error(`[${requestId}] Failed to build synthetic trimmed summary:`, sumErr);
 							}
 						}
 					}
@@ -2534,6 +2545,8 @@ const noop = () => { /* intentional noop */ };
 
 				// Ensure streaming is enabled and all parameters are properly formatted AFTER preflight modifications
 				const streamParams = { ...params, stream: true };
+				// Define currentTimeout (was previously referenced without definition)
+				const currentTimeout = calculatedTimeout;
 
 				// Call onStart callback
 				onStart();

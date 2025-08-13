@@ -402,7 +402,7 @@ export class responseGeneratorService {
 			const allTools = getAllTools();
 			const claudeToolsAll = claudeService.convertToolsToClaudeFormat(allTools);
 			// TOOL / RAG GATING HEURISTICS (P1)
-			const intentLabel = intentData?.intent?.toLowerCase() || '';
+				const intentLabel = intentData?.primaryIntent?.toLowerCase() || '';
 			const queryLower = userQuery.toLowerCase();
 			const NEEDS_RAG_KEYWORDS = ['market', 'price', 'valuation', 'comparable', 'comp', 'school', 'neighborhood', 'crime', 'tax', 'trend'];
 			const wantsRag = NEEDS_RAG_KEYWORDS.some(k => queryLower.includes(k));
@@ -741,24 +741,23 @@ export class responseGeneratorService {
 						finalUiControlCommands = uiControlCommands;
 
 					// Dynamic tool gating feedback: track tools that produced no content/results
-					try {
-						const ineffectiveTools = new Set<string>();
-						for (const tr of toolResults) {
-							const outputStr = typeof tr.output === 'string' ? tr.output : JSON.stringify(tr.output || {});
-							if (!outputStr || outputStr === '{}' || outputStr.length < 5) {
-								ineffectiveTools.add(tr.tool_call_id?.split(':')[0] || tr.toolName || tr.name || 'unknown');
+						try {
+							const ineffectiveTools = new Set<string>();
+							for (const tr of toolResults) {
+								const outputStr = typeof tr.output === 'string' ? tr.output : JSON.stringify(tr.output || {});
+								if (!outputStr || outputStr === '{}' || outputStr.length < 5) {
+									ineffectiveTools.add(tr.tool_call_id?.split(':')[0] || 'unknown');
+								}
 							}
+							if (ineffectiveTools.size) {
+								const reqTrack = this.activeRequests.get(finalRequestId);
+								(reqTrack as any).ineffectiveTools = Array.from(new Set([...(reqTrack as any)?.ineffectiveTools || [], ...ineffectiveTools]));
+								this.activeRequests.set(finalRequestId, reqTrack as any);
+								logger.info(`[${requestId}] Marked potentially ineffective tools: ${Array.from(ineffectiveTools).join(', ')}`);
+							}
+						} catch (toolFeedbackErr) {
+							logger.warn(`[${requestId}] Tool feedback collection failed`, toolFeedbackErr);
 						}
-						if (ineffectiveTools.size) {
-							// Store on request tracking for subsequent iteration pruning
-							const reqTrack = this.activeRequests.get(finalRequestId);
-							(reqTrack as any).ineffectiveTools = Array.from(new Set([...(reqTrack as any)?.ineffectiveTools || [], ...ineffectiveTools]));
-							this.activeRequests.set(finalRequestId, reqTrack as any);
-							logger.info(`[${requestId}] Marked potentially ineffective tools: ${Array.from(ineffectiveTools).join(', ')}`);
-						}
-					} catch (toolFeedbackErr) {
-						logger.warn(`[${requestId}] Tool feedback collection failed`, toolFeedbackErr);
-					}
 
 					// **ENTERPRISE FIX: ITERATION-LEVEL PROPERTY PERSISTENCE**
 					// Save properties immediately after each iteration that produces them
