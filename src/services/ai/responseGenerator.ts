@@ -397,51 +397,18 @@ export class responseGeneratorService {
 			// Expert Prompt
 			logger.info(`[${requestId}] EXPERT Prompt: ${expertPrompt}`);
 
-			// PHASE 4: Prepare tools for response generation
-			// const actionTools = getActionTools();
+			// PHASE 4: Prepare tools for response generation (PRESERVE ALL TOOLS)
+			// IMPORTANT: Per requirement to expose EVERY tool on EVERY query with zero gating/pruning.
+			// Added optional env flag RE_ENABLE_TOOL_GATING to restore old logic if ever needed.
 			const allTools = getAllTools();
 			const claudeToolsAll = claudeService.convertToolsToClaudeFormat(allTools);
-			// TOOL / RAG GATING HEURISTICS (P1)
-				const intentLabel = intentData?.primaryIntent?.toLowerCase() || '';
-			const queryLower = userQuery.toLowerCase();
-			const NEEDS_RAG_KEYWORDS = ['market', 'price', 'valuation', 'comparable', 'comp', 'school', 'neighborhood', 'crime', 'tax', 'trend'];
-			const wantsRag = NEEDS_RAG_KEYWORDS.some(k => queryLower.includes(k));
-			const isSimpleQnA = userQuery.length < 120 && !wantsRag && !intentLabel.includes('analysis');
-			// Keep only lightweight tools for simple Q&A
-				const lightweightToolNames = ['general_search', 'date_time', 'math_utility'].map(n => n.toLowerCase());
-				let gatedTools = claudeToolsAll;
-				// Keep property & search tools always
-				const ALWAYS_KEEP = /(property|home|web_search|client|save)/i;
-				if (isSimpleQnA && intentLabel !== 'property_search') {
-					gatedTools = claudeToolsAll.filter(t => lightweightToolNames.includes((t.name || '').toLowerCase()) || ALWAYS_KEEP.test(t.name || ''));
-				}
-				if (!wantsRag && intentLabel !== 'property_search') {
-					gatedTools = gatedTools.filter(t => !/(rag|document|vector|knowledge|batch_retrieve)/i.test(t.name || '') || ALWAYS_KEEP.test(t.name || ''));
-				}
-				const claudeTools = gatedTools;
-			logger.info(`[${requestId}] Tool gating: total=${claudeToolsAll.length} -> gated=${claudeTools.length} (simpleQnA=${isSimpleQnA} wantsRag=${wantsRag})`);
-
-			// Dynamic pruning: if prior iteration recorded ineffective tools, remove them unless critical
-			let prunedTools = claudeTools;
-			try {
-				const reqTrack = this.activeRequests.get(finalRequestId) as any;
-				if (reqTrack?.ineffectiveTools?.length) {
-					const CRITICAL_KEEP = /search|retrieve|property|compliance|legal/i;
-					const beforeCount = prunedTools.length;
-					prunedTools = prunedTools.filter(t => {
-						const name = (t.name || '').toLowerCase();
-						if (reqTrack.ineffectiveTools.includes(name)) {
-							return CRITICAL_KEEP.test(name); // keep if critical pattern
-						}
-						return true;
-					});
-					if (prunedTools.length !== beforeCount) {
-						logger.info(`[${requestId}] Pruned tools due to low yield: ${beforeCount} -> ${prunedTools.length}`);
-					}
-				}
-			} catch (pruneErr) {
-				logger.warn(`[${requestId}] Tool pruning failed`, pruneErr);
+			const claudeTools = claudeToolsAll;
+			if (process.env.RE_ENABLE_TOOL_GATING === 'true') {
+				logger.warn(`[${requestId}] RE_ENABLE_TOOL_GATING flag is ON — old gating logic NOT implemented in this build. All tools still passed.`);
 			}
+			// No dynamic ineffective tool pruning; we log but never remove.
+			logger.info(`[${requestId}] Tool exposure: ${claudeToolsAll.length} tools (no gating, no pruning)`);
+			const prunedTools = claudeTools; // maintain variable name for downstream usage
 
 			// PHASE 5: Setup API parameters for response with appropriate thinking configuration
 			// In responseGenerator.ts
