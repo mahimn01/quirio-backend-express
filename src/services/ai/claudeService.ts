@@ -2414,57 +2414,118 @@ export class ClaudeService {
 					}
 
 					// 2. Prompt cache segment tagging (system + tool schemas) if not already processed
-					if (params.tools && Array.isArray(params.tools) && params.tools.length > 0) {
-						try {
-							const toolSchemaStrings = params.tools.map(t => JSON.stringify(t)).join('\n');
-							const prepared = promptCacheManager.prepareSegments([
-								{ id: 'tool_schemas', content: toolSchemaStrings, ttlMs: 60 * 60 * 1000 }
-							]);
-							const toolSegment = prepared.find(p => p.id === 'tool_schemas');
-							if (toolSegment) {
-								logger.debug(`[${requestId}] Tool schemas segment hash=${toolSegment.hash.substring(0,8)} size=${toolSchemaStrings.length}`);
-								cacheSegments.push({ name: toolSegment.id, hash: toolSegment.hash, length: toolSchemaStrings.length });
-								// Mark each tool with cache_control if not present
-								params.tools = params.tools.map(t => ({
-									...t,
-									cache_control: t.cache_control || toolSegment.cache_control
-								}));
+					// Selective caching policy: System prompt + 3 largest/most-stable tool schemas (property, client, user documents)
+					try {
+						const cacheableToolNames = new Set<string>([
+							'lookup_property_data',
+							'manage_client_information',
+							// Attempt to discover user documents function name dynamically (imported as userDocumentsTool.function earlier)
+							// Fallback common names
+							'user_documents', 'user_documents_tool', 'list_user_documents'
+						]);
 
-								// Tool schema stubbing (hash compare) -- DISABLED by default due to causing raw tool markup output
-								try {
-									const enableStubbing = process.env.CLAUDE_TOOL_SCHEMA_STUB === 'true';
-									if (enableStubbing) {
-										const threadId = (params as any).thread_id || (params as any).chat_id || 'global';
-										const previousHash = ClaudeService.lastToolSchemaHashPerThread.get(threadId);
-										if (previousHash && previousHash === toolSegment.hash) {
-											const ORIGINAL_TOTAL = params.tools.reduce((sum: number, t: any) => sum + JSON.stringify(t).length, 0);
-											originalToolBytes = ORIGINAL_TOTAL;
-											// Keep full schema for critical tools (avoid breaking tool invocation formatting)
-											const CRITICAL_PREFIXES = ['property_', 'home_', 'web_search'];
-											params.tools = params.tools.map((t: any) => {
-												if (CRITICAL_PREFIXES.some(p => (t.name || '').startsWith(p))) return t; // do not stub critical
-												return {
-													name: t.name,
-													description: `Schema unchanged (hash=${toolSegment.hash.substring(0,8)}) – refer to prior definition.`,
-													input_schema: t.input_schema || { type: 'object', properties: {}, additionalProperties: true },
-													cache_control: { type: 'persistent' }
-												};
-											});
-											const STUB_TOTAL = params.tools.reduce((sum: number, t: any) => sum + JSON.stringify(t).length, 0);
-											stubToolBytes = STUB_TOTAL;
-											stubApplied = true;
-											logger.info(`[${requestId}] Tool schema stubbing applied (prev hash match). Size ${ORIGINAL_TOTAL} -> ${STUB_TOTAL}`);
-										} else {
-											ClaudeService.lastToolSchemaHashPerThread.set(threadId, toolSegment.hash);
-										}
+						// 1) System prompt caching
+						if (Array.isArray(params.messages)) {
+							const systemMsg = params.messages.find((m: any) => m.role === 'system');
+							if (systemMsg) {
+								if (typeof systemMsg.content === 'string') {
+									// Transform into block structure with cache_control
+									systemMsg.content = [{ type: 'text', text: systemMsg.content, cache_control: { type: 'persistent' } }];
+								} else if (Array.isArray(systemMsg.content) && systemMsg.content.length > 0) {
+									// Attach cache_control only to first text block if not already present
+									const first = systemMsg.content[0];
+									if (first && typeof first === 'object' && !first.cache_control) {
+										first.cache_control = { type: 'persistent' };
 									}
-								} catch (stubErr) {
-									logger.warn(`[${requestId}] Tool schema stubbing evaluation failed:`, stubErr);
+								} else if (!systemMsg.content) {
+									systemMsg.content = [{ type: 'text', text: '', cache_control: { type: 'persistent' } }];
+								}
+								cacheSegments.push({ name: 'system', hash: 'dynamic', length: Array.isArray(systemMsg.content) ? JSON.stringify(systemMsg.content).length : (systemMsg.content?.length || 0) });
+							}
+						}
+
+						// 2) Tool schema selective caching
+						if (params.tools && Array.isArray(params.tools) && params.tools.length > 0) {
+							let cachedToolCount = 0;
+							params.tools = params.tools.map((t: any) => {
+								const { cache_control: _discard, ...rest } = t; // start from clean state
+								if (cacheableToolNames.has(rest.name) && cachedToolCount < 3) {
+									cachedToolCount++;
+									const controlType = rest.name === 'lookup_property_data' ? 'persistent' : 'ephemeral';
+									return { ...rest, cache_control: { type: controlType } };
+								}
+								return rest;
+							});
+
+							// Build hash metrics for cached tools only
+							const cachedSchemas: string[] = [];
+							for (const tool of params.tools) {
+								if (tool.cache_control) {
+									cachedSchemas.push(JSON.stringify({ name: tool.name, input_schema: tool.input_schema }));
 								}
 							}
-						} catch (cacheErr) {
-							logger.warn(`[${requestId}] Prompt cache preparation failed`, cacheErr);
+							if (cachedSchemas.length) {
+								const combined = cachedSchemas.join('\n');
+								const prepared = promptCacheManager.prepareSegments([
+									{ id: 'selected_tools', content: combined, ttlMs: 60 * 60 * 1000 }
+								]);
+								const seg = prepared[0];
+								cacheSegments.push({ name: seg.id, hash: seg.hash, length: combined.length });
+								logger.debug(`[${requestId}] Selectively cached ${cachedSchemas.length} tool schemas (<=3 policy).`);
+							}
+
+							// Optional tool schema stubbing re-application (unchanged logic) respecting new hash (selected only)
+							try {
+								const enableStubbing = process.env.CLAUDE_TOOL_SCHEMA_STUB === 'true';
+								if (enableStubbing) {
+									const threadId = (params as any).thread_id || (params as any).chat_id || 'global';
+									const segId = 'selected_tools';
+									const previousHash = ClaudeService.lastToolSchemaHashPerThread.get(threadId + ':' + segId);
+									const currentHash = promptCacheManager.getDebugState().find(s => s.id === segId)?.hash;
+									if (previousHash && currentHash && previousHash === currentHash) {
+										const ORIGINAL_TOTAL = params.tools.reduce((sum: number, t: any) => sum + JSON.stringify(t).length, 0);
+										originalToolBytes = ORIGINAL_TOTAL;
+										params.tools = params.tools.map((t: any) => {
+											if (!t.cache_control) return t; // only stub cached ones
+											return {
+												name: t.name,
+												description: `Schema unchanged (hash=${currentHash.substring(0,8)}) – refer to prior definition.`,
+												input_schema: t.input_schema || { type: 'object', properties: {}, additionalProperties: true },
+												cache_control: t.cache_control
+											};
+										});
+										const STUB_TOTAL = params.tools.reduce((sum: number, t: any) => sum + JSON.stringify(t).length, 0);
+										stubToolBytes = STUB_TOTAL;
+										stubApplied = true;
+										logger.info(`[${requestId}] Selective tool schema stubbing applied. Size ${ORIGINAL_TOTAL} -> ${STUB_TOTAL}`);
+									} else if (currentHash) {
+										ClaudeService.lastToolSchemaHashPerThread.set(threadId + ':' + segId, currentHash);
+									}
+								}
+							} catch (stubErr) {
+								logger.warn(`[${requestId}] Selective tool schema stubbing evaluation failed:`, stubErr);
+							}
 						}
+
+						// Final safeguard: ensure we never exceed 4 cache_control blocks (1 system + up to 3 tools)
+						const cacheControlToolCount = (params.tools || []).filter((t: any) => t.cache_control).length;
+						if (cacheControlToolCount > 3) {
+							logger.warn(`[${requestId}] Detected ${cacheControlToolCount} tool cache_control blocks; trimming to 3 to satisfy Anthropic limit.`);
+							let kept = 0;
+							params.tools = params.tools!.map((t: any) => {
+								if (t.cache_control) {
+									if (kept < 3) { kept++; return t; }
+									const { cache_control: _rem, ...rest } = t; return rest;
+								}
+								return t;
+							});
+						}
+
+						// Metrics log summary
+						const cachedNames = (params.tools || []).filter((t: any) => t.cache_control).map((t: any) => t.name);
+						logger.info(`[${requestId}] Selective prompt caching applied. System cached=${!!cacheSegments.find(s=>s.name==='system')} tools=${cachedNames.join(',') || 'none'}`);
+					} catch (cacheErr) {
+						logger.warn(`[${requestId}] Selective prompt cache preparation failed`, cacheErr);
 					}
 
 					// 3. Token estimation & trimming (only if messages exist)
