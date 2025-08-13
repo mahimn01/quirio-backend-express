@@ -47,6 +47,7 @@ export interface ClaudeToolCall {
 	partialInputChunk?: string;
 	accumulatedInput?: string;
 	iteration?: number;
+	updateSequence?: number;
 	// Fields specific to UI updates/display
 	readableStatus?: string;
 	contextDescription?: string;
@@ -258,7 +259,9 @@ export interface ToolUseBlock extends BaseContentBlock {
 		| 'ready_for_execution';
 	output?: string; // Result might be attached later
 	toolResult?: ToolResult;
+	updateSequence?: number;
 	position?: number; // Calculated position in text
+	partialInputString?: string;
 	sequence?: number; // Sequence if multiple tools
 	contentBlockId?: string; // Usually same as id
 	partialInputChunk?: string;

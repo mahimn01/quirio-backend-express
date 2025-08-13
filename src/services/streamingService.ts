@@ -2120,6 +2120,8 @@ class StreamingService extends EventEmitter {
 					stream.text = ''; // Reset current iteration text
 					stream.sequence = 0; // Reset sequence
 					stream.currentRequestId = requestId; // Update ID
+					// CRITICAL: Rebuild accumulated text after iteration boundary
+					this._rebuildAccumulatedText(stream);
 				} else {
 					logger.debug(
 						`[STREAM] RequestID changed for ${messageId}, but no previous iter text. Updating ReqID.`,
@@ -2134,11 +2136,8 @@ class StreamingService extends EventEmitter {
 				stream.sequence++; // Increment sequence for this chunk
 				stream.text += chunk; // Append to CURRENT iteration's text
 
-				// Rebuild FULL accumulated text (previous iterations + current)
-				const historyText = stream.iterationHistory.join('\n\n');
-				stream.accumulatedText = historyText
-					? `${historyText}\n\n${stream.text}`
-					: stream.text;
+				// Use the standardized rebuild method for consistency
+				this._rebuildAccumulatedText(stream);
 
 				// --- WebSocket Emit (Granular Chunk) ---
 				// Log before emitting
@@ -2536,10 +2535,26 @@ class StreamingService extends EventEmitter {
 				return;
 			}
 
+			// ENHANCED: Intelligent update management for granular tool call updates
+			if (eventType === 'update') {
+				const shouldProcessUpdate = this._shouldProcessToolCallUpdate(
+					stream, 
+					toolCall, 
+					messageId
+				);
+				if (!shouldProcessUpdate) {
+					// Skip redundant or too-frequent updates
+					return;
+				}
+			}
+
 			// Log the current state before processing
 			logger.info(
 				`[STREAM] Text before tool call processing: ${stream.text?.length || 0} chars`,
 			);
+
+			// CRITICAL: Ensure accumulated text is current before tool call processing
+			this._rebuildAccumulatedText(stream);
 
 			// Get tool position, defaulting to end of current text if not provided
 			const toolPosition =
@@ -2713,6 +2728,11 @@ class StreamingService extends EventEmitter {
 			}
 
 			// --- Reliable Final Text Determination ---
+			// CRITICAL: Ensure accumulated text is current before completion
+			if (stream) {
+				this._rebuildAccumulatedText(stream);
+			}
+			
 			let finalMessageText = stream?.accumulatedText || ''; // Priority 1: Accumulated text from stream
 			const sourcesChecked: string[] = [];
 
@@ -3064,6 +3084,186 @@ class StreamingService extends EventEmitter {
 	}
 
 	/**
+	 * CRITICAL: Intelligent rate limiting and deduplication for tool call updates
+	 * Prevents excessive database/WebSocket operations while preserving granular functionality
+	 */
+	private _shouldProcessToolCallUpdate(
+		stream: ActiveStream, 
+		toolCall: ClaudeToolCall, 
+		messageId: string
+	): boolean {
+		const now = Date.now();
+		const toolCallId = toolCall.id;
+		
+		// Initialize tool call tracking if not exists
+		if (!stream.metadata.toolCallUpdateTracking) {
+			stream.metadata.toolCallUpdateTracking = new Map();
+		}
+		
+		const tracking = stream.metadata.toolCallUpdateTracking;
+		const lastUpdate = tracking.get(toolCallId);
+		
+		// Always allow first update
+		if (!lastUpdate) {
+			tracking.set(toolCallId, {
+				lastUpdateTime: now,
+				updateCount: 1,
+				lastUpdateSequence: toolCall.updateSequence || 0,
+				lastAccumulatedLength: toolCall.accumulatedInput?.length || 0
+			});
+			return true;
+		}
+		
+		// Rate limiting: Minimum 100ms between updates for same tool call
+		const timeSinceLastUpdate = now - lastUpdate.lastUpdateTime;
+		if (timeSinceLastUpdate < 100) {
+			// However, allow if it's a sequence number jump (indicates important state change)
+			const sequenceJump = (toolCall.updateSequence || 0) - lastUpdate.lastUpdateSequence;
+			if (sequenceJump <= 1) {
+				return false; // Skip minor sequential updates
+			}
+		}
+		
+		// Content-based deduplication: Skip if no meaningful content change
+		const currentAccumulatedLength = toolCall.accumulatedInput?.length || 0;
+		const lengthDelta = Math.abs(currentAccumulatedLength - lastUpdate.lastAccumulatedLength);
+		
+		// Skip if content hasn't grown significantly (less than 50 characters)
+		if (lengthDelta < 50 && timeSinceLastUpdate < 500) {
+			return false;
+		}
+		
+		// Allow update and update tracking
+		tracking.set(toolCallId, {
+			lastUpdateTime: now,
+			updateCount: lastUpdate.updateCount + 1,
+			lastUpdateSequence: toolCall.updateSequence || 0,
+			lastAccumulatedLength: currentAccumulatedLength
+		});
+		
+		// Log rate limiting statistics for monitoring
+		if (lastUpdate.updateCount > 20) {
+			logger.debug(
+				`[STREAM] Tool call ${toolCallId} update #${lastUpdate.updateCount + 1} (Rate limited: content Δ${lengthDelta}, time Δ${timeSinceLastUpdate}ms)`,
+			);
+		}
+		
+		return true;
+	}
+
+	/**
+	 * ENHANCED: Intelligent database update throttling for tool call updates
+	 * Prevents excessive database writes while maintaining data consistency
+	 */
+	private _shouldUpdateDatabaseForToolCall(
+		stream: ActiveStream, 
+		toolCall: ClaudeToolCall, 
+		messageId: string
+	): boolean {
+		const now = Date.now();
+		
+		// Initialize database update tracking if not exists
+		if (!stream.metadata.dbUpdateTracking) {
+			stream.metadata.dbUpdateTracking = new Map();
+		}
+		
+		const tracking = stream.metadata.dbUpdateTracking;
+		const lastDbUpdate = tracking.get(toolCall.id);
+		
+		// Always allow first database update
+		if (!lastDbUpdate) {
+			tracking.set(toolCall.id, {
+				lastDbUpdateTime: now,
+				dbUpdateCount: 1
+			});
+			return true;
+		}
+		
+		// Throttle database updates: minimum 500ms between updates
+		const timeSinceLastDbUpdate = now - lastDbUpdate.lastDbUpdateTime;
+		if (timeSinceLastDbUpdate < 500) {
+			return false;
+		}
+		
+		// Allow database update
+		tracking.set(toolCall.id, {
+			lastDbUpdateTime: now,
+			dbUpdateCount: lastDbUpdate.dbUpdateCount + 1
+		});
+		
+		return true;
+	}
+
+	/**
+	 * ENHANCED: Emit WebSocket updates without database writes
+	 * Allows real-time updates while throttling expensive database operations
+	 */
+	private _emitToolCallWebSocketUpdate(
+		chatId: string,
+		messageId: string,
+		toolCalls: ClaudeToolCall[],
+		toolCallPositions: ToolCallPosition[],
+		status: MessageStatus,
+		parallelToolsDetected: boolean,
+		parallelToolCount: number,
+		preservedText?: string
+	): void {
+		const stream = this.activeStreams.get(messageId);
+		const textToEmit = preservedText || stream?.accumulatedText || '';
+		
+		const wsPayload: any = {
+			status: status,
+			toolCalls: toolCalls,
+			toolCallPositions: toolCallPositions,
+			parallelToolsDetected: parallelToolsDetected,
+			parallelToolCount: parallelToolCount,
+			currentIteration: stream?.currentIteration,
+			text: textToEmit
+		};
+		
+		websocketService.emitMessageUpdate(chatId, messageId, wsPayload);
+	}
+
+	/**
+	 * CRITICAL: Rebuild accumulated text to prevent text loss during iteration boundaries
+	 * This ensures accumulatedText is always current, especially during tool execution phases
+	 */
+	private _rebuildAccumulatedText(stream: ActiveStream): void {
+		try {
+			const historyText = stream.iterationHistory.join('\n\n');
+			const previousAccumulated = stream.accumulatedText;
+			
+			// Rebuild from iteration history + current text
+			stream.accumulatedText = historyText
+				? `${historyText}\n\n${stream.text}`
+				: stream.text;
+			
+			// Log if there's a significant change (debugging aid)
+			const prevLen = previousAccumulated?.length || 0;
+			const newLen = stream.accumulatedText?.length || 0;
+			const diff = Math.abs(newLen - prevLen);
+			
+			// CRITICAL: Detect potential text loss scenarios
+			if (newLen < prevLen && prevLen > 100) {
+				logger.error(
+					`[STREAM] POTENTIAL TEXT LOSS DETECTED for ${stream.messageId}: ${prevLen} → ${newLen} chars (LOST ${prevLen - newLen} chars)`,
+				);
+				logger.error(
+					`[STREAM] History segments: ${stream.iterationHistory.length}, Current text: ${stream.text?.length || 0} chars`,
+				);
+			} else if (diff > 50) { // Only log significant changes
+				logger.debug(
+					`[STREAM] Rebuilt accumulatedText for ${stream.messageId}: ${prevLen} → ${newLen} chars (Δ${diff})`,
+				);
+			}
+		} catch (error) {
+			logger.error(
+				`[STREAM] Error rebuilding accumulated text for ${stream.messageId}: ${error}`,
+			);
+		}
+	}
+
+	/**
 	 * Private helper to update message content
 	 */
 	/**
@@ -3181,6 +3381,35 @@ class StreamingService extends EventEmitter {
 	): Promise<void> {
 		try {
 			const stream = this.activeStreams.get(messageId);
+			
+			// ENHANCED: Intelligent database update throttling for tool call updates
+			if (stream && toolCall) {
+				const shouldUpdateDb = this._shouldUpdateDatabaseForToolCall(
+					stream,
+					toolCall,
+					messageId
+				);
+				if (!shouldUpdateDb) {
+					// Skip database update but still emit WebSocket update
+					this._emitToolCallWebSocketUpdate(
+						chatId, 
+						messageId, 
+						toolCalls, 
+						toolCallPositions, 
+						status, 
+						parallelToolsDetected, 
+						parallelToolCount,
+						preservedText
+					);
+					return;
+				}
+			}
+			
+			// CRITICAL: Ensure accumulated text is current before using it
+			if (stream) {
+				this._rebuildAccumulatedText(stream);
+			}
+			
 			// **PRIORITIZE passed preservedText, then stream.accumulatedText**
 			let textToSave = preservedText || stream?.accumulatedText || '';
 
@@ -4356,6 +4585,9 @@ class StreamingService extends EventEmitter {
 					`No active stream found for message ${messageId}`,
 				);
 			}
+
+			// CRITICAL: Ensure accumulated text is current before tool execution
+			this._rebuildAccumulatedText(stream);
 
 			// Update status to indicate tool is running
 			stream.status = MessageStatus.TOOL_RUNNING;

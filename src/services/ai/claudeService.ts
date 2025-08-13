@@ -3239,34 +3239,52 @@ export class ClaudeService {
 												);
 											}
 
-											// --- Trigger onToolCallUpdate callback ---
-											// Find the block again to pass context if needed, but the primary argument is the chunk
+											// --- ENHANCED Tool Call Update Processing ---
+											// CRITICAL FIX: Keep granular updates but fix the underlying issues:
+											// 1. Ensure correct tool call ID mapping
+											// 2. Prevent race conditions from rapid updates
+											// 3. Maintain state consistency across updates
+											// 4. Implement proper deduplication
+											
 											const toolBlock = targetBlockId
-												? this.contentBlocksMap.get(
-													targetBlockId,
-												)
+												? this.contentBlocksMap.get(targetBlockId)
 												: undefined;
-											if (
-												toolBlock &&
-												toolBlock.type === 'tool_use'
-											) {
-												const toolCallUpdate: ClaudeToolCall =
-												{
-													id:
-														toolBlock.id ||
-														String(toolBlock.index), // Provide ID
-													name: toolBlock.name || '', // Name should be known from content_block_start
-													input: {}, // Input is partial, pass chunk separately? Or let caller accumulate? Let's pass the chunk.
-													type: 'tool_use',
-													status: 'in_progress',
-													// Add partial input chunk for the callback consumer
-													partialInputChunk:
-														inputChunk,
-													accumulatedInput:
-														toolBlock.partialInputString ||
-														'',
-												};
-												onToolCallUpdate(toolCallUpdate);
+											
+											if (toolBlock && toolBlock.type === 'tool_use') {
+												// Ensure we have a valid, consistent tool call ID
+												const toolCallId = toolBlock.id || String(toolBlock.index);
+												
+												// Only proceed if we have essential data
+												if (toolCallId && toolBlock.name) {
+													const toolCallUpdate: ClaudeToolCall = {
+														id: toolCallId,
+														name: toolBlock.name,
+														input: {}, // Keep empty - input accumulation handled elsewhere
+														type: 'tool_use',
+														status: 'in_progress',
+														// Enhanced metadata for granular updates
+														partialInputChunk: inputChunk,
+														accumulatedInput: toolBlock.partialInputString || '',
+														// Add position tracking for proper text insertion
+														position: toolBlock.position,
+														contentBlockId: targetBlockId,
+														// Add update sequence to prevent race conditions
+														updateSequence: (toolBlock.updateSequence || 0) + 1
+													};
+													
+													// Update the block's sequence counter
+													toolBlock.updateSequence = toolCallUpdate.updateSequence;
+													if (targetBlockId) {
+														this.contentBlocksMap.set(targetBlockId, toolBlock);
+													}
+													
+													// Send the granular update
+													onToolCallUpdate(toolCallUpdate);
+												} else {
+													logger.warn(
+														`Skipping tool call update due to missing essential data. ID: ${toolCallId}, Name: ${toolBlock.name}`,
+													);
+												}
 											}
 										}
 									}
