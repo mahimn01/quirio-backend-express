@@ -93,8 +93,6 @@ Example: Analyzing 123 Main St Investment
 			model: 'gpt-5-nano',
 			messages: [{ role: 'user', content: titlePrompt }],
 			max_completion_tokens: 20,
-			n: 1,
-			stop: ['\n'],
 		}));
 
 		let generatedTitle = titleResponse.choices[0]?.message?.content?.trim();

@@ -2616,7 +2616,7 @@ class StreamingService extends EventEmitter {
 				stream.status,
 				stream.parallelToolsDetected,
 				stream.parallelToolCount,
-				// stream.accumulatedText, // Critical: Use accumulated text to preserve content
+				stream.accumulatedText || stream.text, // FIXED: Pass accumulated text to preserve content
 			);
 
 			// Update stream in cache
@@ -3153,16 +3153,17 @@ class StreamingService extends EventEmitter {
 		status: MessageStatus,
 		parallelToolsDetected: boolean = false,
 		parallelToolCount: number = 0,
+		preservedText?: string, // FIXED: Accept text to preserve during tool calls
 	): Promise<void> {
 		try {
 			const stream = this.activeStreams.get(messageId);
-			// **PRIORITIZE stream.accumulatedText**
-			let textToSave = stream?.accumulatedText || '';
+			// **PRIORITIZE passed preservedText, then stream.accumulatedText**
+			let textToSave = preservedText || stream?.accumulatedText || '';
 
-			// Fallback only if accumulated is truly empty
+			// Fallback only if both preserved and accumulated are truly empty
 			if (!textToSave) {
 				logger.warn(
-					`[STREAM] _updateMessageWithToolCall: Accumulated text empty for ${messageId}. Trying DB lookup.`,
+					`[STREAM] _updateMessageWithToolCall: No preserved text for ${messageId}. Trying DB lookup.`,
 				);
 				try {
 					const message = await Message.findByPk(messageId, {

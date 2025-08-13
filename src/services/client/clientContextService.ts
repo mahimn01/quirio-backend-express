@@ -129,18 +129,47 @@ class ClientContextService {
 						);
 
 					if (clientSuggestedHomesTable) {
-						// Use raw query to fetch suggested homes
-						const suggestedHomes = await db.sequelize.query(
-							`SELECT h.* FROM "Homes" h
-							JOIN "${clientSuggestedHomesTable}" csh ON h.id = csh."homeId"
-							WHERE csh."clientId" = :clientId`,
-							{
+							// Use raw query to fetch suggested homes with correct table and FK names
+							const qi: any = db.sequelize.getQueryInterface();
+							const qg: any = qi?.queryGenerator;
+							const quoteTable = (name: any) =>
+								qg && qg.quoteTable ? qg.quoteTable(name) : `"${name}"`;
+
+							// Resolve actual Home table name via Sequelize
+							const homeTableName: any = (db.Home as any).getTableName
+								? (db.Home as any).getTableName()
+								: 'Homes';
+							const quotedHomeTable = quoteTable(homeTableName);
+							const quotedJoinTable = quoteTable(clientSuggestedHomesTable);
+
+							// Detect correct FK column names in join table
+							let homeFkQuoted = '"homeId"';
+							let clientFkQuoted = '"clientId"';
+							try {
+								const joinCols: any = await qi.describeTable(
+									clientSuggestedHomesTable,
+								);
+								if (joinCols?.homeId) homeFkQuoted = '"homeId"';
+								else if (joinCols?.home_id) homeFkQuoted = '"home_id"';
+								if (joinCols?.clientId) clientFkQuoted = '"clientId"';
+								else if (joinCols?.client_id) clientFkQuoted = '"client_id"';
+							} catch (e) {
+								// If describeTable fails, keep defaults and proceed
+								logger.debug(
+									`describeTable failed for ${clientSuggestedHomesTable}, using default FK names`,
+								);
+							}
+
+							const sql = `SELECT h.* FROM ${quotedHomeTable} h
+							JOIN ${quotedJoinTable} csh ON h.id = csh.${homeFkQuoted}
+							WHERE csh.${clientFkQuoted} = :clientId`;
+
+							const suggestedHomes = await db.sequelize.query(sql, {
 								replacements: { clientId: client.id },
 								type: QueryTypes.SELECT,
 								model: db.Home,
 								mapToModel: true,
-							},
-						);
+							});
 
 						if (suggestedHomes && suggestedHomes.length > 0) {
 							clientData.suggestedHomes = suggestedHomes.map(
