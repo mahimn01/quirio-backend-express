@@ -91,12 +91,29 @@ export async function classifyIntent(
         `;
 
 		// Get classification from OpenAI (switched to fast nano model)
-		const classificationResponse = await openai.chat.completions.create({
-			model: process.env.FAST_LLM_MODEL || 'gpt-5-nano',
+		// Per request: always use gpt-5-nano for classification and allowed default temperature (1)
+		const model = 'gpt-5-nano';
+		const completionRequest: any = {
+			model,
 			messages: [{ role: 'user', content: classificationPrompt }],
 			response_format: { type: 'json_object' },
-			temperature: 0.3,
-		});
+			// Explicitly set to 1 (the only supported non-error value per model error message)
+			temperature: 1,
+		};
+
+		let classificationResponse;
+		try {
+			classificationResponse = await openai.chat.completions.create(
+				completionRequest,
+			);
+		} catch (apiErr: any) {
+			// If temperature=1 still triggers unsupported (unexpected), retry without temperature
+			if (apiErr?.error?.code === 'unsupported_value') {
+				logger.warn(`Retry intent classification without temp for model ${model}`);
+				delete completionRequest.temperature;
+				classificationResponse = await openai.chat.completions.create(completionRequest);
+			} else throw apiErr;
+		}
 
 		// Parse the classification
 		const responseContent =
