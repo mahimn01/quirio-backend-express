@@ -3085,8 +3085,25 @@ class StreamingService extends EventEmitter {
 				return; // Don't update with non-string
 			}
 
-			// Log length being saved
-			// logger.debug(`[STREAM] Updating DB content for ${messageId}: ${text.length} chars (Sequence ${sequence})`);
+			// Monotonic guard: never shrink persisted text
+			const stream = this.activeStreams.get(messageId);
+			let lastSavedLen = Number(stream?.metadata?.lastSavedTextLength || 0);
+			if (!lastSavedLen || Number.isNaN(lastSavedLen)) {
+				try {
+					const existing = await Message.findByPk(messageId, { attributes: ['text'] });
+					lastSavedLen = existing?.text?.length || 0;
+				} catch (lenErr) {
+					logger.warn(`[STREAM] Could not read current text length for ${messageId}: ${lenErr}`);
+					lastSavedLen = 0;
+				}
+			}
+
+			if (text.length < lastSavedLen) {
+				logger.debug(
+					`[STREAM] Skipping DB content update for ${messageId}: new text (${text.length}) < saved (${lastSavedLen}).`,
+				);
+				return; // Do not overwrite with shorter text
+			}
 
 			await Message.update(
 				{
@@ -3097,7 +3114,14 @@ class StreamingService extends EventEmitter {
 				{ where: { id: messageId } },
 			);
 
-			// logger.debug(`[STREAM] Successfully updated DB content for message ${messageId}`);
+			// Update cache of last saved length
+			if (stream) {
+				stream.metadata = {
+					...(stream.metadata || {}),
+					lastSavedTextLength: text.length,
+				};
+				this.activeStreams.set(messageId, stream);
+			}
 		} catch (error) {
 			logger.error(
 				`[STREAM] Error in _updateMessageContent for message ${messageId}:`,
@@ -3185,31 +3209,83 @@ class StreamingService extends EventEmitter {
 				}
 			}
 
+			// Ensure we never drop previously saved tool calls due to race conditions
+			let mergedToolCalls = toolCalls;
+			let mergedToolCallPositions = toolCallPositions;
+			try {
+				const existing = await Message.findByPk(messageId, { attributes: ['toolCalls', 'toolCallPositions', 'text'] });
+				if (existing) {
+					const existingCalls: any[] = (existing as any).toolCalls || [];
+					const existingPositions: any[] = (existing as any).toolCallPositions || [];
+
+					// Merge tool calls by id
+					const byId = new Map<string, any>();
+					for (const c of existingCalls) byId.set(c.id, c);
+					for (const c of toolCalls) byId.set(c.id, { ...(byId.get(c.id) || {}), ...c });
+					mergedToolCalls = Array.from(byId.values());
+
+					// Merge positions by id (prefer latest numeric position)
+					const posById = new Map<string, any>();
+					for (const p of existingPositions) posById.set(p.id, p);
+					for (const p of toolCallPositions) {
+						const prev = posById.get(p.id);
+						posById.set(p.id, { ...(prev || {}), ...p, position: typeof p.position === 'number' ? p.position : prev?.position });
+					}
+					mergedToolCallPositions = Array.from(posById.values());
+
+					// Monotonic text guard against DB as well
+					const dbLen = existing?.get('text') ? String(existing.get('text')).length : 0;
+					const cacheLen = Number(stream?.metadata?.lastSavedTextLength || 0);
+					const baselineLen = Math.max(dbLen, cacheLen);
+					if (textToSave.length < baselineLen) {
+						logger.debug(`[STREAM] ToolCall update would shrink text for ${messageId} (new ${textToSave.length} < baseline ${baselineLen}). Omitting text from update.`);
+						textToSave = String(existing.get('text') || '');
+					}
+				}
+			} catch (mergeErr) {
+				logger.warn(`[STREAM] Failed merging toolCalls for ${messageId}: ${mergeErr}`);
+			}
+
 			logger.debug(
 				`[STREAM DB Update] Updating for tool call ${toolCall.id}. Preserving text length: ${textToSave.length}`,
 			);
 			await Message.update(
 				{
-					toolCalls: toolCalls,
-					toolCallPositions: toolCallPositions,
+					toolCalls: mergedToolCalls,
+					toolCallPositions: mergedToolCallPositions,
 					status: status,
-					text: textToSave, // Save the determined text
+					// Only include text if it's not shrinking; textToSave already guarded above
+					text: textToSave,
 					parallelToolsUsed: parallelToolsDetected,
 					parallelToolCount: parallelToolCount,
 				},
 				{ where: { id: messageId } },
 			);
 
-			// Update WS client
-			websocketService.emitMessageUpdate(chatId, messageId, {
+			// Update stream cache for last saved length
+			if (stream) {
+				const currentLen = textToSave?.length || 0;
+				const prevLen = Number(stream.metadata?.lastSavedTextLength || 0);
+				if (currentLen > prevLen) {
+					stream.metadata = { ...(stream.metadata || {}), lastSavedTextLength: currentLen };
+					this.activeStreams.set(messageId, stream);
+				}
+			}
+
+			// Update WS client; only include text if it did not shrink compared to cache
+			const wsPayload: any = {
 				status: status,
-				toolCalls: toolCalls,
-				toolCallPositions: toolCallPositions,
-				text: textToSave, // Send the full text context
+				toolCalls: mergedToolCalls,
+				toolCallPositions: mergedToolCallPositions,
 				parallelToolsDetected: parallelToolsDetected,
 				parallelToolCount: parallelToolCount,
 				currentIteration: stream?.currentIteration,
-			});
+			};
+			const lastLen = Number(stream?.metadata?.lastSavedTextLength || 0);
+			if (!lastLen || textToSave.length >= lastLen) {
+				wsPayload.text = textToSave;
+			}
+			websocketService.emitMessageUpdate(chatId, messageId, wsPayload);
 		} catch (error) {
 			logger.error(
 				`[STREAM] Error in _updateMessageWithToolCall for message ${messageId}:`,
