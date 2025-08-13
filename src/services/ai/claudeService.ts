@@ -2187,6 +2187,11 @@ export class ClaudeService {
 			onError = NOOP,
 			onThinkingProgress = NOOP, // Callback for thinking progress
 			onThinkingChunk = (chunk, fullThinking, signature) => {
+				// Prevent leaking raw thinking to frontend unless explicitly enabled
+				const allowThinkingStream = (process.env.EXPOSE_THINKING_STREAM || 'false') === 'true';
+				if (!allowThinkingStream) {
+					return; // silently suppress
+				}
 				logger.debug(`[${requestId}] Received thinking chunk${signature ? ' with signature' : ''}. Chunk length: ${chunk.length}`);
 				const thinkingContentBuffer = fullThinking; // Keep track of full thinking content
 
@@ -2199,7 +2204,7 @@ export class ClaudeService {
 				}
 
 				// Call original callback PASSING THE SIGNATURE
-				if (options.onThinkingChunk) {
+				if (options.onThinkingChunk && process.env.EXPOSE_THINKING_STREAM === 'true') {
 					options.onThinkingChunk(chunk, fullThinking, signature);
 				}
 			},
@@ -2425,28 +2430,36 @@ export class ClaudeService {
 									cache_control: t.cache_control || toolSegment.cache_control
 								}));
 
-								// Tool schema stubbing (hash compare)
+								// Tool schema stubbing (hash compare) -- DISABLED by default due to causing raw tool markup output
 								try {
-									const threadId = (params as any).thread_id || (params as any).chat_id || 'global';
-									const previousHash = ClaudeService.lastToolSchemaHashPerThread.get(threadId);
-									if (previousHash && previousHash === toolSegment.hash) {
-										const ORIGINAL_TOTAL = params.tools.reduce((sum: number, t: any) => sum + JSON.stringify(t).length, 0);
-										originalToolBytes = ORIGINAL_TOTAL;
-										params.tools = params.tools.map((t: any) => ({
-											name: t.name,
-											description: `Same schema as previously sent (hash=${toolSegment.hash.substring(0,8)}). Use arguments per prior definition.`,
-											input_schema: { type: 'object', properties: {}, additionalProperties: true },
-											cache_control: { type: 'persistent' }
-										}));
-										const STUB_TOTAL = params.tools.reduce((sum: number, t: any) => sum + JSON.stringify(t).length, 0);
-										stubToolBytes = STUB_TOTAL;
-										stubApplied = true;
-										logger.info(`[${requestId}] Tool schema stubbing applied (prev hash match). Size ${ORIGINAL_TOTAL} -> ${STUB_TOTAL}`);
-									} else {
-										ClaudeService.lastToolSchemaHashPerThread.set(threadId, toolSegment.hash);
+									const enableStubbing = process.env.CLAUDE_TOOL_SCHEMA_STUB === 'true';
+									if (enableStubbing) {
+										const threadId = (params as any).thread_id || (params as any).chat_id || 'global';
+										const previousHash = ClaudeService.lastToolSchemaHashPerThread.get(threadId);
+										if (previousHash && previousHash === toolSegment.hash) {
+											const ORIGINAL_TOTAL = params.tools.reduce((sum: number, t: any) => sum + JSON.stringify(t).length, 0);
+											originalToolBytes = ORIGINAL_TOTAL;
+											// Keep full schema for critical tools (avoid breaking tool invocation formatting)
+											const CRITICAL_PREFIXES = ['property_', 'home_', 'web_search'];
+											params.tools = params.tools.map((t: any) => {
+												if (CRITICAL_PREFIXES.some(p => (t.name || '').startsWith(p))) return t; // do not stub critical
+												return {
+													name: t.name,
+													description: `Schema unchanged (hash=${toolSegment.hash.substring(0,8)}) – refer to prior definition.`,
+													input_schema: t.input_schema || { type: 'object', properties: {}, additionalProperties: true },
+													cache_control: { type: 'persistent' }
+												};
+											});
+											const STUB_TOTAL = params.tools.reduce((sum: number, t: any) => sum + JSON.stringify(t).length, 0);
+											stubToolBytes = STUB_TOTAL;
+											stubApplied = true;
+											logger.info(`[${requestId}] Tool schema stubbing applied (prev hash match). Size ${ORIGINAL_TOTAL} -> ${STUB_TOTAL}`);
+										} else {
+											ClaudeService.lastToolSchemaHashPerThread.set(threadId, toolSegment.hash);
+										}
 									}
 								} catch (stubErr) {
-									logger.warn(`[${requestId}] Tool schema stubbing failed:`, stubErr);
+									logger.warn(`[${requestId}] Tool schema stubbing evaluation failed:`, stubErr);
 								}
 							}
 						} catch (cacheErr) {
