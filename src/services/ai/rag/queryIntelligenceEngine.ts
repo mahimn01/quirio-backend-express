@@ -2,6 +2,7 @@
 import { OpenAI } from 'openai';
 import logger from '../../../lib/logger';
 import { RealEstateIntent } from '../types';
+import { sanitizeNanoChatParams, executeNanoChatCompletion } from '../openai/openAIParamSanitizer';
 
 /**
  * Revolutionary Query Intelligence Engine
@@ -269,13 +270,12 @@ Provide analysis in this exact JSON format:
   "estimatedComplexity": "simple|moderate|complex|expert"
 }`;
 
-		const response = await this.openai.chat.completions.create({
-			model: process.env.QUERY_INTELLIGENCE_MODEL || process.env.FAST_LLM_MODEL || 'gpt-5-nano', // fast nano model
+		const response = await executeNanoChatCompletion(this.openai, sanitizeNanoChatParams({
+			model: 'gpt-5-nano',
 			messages: [{ role: 'user', content: prompt }],
-			temperature: 0.1,
-			max_tokens: 800,
+			max_completion_tokens: 800,
 			response_format: { type: 'json_object' }
-		});
+		}));
 
 		const content = response.choices[0].message.content;
 		if (!content) {

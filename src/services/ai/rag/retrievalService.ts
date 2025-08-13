@@ -7,6 +7,7 @@ import vectorDatabaseService, {
 } from './vectorDatabaseService';
 import { RealEstateIntent } from '../types';
 import queryCache from './queryCache';
+import { sanitizeNanoChatParams, executeNanoChatCompletion } from '../openai/openAIParamSanitizer';
 
 export interface RetrievalResult {
 	content: string;
@@ -308,12 +309,11 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 }`;
 
 			// Call OpenAI for reranking
-			const response = await this.openai.chat.completions.create({
-				model: process.env.RERANK_MODEL || process.env.FAST_LLM_MODEL || 'gpt-5-nano',
+			const response = await executeNanoChatCompletion(this.openai, sanitizeNanoChatParams({
+				model: 'gpt-5-nano',
 				messages: [{ role: 'user', content: prompt }],
-				temperature: 0.1,
 				response_format: { type: 'json_object' },
-			});
+			}));
 
 			const content = response.choices[0].message.content;
 			if (!content) {
@@ -631,12 +631,11 @@ For each passage, return a JSON object with a 'rankings' array in this format:
 
 Query: ${query}`;
 
-			const response = await this.openai.chat.completions.create({
-				model: process.env.KEYWORD_MODEL || process.env.FAST_LLM_MODEL || 'gpt-5-nano',
+			const response = await executeNanoChatCompletion(this.openai, sanitizeNanoChatParams({
+				model: 'gpt-5-nano',
 				messages: [{ role: 'user', content: prompt }],
-				temperature: 0.1,
 				response_format: { type: 'json_object' },
-			});
+			}));
 
 			const content = response.choices[0].message.content;
 			if (!content) {

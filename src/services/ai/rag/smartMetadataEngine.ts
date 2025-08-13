@@ -4,6 +4,7 @@ import logger from '../../../lib/logger';
 import { DocumentMetadata } from './vectorDatabaseService';
 import { EnhancedMetadata } from './metadataEnhancementService';
 import { QueryAnalysis } from './queryIntelligenceEngine';
+import { sanitizeNanoChatParams, executeNanoChatCompletion } from '../openai/openAIParamSanitizer';
 
 /**
  * Revolutionary Smart Metadata Utilization System
@@ -467,13 +468,12 @@ Provide semantic enhancements in JSON format:
   "recommendedBoost": 0.0-2.0
 }`;
 
-			const response = await this.openai.chat.completions.create({
-				model: process.env.SMART_METADATA_MODEL || process.env.FAST_LLM_MODEL || 'gpt-5-nano', // fast metadata model
+			const response = await executeNanoChatCompletion(this.openai, sanitizeNanoChatParams({
+				model: 'gpt-5-nano',
 				messages: [{ role: 'user', content: prompt }],
-				temperature: 0.1,
-				max_tokens: 300,
+				max_completion_tokens: 300,
 				response_format: { type: 'json_object' }
-			});
+			}));
 
 			const content = response.choices[0].message.content;
 			if (content) {

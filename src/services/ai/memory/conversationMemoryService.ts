@@ -8,6 +8,7 @@ import vectorDatabaseService, {
 } from '../rag/vectorDatabaseService';
 import documentProcessingService from '../rag/documentProcessingService';
 import { v4 as uuidv4 } from 'uuid';
+import { sanitizeNanoChatParams, executeNanoChatCompletion } from '../openai/openAIParamSanitizer';
 
 // Define a specific metadata type for conversation memories to distinguish them from RAG docs
 export interface ConversationMemoryMetadata extends DocumentMetadata {
@@ -102,15 +103,14 @@ Do not be conversational. Your output must be a JSON object with the specified k
 ${turnContext}`;
 
 		try {
-			const response = await this.openai.chat.completions.create({
-				model: process.env.CONVERSATION_SUMMARY_MODEL || process.env.FAST_LLM_MODEL || 'gpt-5-nano', // Fast structured extraction model
+			const response = await executeNanoChatCompletion(this.openai, sanitizeNanoChatParams({
+				model: 'gpt-5-nano',
 				messages: [
 					{ role: 'system', content: systemPrompt },
 					{ role: 'user', content: userPrompt },
 				],
-				temperature: 0.1,
 				response_format: { type: 'json_object' },
-			});
+			}));
 
 			const content = response.choices[0].message.content;
 			if (!content) {

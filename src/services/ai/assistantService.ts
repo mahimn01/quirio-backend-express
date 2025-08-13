@@ -51,6 +51,7 @@ import { ClientDetails } from '../client/types'; // Ensure path is correct
 import streamingService from '../streamingService';
 import { DEFAULT_CHAT_TITLE } from '../../models/chat.model'; // Import Chat model and default title
 import OpenAI from 'openai'; // Import OpenAI
+import { sanitizeNanoChatParams, executeNanoChatCompletion } from './openai/openAIParamSanitizer';
 
 // Initialize OpenAI client (if not already available globally/imported)
 // Ensure API key is configured
@@ -88,14 +89,13 @@ Example: Analyzing 123 Main St Investment
 `;
 
 		// Call OpenAI API (fast nano model)
-		const titleResponse = await openai.chat.completions.create({
-			model: process.env.TITLE_SUMMARY_MODEL || process.env.FAST_LLM_MODEL || 'gpt-5-nano', // fast & cheap
+		const titleResponse = await executeNanoChatCompletion(openai, sanitizeNanoChatParams({
+			model: 'gpt-5-nano',
 			messages: [{ role: 'user', content: titlePrompt }],
-			temperature: 0.5,
-			max_tokens: 20, // Generous limit for a short title
+			max_completion_tokens: 20,
 			n: 1,
-			stop: ['\n'], // Stop at newline
-		});
+			stop: ['\n'],
+		}));
 
 		let generatedTitle = titleResponse.choices[0]?.message?.content?.trim();
 
