@@ -408,17 +408,17 @@ export class responseGeneratorService {
 			const wantsRag = NEEDS_RAG_KEYWORDS.some(k => queryLower.includes(k));
 			const isSimpleQnA = userQuery.length < 120 && !wantsRag && !intentLabel.includes('analysis');
 			// Keep only lightweight tools for simple Q&A
-			const lightweightToolNames = ['general_search', 'date_time', 'math_utility'].map(n => n.toLowerCase());
-			let gatedTools = claudeToolsAll;
-			if (isSimpleQnA) {
-				gatedTools = claudeToolsAll.filter(t => lightweightToolNames.includes((t.name || '').toLowerCase()));
-			}
-			// If RAG not needed, remove retrieval heavy tools
-			if (!wantsRag) {
-				gatedTools = gatedTools.filter(t => !/(rag|document|vector|knowledge|batch_retrieve)/i.test(t.name || ''));
-			}
-			// Safety: if we removed everything, allow none (Claude will just answer)
-			const claudeTools = gatedTools;
+				const lightweightToolNames = ['general_search', 'date_time', 'math_utility'].map(n => n.toLowerCase());
+				let gatedTools = claudeToolsAll;
+				// Keep property & search tools always
+				const ALWAYS_KEEP = /(property|home|web_search|client|save)/i;
+				if (isSimpleQnA && intentLabel !== 'property_search') {
+					gatedTools = claudeToolsAll.filter(t => lightweightToolNames.includes((t.name || '').toLowerCase()) || ALWAYS_KEEP.test(t.name || ''));
+				}
+				if (!wantsRag && intentLabel !== 'property_search') {
+					gatedTools = gatedTools.filter(t => !/(rag|document|vector|knowledge|batch_retrieve)/i.test(t.name || '') || ALWAYS_KEEP.test(t.name || ''));
+				}
+				const claudeTools = gatedTools;
 			logger.info(`[${requestId}] Tool gating: total=${claudeToolsAll.length} -> gated=${claudeTools.length} (simpleQnA=${isSimpleQnA} wantsRag=${wantsRag})`);
 
 			// Dynamic pruning: if prior iteration recorded ineffective tools, remove them unless critical
