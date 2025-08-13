@@ -1328,7 +1328,7 @@ class StreamingService extends EventEmitter {
 
 			// Convert the position map back to an array of ToolCallPosition objects
 			const updatedPositions: ToolCallPosition[] = toolCalls.map(
-				(tool) => {
+				(tool, index) => {
 					// Use existing position if available, otherwise use calculated position
 					const existingPos = existingPositions.find(
 						(pos) => pos.id === tool.id,
@@ -1341,11 +1341,33 @@ class StreamingService extends EventEmitter {
 						position:
 							position !== undefined
 								? position
-								: existingPos?.position || 0,
+								: existingPos?.position || (index * 100), // Ensure unique positions as ultimate fallback
 						placeholder: `[TOOL_CALL:${tool.id}]`,
 					};
 				},
 			);
+
+			// SAFETY: Ensure no duplicate positions that could confuse frontend validation
+			const positionCounts = new Map<number, number>();
+			updatedPositions.forEach(pos => {
+				const count = positionCounts.get(pos.position) || 0;
+				positionCounts.set(pos.position, count + 1);
+			});
+
+			// If there are duplicate positions, redistribute them sequentially
+			const duplicatePositions = Array.from(positionCounts.entries())
+				.filter(([pos, count]) => count > 1)
+				.map(([pos, count]) => pos);
+
+			if (duplicatePositions.length > 0) {
+				logger.warn(`[STREAM] Detected duplicate positions ${duplicatePositions.join(', ')} in message ${messageId}, redistributing sequentially`);
+				
+				updatedPositions.forEach((pos, index) => {
+					if (duplicatePositions.includes(pos.position)) {
+						pos.position = fullText.length + (index * 50); // Place at end with spacing
+					}
+				});
+			}
 
 			// Track parallel tool usage
 			if (toolCalls.length > 1 && !stream.parallelToolsDetected) {
@@ -2785,7 +2807,27 @@ class StreamingService extends EventEmitter {
 
 			// --- Prepare Final Update Data ---
 			const finalToolCalls = stream?.toolCalls || [];
-			const finalToolPositions = stream?.toolCallPositions || [];
+			
+			// CRITICAL FIX: Ensure all tool calls have valid positions before final WebSocket update
+			let finalToolPositions = stream?.toolCallPositions || [];
+			if (finalToolCalls.length > 0) {
+				// Recalculate positions to ensure all tool calls have valid position data
+				finalToolPositions = this.calculateToolCallPositions(
+					messageId,
+					finalMessageText,
+					finalToolCalls
+				);
+				
+				// Update the stream cache with the calculated positions
+				if (stream) {
+					stream.toolCallPositions = finalToolPositions;
+					this.activeStreams.set(messageId, stream);
+				}
+				
+				logger.info(
+					`[STREAM FINAL] Calculated positions for ${finalToolCalls.length} tool calls: [${finalToolPositions.map(p => `${p.id}:${p.position}`).join(', ')}]`
+				);
+			}
 			
 			logger.info(`[STREAM FINAL] Stream cache contains ${stream?.toolCalls?.length || 0} tool calls: [${(stream?.toolCalls || []).map(tc => `${tc.id}(${tc.name}):${tc.status}`).join(', ')}]`);
 			const finalIterationCount = stream?.currentIteration || 1;
