@@ -2786,6 +2786,8 @@ class StreamingService extends EventEmitter {
 			// --- Prepare Final Update Data ---
 			const finalToolCalls = stream?.toolCalls || [];
 			const finalToolPositions = stream?.toolCallPositions || [];
+			
+			logger.info(`[STREAM FINAL] Stream cache contains ${stream?.toolCalls?.length || 0} tool calls: [${(stream?.toolCalls || []).map(tc => `${tc.id}(${tc.name}):${tc.status}`).join(', ')}]`);
 			const finalIterationCount = stream?.currentIteration || 1;
 			const finalStatus = preserveStream
 				? stream!.status
@@ -2799,6 +2801,9 @@ class StreamingService extends EventEmitter {
 			// --- Database Update (Transactional) ---
 			logger.info(
 				`[STREAM] Starting final transaction for ${messageId}. Status: ${finalStatus}, Preserve: ${preserveStream}`,
+			);
+			logger.info(
+				`[STREAM FINAL] Final tool calls being saved: ${finalToolCalls.length} calls [${finalToolCalls.map(tc => `${tc.id}(${tc.name}):${tc.status}`).join(', ')}]`,
 			);
 			const transaction = await Message.sequelize?.transaction();
 			try {
@@ -3183,12 +3188,24 @@ class StreamingService extends EventEmitter {
 				lastDbUpdateTime: now,
 				dbUpdateCount: 1
 			});
+			logger.info(`[DB THROTTLING] ALLOWING first DB update for tool call ${toolCall.id}`);
 			return true;
 		}
 		
-		// Throttle database updates: minimum 500ms between updates
+		// CRITICAL FIX: Always allow 'complete' status updates to ensure final state is saved
+		if (toolCall.status === 'ready' || toolCall.status === 'complete') {
+			tracking.set(toolCall.id, {
+				lastDbUpdateTime: now,
+				dbUpdateCount: lastDbUpdate.dbUpdateCount + 1
+			});
+			logger.info(`[DB THROTTLING] ALLOWING completion DB update for tool call ${toolCall.id} (status: ${toolCall.status})`);
+			return true;
+		}
+		
+		// Throttle database updates: minimum 500ms between updates (for intermediate updates only)
 		const timeSinceLastDbUpdate = now - lastDbUpdate.lastDbUpdateTime;
 		if (timeSinceLastDbUpdate < 500) {
+			logger.warn(`[DB THROTTLING] BLOCKING DB update for tool call ${toolCall.id} (too soon: ${timeSinceLastDbUpdate}ms)`);
 			return false;
 		}
 		
@@ -3198,6 +3215,7 @@ class StreamingService extends EventEmitter {
 			dbUpdateCount: lastDbUpdate.dbUpdateCount + 1
 		});
 		
+		logger.info(`[DB THROTTLING] ALLOWING DB update for tool call ${toolCall.id} (elapsed: ${timeSinceLastDbUpdate}ms)`);
 		return true;
 	}
 
@@ -3485,10 +3503,11 @@ class StreamingService extends EventEmitter {
 				logger.warn(`[STREAM] Failed merging toolCalls for ${messageId}: ${mergeErr}`);
 			}
 
-			logger.debug(
-				`[STREAM DB Update] Updating for tool call ${toolCall.id}. Preserving text length: ${textToSave.length}`,
+			logger.info(
+				`[STREAM DB UPDATE] Saving ${mergedToolCalls.length} tool calls for ${messageId}: [${mergedToolCalls.map(tc => `${tc.id}(${tc.name}):${tc.status}`).join(', ')}]`,
 			);
-			await Message.update(
+			
+			const updateResult = await Message.update(
 				{
 					toolCalls: mergedToolCalls,
 					toolCallPositions: mergedToolCallPositions,
@@ -3500,6 +3519,17 @@ class StreamingService extends EventEmitter {
 				},
 				{ where: { id: messageId } },
 			);
+			
+			logger.info(`[STREAM DB UPDATE] Database update completed for ${messageId}. Rows affected: ${updateResult[0]}`);
+			
+			// Verify what was actually saved to database
+			try {
+				const savedMessage = await Message.findByPk(messageId, { attributes: ['toolCalls'] });
+				const savedToolCalls = (savedMessage as any)?.toolCalls || [];
+				logger.info(`[STREAM DB VERIFY] Database now contains ${savedToolCalls.length} tool calls: [${savedToolCalls.map((tc: any) => `${tc.id}(${tc.name}):${tc.status}`).join(', ')}]`);
+			} catch (verifyErr) {
+				logger.error(`[STREAM DB VERIFY] Failed to verify saved tool calls: ${verifyErr}`);
+			}
 
 			// Update stream cache for last saved length
 			if (stream) {
