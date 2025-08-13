@@ -2428,17 +2428,19 @@ export class ClaudeService {
 						if (Array.isArray(params.messages)) {
 							const systemMsg = params.messages.find((m: any) => m.role === 'system');
 							if (systemMsg) {
+								// Anthropic currently only supports cache_control type 'ephemeral'. Replace any previous 'persistent' usage.
 								if (typeof systemMsg.content === 'string') {
 									// Transform into block structure with cache_control
-									systemMsg.content = [{ type: 'text', text: systemMsg.content, cache_control: { type: 'persistent' } }];
+									systemMsg.content = [{ type: 'text', text: systemMsg.content, cache_control: { type: 'ephemeral' } }];
 								} else if (Array.isArray(systemMsg.content) && systemMsg.content.length > 0) {
 									// Attach cache_control only to first text block if not already present
 									const first = systemMsg.content[0];
-									if (first && typeof first === 'object' && !first.cache_control) {
-										first.cache_control = { type: 'persistent' };
+									if (first && typeof first === 'object') {
+										// Normalize any existing unsupported type
+										first.cache_control = { type: 'ephemeral' };
 									}
 								} else if (!systemMsg.content) {
-									systemMsg.content = [{ type: 'text', text: '', cache_control: { type: 'persistent' } }];
+									systemMsg.content = [{ type: 'text', text: '', cache_control: { type: 'ephemeral' } }];
 								}
 								cacheSegments.push({ name: 'system', hash: 'dynamic', length: Array.isArray(systemMsg.content) ? JSON.stringify(systemMsg.content).length : (systemMsg.content?.length || 0) });
 							}
@@ -2451,8 +2453,8 @@ export class ClaudeService {
 								const { cache_control: _discard, ...rest } = t; // start from clean state
 								if (cacheableToolNames.has(rest.name) && cachedToolCount < 3) {
 									cachedToolCount++;
-									const controlType = rest.name === 'lookup_property_data' ? 'persistent' : 'ephemeral';
-									return { ...rest, cache_control: { type: controlType } };
+									// Always use ephemeral (Anthropic only supports this currently)
+									return { ...rest, cache_control: { type: 'ephemeral' } };
 								}
 								return rest;
 							});
@@ -2619,6 +2621,35 @@ export class ClaudeService {
 
 				// Ensure streaming is enabled and all parameters are properly formatted AFTER preflight modifications
 				const streamParams = { ...params, stream: true };
+
+				// FINAL CACHE_CONTROL SANITIZATION: remove/normalize any unsupported types (allow only 'ephemeral')
+				try {
+					if (Array.isArray(streamParams.messages)) {
+						for (const m of streamParams.messages) {
+							if (Array.isArray(m?.content)) {
+								for (const block of m.content) {
+									if (block && typeof block === 'object' && block.cache_control) {
+										if (!block.cache_control.type || block.cache_control.type !== 'ephemeral') {
+											block.cache_control = { type: 'ephemeral' };
+										}
+									}
+								}
+							}
+						}
+					}
+					if (Array.isArray(streamParams.tools)) {
+						streamParams.tools = streamParams.tools.map((t: any) => {
+							if (t && t.cache_control) {
+								if (!t.cache_control.type || t.cache_control.type !== 'ephemeral') {
+									return { ...t, cache_control: { type: 'ephemeral' } };
+								}
+							}
+							return t;
+						});
+					}
+				} catch (sanitizeErr) {
+					logger.warn(`[${requestId}] Cache control sanitization failed (continuing)`, sanitizeErr);
+				}
 				// Define currentTimeout (was previously referenced without definition)
 				const currentTimeout = calculatedTimeout;
 
