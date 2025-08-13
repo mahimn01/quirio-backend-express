@@ -1,7 +1,8 @@
 /**
  * @file claudeService.ts
- * Enterprise-grade Claude integration service with enhanced extended thinking capabilities
- * and parallel tool use support for Claude 3.7 Sonnet
+ * Enterprise-grade Claude 4 integration service with fine-grained tool streaming,
+ * interleaved thinking capabilities, and parallel tool use support
+ * Compatible with Claude Sonnet 4, Opus 4, and Opus 4.1
  */
 
 import Anthropic from '@anthropic-ai/sdk';
@@ -2348,13 +2349,36 @@ export class ClaudeService {
 			delete params.thinking;
 		}
 
-		// Set beta headers for additional features
+		// Set beta headers for Claude 4 features
 		const betaHeaders: Record<string, string> = {};
+		const betaFeatures: string[] = [];
+
+		// Enable fine-grained tool streaming for all tool calls (Claude 4 feature)
+		if (params.tools && params.tools.length > 0) {
+			betaFeatures.push('fine-grained-tool-streaming-2025-05-14');
+			logger.info(`Enabling fine-grained tool streaming for Claude 4`);
+		}
 
 		// Enable interleaved thinking (tools + thinking together)
 		if (enableExtendedThinking && params.tools && params.tools.length > 0) {
-			betaHeaders['anthropic-beta'] = 'interleaved-thinking-2025-05-14';
+			betaFeatures.push('interleaved-thinking-2025-05-14');
 			logger.info(`Enabling interleaved thinking for Claude 4 with tools`);
+		}
+
+		// Combine beta features into single header
+		if (betaFeatures.length > 0) {
+			betaHeaders['anthropic-beta'] = betaFeatures.join(',');
+		}
+
+		// Claude 4 Parameter Validation: Opus 4.1 cannot have both temperature and top_p
+		if (params.model?.includes('claude-opus-4-1') && params.temperature !== undefined && params.top_p !== undefined) {
+			logger.warn(`Claude Opus 4.1 cannot specify both temperature and top_p. Removing top_p parameter.`);
+			delete params.top_p;
+		}
+
+		// Apply Claude 4 enhanced top_p defaults (changed from 0.999 to 0.99)
+		if (!params.top_p && !params.temperature) {
+			params.top_p = 0.99; // Claude 4 default for better answer quality
 		}
 
 		// Enable long output for Claude 4 (64K tokens)
@@ -3410,8 +3434,18 @@ export class ClaudeService {
 								}
 
 								case 'message_stop':
+									// Handle Claude 4 refusal stop reason
+									if (fullMessage && fullMessage.stop_reason === 'refusal') {
+										const refusalMessage = "I cannot provide a response to this request due to content policy restrictions. Please rephrase your request or ask something else I can help with.";
+										logger.warn(`[${requestId}] Claude 4 refusal stop reason encountered`);
+										
+										// Call error handler with specific refusal error
+										onError(new Error(`REFUSAL: ${refusalMessage}`));
+										break; // Exit the case, not the function
+									}
+									
 									logger.info(
-										`Message stop event received for request ${requestId}`,
+										`Message stop event received for request ${requestId} - Stop reason: ${fullMessage?.stop_reason || 'unknown'}`,
 									);
 
 									// Complete thinking storage if enabled

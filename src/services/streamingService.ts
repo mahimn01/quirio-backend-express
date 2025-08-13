@@ -2544,13 +2544,14 @@ class StreamingService extends EventEmitter {
 				);
 				if (!shouldProcessUpdate) {
 					// Skip redundant or too-frequent updates
+					logger.debug(`[STREAM] Skipping tool call update for ${toolCall.id} (rate limited)`);
 					return;
 				}
 			}
 
 			// Log the current state before processing
 			logger.info(
-				`[STREAM] Text before tool call processing: ${stream.text?.length || 0} chars`,
+				`[STREAM] Processing tool call ${toolCall.id} (${toolCall.name}) - Event: ${eventType} - Current tools in stream: ${stream.toolCalls.length}`,
 			);
 
 			// CRITICAL: Ensure accumulated text is current before tool call processing
@@ -2621,6 +2622,9 @@ class StreamingService extends EventEmitter {
 				);
 			}
 
+			// Log what we're sending to database
+			logger.info(`[STREAM] Sending to DB - Tool calls: [${stream.toolCalls.map(tc => `${tc.id}(${tc.name})`).join(', ')}]`);
+			
 			// Update database with proper text preservation
 			this._updateMessageWithToolCall(
 				messageId,
@@ -2637,9 +2641,9 @@ class StreamingService extends EventEmitter {
 			// Update stream in cache
 			this.activeStreams.set(messageId, stream);
 
-			// Log completion
+			// Log completion with tool call count
 			logger.info(
-				`[STREAM] Updated message ${messageId} with tool call ${toolCall.id} (${eventType})`,
+				`[STREAM] Updated message ${messageId} with tool call ${toolCall.id} (${eventType}) - Total tool calls now: ${stream.toolCalls.length}`,
 			);
 		} catch (error) {
 			logger.error(
@@ -3084,8 +3088,8 @@ class StreamingService extends EventEmitter {
 	}
 
 	/**
-	 * CRITICAL: Intelligent rate limiting and deduplication for tool call updates
-	 * Prevents excessive database/WebSocket operations while preserving granular functionality
+	 * CLAUDE 4 COMPATIBLE: Intelligent rate limiting optimized for fine-grained tool streaming
+	 * Handles Claude 4's increased granularity while preventing actual infinite loops
 	 */
 	private _shouldProcessToolCallUpdate(
 		stream: ActiveStream, 
@@ -3114,23 +3118,26 @@ class StreamingService extends EventEmitter {
 			return true;
 		}
 		
-		// Rate limiting: Minimum 100ms between updates for same tool call
+		// Claude 4 Fine-Grained Streaming: More permissive rate limiting
 		const timeSinceLastUpdate = now - lastUpdate.lastUpdateTime;
-		if (timeSinceLastUpdate < 100) {
-			// However, allow if it's a sequence number jump (indicates important state change)
+		
+		// Only block extremely rapid updates (< 25ms) to prevent actual infinite loops
+		if (timeSinceLastUpdate < 25) {
+			// Allow if sequence number indicates genuine progress
 			const sequenceJump = (toolCall.updateSequence || 0) - lastUpdate.lastUpdateSequence;
-			if (sequenceJump <= 1) {
-				return false; // Skip minor sequential updates
+			if (sequenceJump <= 0) {
+				return false; // Block only identical sequence updates within 25ms
 			}
 		}
 		
-		// Content-based deduplication: Skip if no meaningful content change
+		// Content-based deduplication: More granular for Claude 4
 		const currentAccumulatedLength = toolCall.accumulatedInput?.length || 0;
 		const lengthDelta = Math.abs(currentAccumulatedLength - lastUpdate.lastAccumulatedLength);
 		
-		// Skip if content hasn't grown significantly (less than 50 characters)
-		if (lengthDelta < 50 && timeSinceLastUpdate < 500) {
-			return false;
+		// Claude 4: Allow smaller content changes (10+ characters vs 50)
+		// Block only truly identical content within short time windows
+		if (lengthDelta === 0 && timeSinceLastUpdate < 100) {
+			return false; // Skip only identical content within 100ms
 		}
 		
 		// Allow update and update tracking
@@ -3141,8 +3148,8 @@ class StreamingService extends EventEmitter {
 			lastAccumulatedLength: currentAccumulatedLength
 		});
 		
-		// Log rate limiting statistics for monitoring
-		if (lastUpdate.updateCount > 20) {
+		// Log rate limiting statistics for monitoring (Claude 4 will have higher counts)
+		if (lastUpdate.updateCount > 50) { // Increased threshold for Claude 4
 			logger.debug(
 				`[STREAM] Tool call ${toolCallId} update #${lastUpdate.updateCount + 1} (Rate limited: content Δ${lengthDelta}, time Δ${timeSinceLastUpdate}ms)`,
 			);
@@ -3452,6 +3459,9 @@ class StreamingService extends EventEmitter {
 					for (const c of existingCalls) byId.set(c.id, c);
 					for (const c of toolCalls) byId.set(c.id, { ...(byId.get(c.id) || {}), ...c });
 					mergedToolCalls = Array.from(byId.values());
+					
+					logger.info(`[STREAM] Tool call merge: existing=${existingCalls.length}, incoming=${toolCalls.length}, merged=${mergedToolCalls.length}`);
+					logger.info(`[STREAM] Merged tool call IDs: ${mergedToolCalls.map(tc => `${tc.id}(${tc.name})`).join(', ')}`);
 
 					// Merge positions by id (prefer latest numeric position)
 					const posById = new Map<string, any>();

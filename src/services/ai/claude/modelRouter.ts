@@ -13,8 +13,9 @@ const SIMPLE_INTENTS = new Set([
 
 export function decideModel(ctx: RoutingContext): { model: string; variant: 'simple' | 'complex'; reason: string } {
   const lengthTokens = estimateTokens(ctx.userQuery);
-  const simpleModel = process.env.CLAUDE_SIMPLE_MODEL || 'claude-haiku-4-20240510';
-  const complexModel = process.env.CLAUDE_MODEL || 'claude-sonnet-4-20250514';
+  // Use correct Claude 4 model names as per official documentation
+  const simpleModel = process.env.CLAUDE_SIMPLE_MODEL || 'claude-3-5-haiku-20241022'; // Current Haiku model
+  const complexModel = process.env.CLAUDE_MODEL || 'claude-sonnet-4-20250514'; // Claude 4 Sonnet
 
   // Heuristics for simple
   const lowLength = lengthTokens < 200;
