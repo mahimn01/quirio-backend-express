@@ -1928,10 +1928,10 @@ export class AttachmentManager {
           throw new Error(`Document not found: ${documentId}`);
         }
 
-        // Align with Document model fields (name, mimetype, size)
-        const fileName = (document as any).name || document.fileName || 'unknown';
-        const mimeType = (document as any).mimetype || document.mimeType || 'application/octet-stream';
-        const fileSize = (document as any).size || document.fileSize || 0;
+  // Align with Document model fields (name, mimetype, size)
+  let fileName = (document as any).name || document.fileName || 'unknown';
+  let mimeType = (document as any).mimetype || document.mimeType || 'application/octet-stream';
+  let fileSize = (document as any).size || document.fileSize || 0;
         
         logger.debug(`[${requestId}] Found document in DB: ${fileName} (${mimeType}, ${fileSize} bytes)`);
 
@@ -1953,7 +1953,55 @@ export class AttachmentManager {
           throw new Error(`No file reference found for document: ${documentId}`);
         }
 
-        // Convert to base64 for Claude API
+        // Attempt conversion for DOCX/XLSX/HTML before base64 encoding so Claude gets readable text
+        let conversionApplied = '';
+        try {
+          const ext = (path.extname(fileName) || '').toLowerCase();
+          const convertible = this.config.conversionMimeTypes.has(mimeType) || ['.docx', '.doc', '.xlsx', '.xls', '.html', '.htm'].includes(ext);
+          if (convertible) {
+            // Ensure tmp directory exists
+            const tmpDir = path.join(process.cwd(), 'tmp');
+            try { await fs.promises.mkdir(tmpDir, { recursive: true }); } catch (e) { /* ignore mkdir race */ }
+            // Write original buffer to temp file for converter APIs that require a path
+            const originalTempPath = path.join(tmpDir, `${document.id}_${Date.now()}${ext || ''}`);
+            await fs.promises.writeFile(originalTempPath, fileContent);
+            this.tempFiles.add(originalTempPath);
+
+            const converted = await this.convertFile(originalTempPath, fileName, mimeType, requestId);
+            if (converted) {
+              // Read converted artifact and update metadata
+              const convertedBuffer = await fs.promises.readFile(converted.filePath);
+              fileContent = convertedBuffer;
+              fileName = converted.fileName;
+              mimeType = converted.mimeType;
+              fileSize = converted.fileSize ?? fileSize;
+              conversionApplied = converted.conversionApplied || '';
+              this.tempFiles.add(converted.filePath);
+              logger.info(`[${requestId}] Applied conversion for chat attachment`, { conversionApplied, newMimeType: mimeType, fileName });
+            } else if (ext === '.docx' || ext === '.doc' || ext === '.xlsx' || ext === '.xls') {
+              // Hard fallback: don't pass binary as text; embed a small readable note instead
+              const note = `Attachment ${fileName} could not be converted on the server. Please download and re-upload as PDF or plain text for best results.`;
+              fileContent = Buffer.from(note, 'utf8');
+              fileName = `${path.basename(fileName, ext)}.txt`;
+              mimeType = 'text/plain';
+              conversionApplied = 'Fallback note (conversion unavailable)';
+              logger.warn(`[${requestId}] Conversion unavailable; substituting readable note for ${documentId}`);
+            }
+          }
+        } catch (convErr: any) {
+          logger.warn(`[${requestId}] Conversion step failed; proceeding with safe fallback`, { error: convErr.message });
+          // Ensure we never pass raw Office binaries as text
+          if (mimeType.includes('officedocument') || mimeType.includes('ms-excel') || mimeType.includes('msword')) {
+            const ext = (path.extname(fileName) || '').toLowerCase();
+            const note = `Attachment ${fileName} could not be converted due to an error. Please download and re-upload as PDF or plain text.`;
+            fileContent = Buffer.from(note, 'utf8');
+            fileName = `${path.basename(fileName, ext)}.txt`;
+            mimeType = 'text/plain';
+            conversionApplied = 'Fallback note (conversion error)';
+          }
+        }
+
+        // Convert to base64 for Claude API (after any conversion)
         const base64Data = fileContent.toString('base64');
         
         // Create Claude 4 fileBlock for PDFs and images
@@ -1986,7 +2034,8 @@ export class AttachmentManager {
             fileSize,
             processedAt: new Date(),
             base64Data: shouldCreateFileBlock ? undefined : base64Data, // For text conversion
-            documentId: document.id
+            documentId: document.id,
+            conversionApplied: conversionApplied || undefined
           }
         };
 
