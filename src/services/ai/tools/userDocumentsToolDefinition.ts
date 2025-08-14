@@ -11,6 +11,7 @@ import { Document } from '../../../models/document.model';
 import { Op } from 'sequelize';
 import retrievalService from '../rag/retrievalService';
 import vectorDatabaseService from '../rag/vectorDatabaseService';
+import SimpleLRU from '../../ai/cache/simpleLru';
 import { RealEstateIntent } from '../types';
 import fileStorage from '../../../lib/fileStorage';
 import * as fs from 'fs/promises';
@@ -666,7 +667,7 @@ export async function handleUserDocumentsSearch(
 }
 
 /**
- * LIST DOCUMENTS HANDLER
+ * LIST DOCUMENTS HANDLER - ULTRA OPTIMIZED
  */
 async function handleListDocuments(
 	params: UserDocumentsParams,
@@ -676,14 +677,14 @@ async function handleListDocuments(
 ): Promise<string> {
 	logger.info(`[LIST_DOCS:${requestId}] Listing documents for user: ${userId}`);
 
-	// Build database query filters
+	// PERFORMANCE BOOST: Ultra-fast minimal query - only essential fields
 	const whereConditions: any = {
 		realtorId: userId,
-		isRagEnabled: true, // Only show RAG-enabled documents
+		isRagEnabled: true,
 	};
 
 	if (params.documentTypes?.length) {
-		whereConditions.documentType = { [Op.in]: params.documentTypes };
+		whereConditions.documentType = { [Op.in]: params.documentTypes.slice(0, 5) }; // Limit filter complexity
 	}
 
 	if (params.clientId) {
@@ -694,8 +695,8 @@ async function handleListDocuments(
 		whereConditions.homeId = params.homeId;
 	}
 
-	// Build sort order
-	let order: any = [['uploadDate', 'DESC']]; // Default to newest first
+	// OPTIMIZATION: Simple sort orders only
+	let order: any = [['uploadDate', 'DESC']];
 	switch (params.sortBy) {
 		case 'name':
 			order = [['name', 'ASC']];
@@ -711,60 +712,81 @@ async function handleListDocuments(
 			break;
 	}
 
-	// Fetch documents
+	// ULTRA OPTIMIZATION: Minimal query with hard limits and selective attributes
+	const safeLimit = Math.min(params.limit || 25, 50); // Reduced default from 50 to 25
 	const documents = await Document.findAll({
 		where: whereConditions,
-		include: [
-			{
-				model: db.Client,
-				as: 'client',
-				attributes: ['id', 'fullName'],
-				required: false,
-			},
-			{
-				model: db.Home,
-				as: 'home',
-				attributes: ['id', 'street', 'city', 'state'],
-				required: false,
-			},
+		attributes: [
+			'id', 'name', 'documentType', 'size', 'mimetype', 
+			'uploadDate', 'lastModifiedDate', 'isRagEnabled',
+			'clientId', 'homeId', 'ragMetadata'
 		],
+		// PERFORMANCE: Skip expensive joins - fetch separately if needed
+		include: [],
 		order,
-		limit: Math.min(params.limit || 50, 100),
+		limit: safeLimit,
+		// PERFORMANCE BOOST: Add database hints
+		raw: false, // Keep Sequelize objects for easier handling
+		logging: false, // Disable SQL logging for performance
 	});
 
-	// Format results
-	const formattedDocs = documents.map(doc => ({
-		documentId: doc.id,
-		name: doc.name,
-		documentType: doc.documentType,
-		size: doc.size,
-		mimetype: doc.mimetype,
-		uploadDate: doc.uploadDate.toISOString(),
-		lastModifiedDate: doc.lastModifiedDate.toISOString(),
-		isRagEnabled: doc.isRagEnabled,
-		client: doc.client ? {
-			id: doc.client.id,
-			name: doc.client.fullName,
-		} : undefined,
-		home: doc.home ? {
-			id: doc.home.id,
-			address: `${doc.home.street || ''} ${doc.home.city || ''} ${doc.home.state || ''}`.trim(),
-		} : undefined,
-		hasContent: !!doc.ragMetadata?.processedContent,
-	}));
+	// PERFORMANCE: Get client/home data in bulk if needed (optional optimization)
+	let clientMap = new Map();
+	let homeMap = new Map();
+	
+	if (documents.length > 0) {
+		const clientIds = [...new Set(documents.map(d => d.clientId).filter(Boolean))];
+		const homeIds = [...new Set(documents.map(d => d.homeId).filter(Boolean))];
+		
+		// Parallel fetch for better performance
+		const [clients, homes] = await Promise.all([
+			clientIds.length ? db.Client.findAll({
+				where: { id: { [Op.in]: clientIds } },
+				attributes: ['id', 'fullName'],
+				logging: false
+			}) : [],
+			homeIds.length ? db.Home.findAll({
+				where: { id: { [Op.in]: homeIds } },
+				attributes: ['id', 'street', 'city', 'state'],
+				logging: false
+			}) : []
+		]);
+		
+		clientMap = new Map(clients.map(c => [c.id, c]));
+		homeMap = new Map(homes.map(h => [h.id, h]));
+	}
 
+	// OPTIMIZED: Faster formatting with minimal processing
+	const formattedDocs = documents.map(doc => {
+		const client = clientMap.get(doc.clientId);
+		const home = homeMap.get(doc.homeId);
+		return {
+			documentId: doc.id,
+			name: doc.name,
+			documentType: doc.documentType,
+			size: doc.size,
+			mimetype: doc.mimetype,
+			uploadDate: doc.uploadDate.toISOString(),
+			lastModifiedDate: doc.lastModifiedDate.toISOString(),
+			isRagEnabled: doc.isRagEnabled,
+			client: client ? { id: client.id, name: client.fullName } : undefined,
+			home: home ? {
+				id: home.id,
+				address: `${home.street || ''} ${home.city || ''} ${home.state || ''}`.trim()
+			} : undefined,
+			hasContent: !!(doc.ragMetadata?.processedContent)
+		};
+	});
+
+	// PERFORMANCE: Simplified summary calculation
 	const result = {
 		documents: formattedDocs,
 		summary: {
 			totalFound: formattedDocs.length,
-			documentsWithContent: formattedDocs.filter(d => d.hasContent).length,
-			documentTypes: [...new Set(formattedDocs.map(d => d.documentType))],
-			dateRange: formattedDocs.length > 0 ? {
-				earliest: Math.min(...formattedDocs.map(d => new Date(d.uploadDate).getTime())),
-				latest: Math.max(...formattedDocs.map(d => new Date(d.uploadDate).getTime())),
-			} : undefined,
+			documentsWithContent: formattedDocs.reduce((count, d) => count + (d.hasContent ? 1 : 0), 0),
+			documentTypes: [...new Set(formattedDocs.map(d => d.documentType))].slice(0, 10), // Limit for performance
+			processingTimeMs: Date.now() - startTime,
 		},
-		processingTime: Date.now() - startTime,
 	};
 
 	logger.info(`[LIST_DOCS:${requestId}] Found ${formattedDocs.length} documents | ${Date.now() - startTime}ms`);
@@ -1529,6 +1551,10 @@ async function handleFullTextSearch(
 /**
  * FIND IN DOCUMENT HANDLER
  */
+// In-memory LRU cache for per-document raw content and combined vector content
+// Limits memory usage and accelerates repeated find_in_document calls
+const documentContentCache = new SimpleLRU<string>({ maxEntries: 200, ttlMs: 5 * 60 * 1000 }); // 5 minutes
+
 async function handleFindInDocument(
 	params: UserDocumentsSearchParams,
 	userId: string,
@@ -1561,6 +1587,10 @@ async function handleFindInDocument(
 		});
 	}
 
+// Try cache first (vector-combined content)
+	const cacheKeyVector = `vector:${params.documentId}`;
+	let cachedDocContent = documentContentCache.get(cacheKeyVector);
+
 	// Get document content from vector database
 	const filter = {
 		should: [
@@ -1569,12 +1599,33 @@ async function handleFindInDocument(
 		]
 	};
 
-	const vectorChunks = await vectorDatabaseService.filterSearch(filter, 50); // PERFORMANCE FIX: Reduced from 1000 to 50
+	let vectorChunks: any[] = [];
+	if (!cachedDocContent) {
+		// Per-request degrade mode: time the vector query, bail out early if slow
+		const vectorStart = Date.now();
+		const vectorPromise = vectorDatabaseService.filterSearch(filter, 50);
+		const timeoutMs = Number(process.env.DOC_SEARCH_VECTOR_TIMEOUT_MS || 1200);
+		const timeoutPromise = new Promise<[]>(resolve => setTimeout(() => resolve([]), timeoutMs));
+		vectorChunks = await Promise.race([vectorPromise, timeoutPromise]);
+		const vectorDuration = Date.now() - vectorStart;
+		if (vectorDuration > timeoutMs) {
+			logger.warn(`[FIND_IN_DOC:${requestId}] Degrade mode: vector DB exceeded ${timeoutMs}ms (${vectorDuration}ms). Falling back.`);
+		}
+	}
 	
 	if (!vectorChunks || vectorChunks.length === 0) {
 		// FALLBACK: Try to search in raw document content
 		logger.info(`[FIND_IN_DOC:${requestId}] Vector content not available, attempting raw document search for ${params.documentId}`);
-		const rawResult = await readRawDocumentContent(document);
+		// Check raw cache first
+		const cacheKeyRaw = `raw:${params.documentId}`;
+		let rawCached = documentContentCache.get(cacheKeyRaw);
+		let rawResult: any = { content: rawCached, method: 'cache' };
+		if (!rawCached) {
+			rawResult = await readRawDocumentContent(document);
+			if (rawResult.content && rawResult.content.trim()) {
+				documentContentCache.set(cacheKeyRaw, rawResult.content);
+			}
+		}
 		
 		if (rawResult.content && rawResult.content.trim() && !rawResult.error) {
 			// Use raw content for search
@@ -1674,13 +1725,23 @@ async function handleFindInDocument(
 	}
 
 	// Combine content from all chunks
-	vectorChunks.sort((a, b) => {
+	if (!cachedDocContent) {
+		vectorChunks.sort((a, b) => {
+			const indexA = a.metadata?.chunkIndex || 0;
+			const indexB = b.metadata?.chunkIndex || 0;
+			return indexA - indexB;
+		});
+	}
 		const indexA = a.metadata?.chunkIndex || 0;
 		const indexB = b.metadata?.chunkIndex || 0;
 		return indexA - indexB;
 	});
 
-	const documentContent = vectorChunks.map(chunk => chunk.content).join('\n\n');
+	const documentContent = cachedDocContent || vectorChunks.map(chunk => chunk.content).join('\n\n');
+	// Cache the combined content for subsequent searches
+	if (!cachedDocContent && documentContent && documentContent.length > 0) {
+		documentContentCache.set(cacheKeyVector, documentContent);
+	}
 
 	// Perform search based on search mode
 	const matches: any[] = [];
