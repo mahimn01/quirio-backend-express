@@ -236,7 +236,7 @@ export class Message extends Model {
 	public thinkingCompletedAt?: Date;
 	public thinkingUpdatedAt?: Date;
 	public thinkingTokens?: number;
-	public toolCallPositions?: Map<string, number>;
+	public toolCallPositions?: any[];
 
 	// Home Gathering Fields (JSONB for arrays/objects)
 	public hasHomeGathering?: boolean; // Flag if HG was attempted
@@ -304,6 +304,7 @@ export class Message extends Model {
 			'knowledgeToolResults',
 			'savedHomeIds',
 			'errorContext',
+			'toolCallPositions',
 		].forEach((field) => {
 			if (values[field] && typeof values[field] === 'string') {
 				try {
@@ -313,6 +314,21 @@ export class Message extends Model {
 				}
 			}
 		});
+
+		// Ensure toolCallPositions is an array (some historical rows may have been stored as an object map)
+		if (values.toolCallPositions && !Array.isArray(values.toolCallPositions)) {
+			if (typeof values.toolCallPositions === 'object') {
+				const obj = values.toolCallPositions as Record<string, any>;
+				values.toolCallPositions = Object.keys(obj).map((id) => ({
+					id,
+					name: obj[id]?.name || 'Tool',
+					position: typeof obj[id]?.position === 'number' ? obj[id].position : Number(obj[id]) || 0,
+					placeholder: `[TOOL_CALL:${id}]`,
+				}));
+			} else {
+				values.toolCallPositions = [];
+			}
+		}
 
 		return values;
 	}
