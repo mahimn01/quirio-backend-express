@@ -1431,7 +1431,11 @@ export class AttachmentManager {
   }
 
   private async getDocumentIdFromAttachment(attachment: MessageAttachment): Promise<string | undefined> {
-    if ((attachment as any).documentId) return (attachment as any).documentId;
+  // 1) Direct documentId on attachment
+  if ((attachment as any).documentId) return (attachment as any).documentId;
+  // 2) fileId commonly used by frontend for file attachments
+  const fileId = (attachment as any).fileId;
+  if (fileId && this.isValidUUID(fileId)) return fileId;
     
     const url = (attachment as any).url;
     if (url) {
@@ -1442,6 +1446,18 @@ export class AttachmentManager {
       const genericUuidPattern = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
       const genericMatch = url.match(genericUuidPattern);
       if (genericMatch && genericMatch[1]) return genericMatch[1];
+    }
+    // 4) Fallback: attempt resolve via fileReference in DB
+    if (db && Document) {
+      try {
+        const ref = (attachment as any).fileReference;
+        if (ref) {
+          const byRef = await Document.findOne({ where: { fileReference: ref }, attributes: ['id'] });
+          if (byRef) return byRef.id;
+        }
+      } catch (err) {
+        logger.debug('Failed to resolve document by fileReference:', err);
+      }
     }
     
     if (attachment.id && this.isValidUUID(attachment.id) && db && Document) {
@@ -1893,8 +1909,16 @@ export class AttachmentManager {
           throw new Error('Document model not available');
         }
 
-        // Use attachment.documentId to find the document (as defined in FileAttachment interface)
-        const documentId = (attachment as any).documentId;
+        // Resolve documentId from attachment fields or URL
+        let documentId = (attachment as any).documentId as string | undefined;
+        if (!documentId) {
+          documentId = await this.getDocumentIdFromAttachment(attachment);
+        }
+        if (!documentId) {
+          // As a final fallback, try fileId directly if it looks like a UUID
+          const maybeId = (attachment as any).fileId;
+          if (maybeId && this.isValidUUID(maybeId)) documentId = maybeId;
+        }
         if (!documentId) {
           throw new Error(`No documentId found in attachment: ${attachment.id}`);
         }
@@ -1904,16 +1928,17 @@ export class AttachmentManager {
           throw new Error(`Document not found: ${documentId}`);
         }
 
-        const fileName = document.fileName || 'unknown';
-        const mimeType = document.mimeType || 'application/octet-stream';
-        const fileSize = document.fileSize || 0;
+        // Align with Document model fields (name, mimetype, size)
+        const fileName = (document as any).name || document.fileName || 'unknown';
+        const mimeType = (document as any).mimetype || document.mimeType || 'application/octet-stream';
+        const fileSize = (document as any).size || document.fileSize || 0;
         
         logger.debug(`[${requestId}] Found document in DB: ${fileName} (${mimeType}, ${fileSize} bytes)`);
 
         // Get file content from storage using the document's file reference
         let fileContent: Buffer;
         
-        if (document.fileReference) {
+  if (document.fileReference) {
           // Get file stream from storage and convert to buffer
           const fileStream = await fileStorage.openReadStream(document.fileReference);
           const chunks: Buffer[] = [];
