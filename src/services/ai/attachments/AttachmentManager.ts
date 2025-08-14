@@ -1886,16 +1886,22 @@ export class AttachmentManager {
 
     for (const attachment of attachments) {
       try {
-        logger.debug(`[${requestId}] Processing chat attachment via user documents: ${attachment.id}`);
+        logger.debug(`[${requestId}] Processing chat attachment via user documents: ${attachment.id} (type: ${attachment.type}, documentId: ${(attachment as any).documentId})`);
 
         // Get document from database using the attachment ID
         if (!Document) {
           throw new Error('Document model not available');
         }
 
-        const document = await Document.findByPk(attachment.id);
+        // Use attachment.documentId to find the document (as defined in FileAttachment interface)
+        const documentId = (attachment as any).documentId;
+        if (!documentId) {
+          throw new Error(`No documentId found in attachment: ${attachment.id}`);
+        }
+
+        const document = await Document.findByPk(documentId);
         if (!document) {
-          throw new Error(`Document not found: ${attachment.id}`);
+          throw new Error(`Document not found: ${documentId}`);
         }
 
         const fileName = document.fileName || 'unknown';
@@ -1919,7 +1925,7 @@ export class AttachmentManager {
           fileContent = Buffer.concat(chunks);
           logger.debug(`[${requestId}] Retrieved file content from storage: ${fileContent.length} bytes`);
         } else {
-          throw new Error(`No file reference found for document: ${attachment.id}`);
+          throw new Error(`No file reference found for document: ${documentId}`);
         }
 
         // Convert to base64 for Claude API
@@ -1965,7 +1971,17 @@ export class AttachmentManager {
         logger.info(`[${requestId}] Successfully processed chat attachment: ${fileName}`);
 
       } catch (error: any) {
-        logger.error(`[${requestId}] Failed to process chat attachment ${attachment.id}:`, error);
+        logger.error(`[${requestId}] Failed to process chat attachment ${attachment.id} (type: ${attachment.type}, documentId: ${(attachment as any).documentId}):`, {
+          error: error.message,
+          attachment: {
+            id: attachment.id,
+            type: attachment.type,
+            name: attachment.name,
+            url: attachment.url,
+            documentId: (attachment as any).documentId,
+            metadata: attachment.metadata
+          }
+        });
         
         const errorResult: AttachmentResult = {
           id: attachment.id,
