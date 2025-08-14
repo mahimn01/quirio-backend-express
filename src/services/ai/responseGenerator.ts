@@ -359,34 +359,14 @@ export class responseGeneratorService {
 					originalContentBlocks = originalUserContent;
 				}
 
-				// Create file handling guidance based on attachments
+				// Minimal file handling guidance - let Claude 4's natural behavior handle domain context
 				let fileHandlingGuidance = '';
 				if (attachments && attachments.length > 0) {
-					const attachmentTypes = attachments.map(att => att.mimeType || 'unknown').join(', ');
 					fileHandlingGuidance = `
 
-<CRITICAL_FILE_HANDLING_INSTRUCTIONS>
-IMPORTANT: You have ${attachments.length} file(s) attached to this message (${attachmentTypes}).
-
-FOR ATTACHED FILES:
-- You can DIRECTLY access and analyze all attached files (PDFs, Word docs, Excel, images, etc.)
-- These files are immediately available to you in this conversation
-- DO NOT use the 'user_documents' or 'user_documents_search' tools for files that are attached to THIS message
-- Attached files are already processed and accessible - analyze them directly
-
-FOR OTHER DOCUMENTS (not attached):
-- You MAY still use 'user_documents' and 'user_documents_search' tools to access the user's document database
-- These tools are for documents that are NOT attached to the current message
-- Use these tools if the user asks about other documents they've uploaded previously
-
-EXAMPLE SCENARIOS:
-✅ CORRECT: User uploads a PDF and asks about it → Analyze the attached PDF directly
-✅ CORRECT: User uploads a PDF but asks about "the contract I uploaded last week" → Use user_documents tools for the older contract
-❌ INCORRECT: User uploads a PDF → Using user_documents tool to try to find the same PDF
-❌ INCORRECT: User asks about attached files → Using user_documents tools instead of reading attached files
-
-Remember: Attached files = Direct access, Other documents = Use user_documents tools
-</CRITICAL_FILE_HANDLING_INSTRUCTIONS>
+<file_context>
+Note: ${attachments.length} file(s) attached to this message. Use attached files directly - do not use user_documents tools for attached files.
+</file_context>
 
 `;
 				}

@@ -167,33 +167,14 @@ export class KnowledgeGatheringService {
 				'knowledge', // Assuming tool definitions have a 'toolType' property
 			);
 
-			// Create file handling guidance for knowledge gathering
+			// Minimal guidance for knowledge gathering - let Claude 4's natural behavior handle context
 			let fileHandlingGuidance = '';
 			if (attachments && attachments.length > 0) {
-				const attachmentTypes = attachments.map(att => att.mimeType || 'unknown').join(', ');
 				fileHandlingGuidance = `
 
-<CRITICAL_FILE_HANDLING_INSTRUCTIONS_FOR_KNOWLEDGE_GATHERING>
-IMPORTANT: User has ${attachments.length} file(s) attached to this message (${attachmentTypes}).
-
-DURING KNOWLEDGE GATHERING:
-- ATTACHED files are ALREADY available to you - do NOT use 'user_documents' or 'user_documents_search' tools for attached files
-- If user asks about attached files, you can access them directly in the response phase
-- Use knowledge gathering tools ONLY for external information (market data, regulations, etc.) or for documents NOT attached to this message
-- If user mentions "the attached document" or "this file" - that refers to attached files, not database documents
-
-ONLY use 'user_documents' tools if:
-✅ User asks about documents they uploaded previously (not in this message)
-✅ User says "my other documents" or "documents from last week"
-✅ User references specific document names that are clearly not the attached files
-
-DO NOT use 'user_documents' tools for:
-❌ Files attached to this current message
-❌ When user says "this document" or "attached file"
-❌ Trying to search for the same files that are attached
-
-Focus knowledge gathering on EXTERNAL information and data not available in attached files.
-</CRITICAL_FILE_HANDLING_INSTRUCTIONS_FOR_KNOWLEDGE_GATHERING>
+<knowledge_gathering_context>
+Note: ${attachments.length} file(s) attached. Focus knowledge gathering on external real estate information, not attached files.
+</knowledge_gathering_context>
 
 `;
 			}
