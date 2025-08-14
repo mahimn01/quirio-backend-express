@@ -27,6 +27,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import logger from '../../../lib/logger';
+import fileStorage from '../../../lib/fileStorage';
 import { MessageAttachment } from '../types';
 
 // Dynamic imports for database models
@@ -383,35 +384,24 @@ export class AttachmentManager {
     }
 
     try {
-      const results = await this.processWithConcurrencyControl(attachments, requestId);
-      
-      if (this.circuitBreaker.state === 'HALF_OPEN') {
-        this.circuitBreaker.state = 'CLOSED';
-        this.circuitBreaker.failureCount = 0;
-        logger.info(`[${requestId}] Circuit breaker reset to CLOSED state`);
-      }
+      // NEW: Use user documents system instead of direct file processing
+      const results = await this.processChatAttachmentsFromUserDocuments(attachments, requestId, startTime);
 
       const processingTime = Date.now() - startTime;
       this.updateMetrics(results, processingTime);
 
-      // Cleanup temporary files
-      await this.cleanupTempFiles();
-
-      logger.info(`[${requestId}] Attachment processing completed`, {
+      logger.info(`[${requestId}] Chat attachment processing completed`, {
         total: results.length,
         successful: results.filter(r => r.success).length,
         failed: results.filter(r => !r.success).length,
-        processingTime: processingTime,
-        conversionsApplied: this.countConversions(results)
+        processingTime: processingTime
       });
 
       return results;
 
-    } catch (error) {
-      this.handleCircuitBreakerFailure(error);
-      logger.error(`[${requestId}] Attachment processing failed:`, error);
-      await this.cleanupTempFiles();
-      return attachments.map(att => this.createErrorResult(att.id, 'Processing system error'));
+    } catch (error: any) {
+      logger.error(`[${requestId}] Chat attachment processing failed:`, error);
+      return attachments.map(att => this.createErrorResult(att.id, error.message || 'Processing system error'));
     }
   }
 
@@ -1881,6 +1871,121 @@ export class AttachmentManager {
       recommendations,
       conversionAvailable: conversionAvailable.length > 0 ? conversionAvailable : undefined
     };
+  }
+
+  /**
+   * Process chat attachments by retrieving them from the user documents system
+   * This replaces the old direct file processing approach
+   */
+  private async processChatAttachmentsFromUserDocuments(
+    attachments: MessageAttachment[], 
+    requestId: string, 
+    startTime: number
+  ): Promise<AttachmentResult[]> {
+    const results: AttachmentResult[] = [];
+
+    for (const attachment of attachments) {
+      try {
+        logger.debug(`[${requestId}] Processing chat attachment via user documents: ${attachment.id}`);
+
+        // Get document from database using the attachment ID
+        if (!Document) {
+          throw new Error('Document model not available');
+        }
+
+        const document = await Document.findByPk(attachment.id);
+        if (!document) {
+          throw new Error(`Document not found: ${attachment.id}`);
+        }
+
+        const fileName = document.fileName || 'unknown';
+        const mimeType = document.mimeType || 'application/octet-stream';
+        const fileSize = document.fileSize || 0;
+        
+        logger.debug(`[${requestId}] Found document in DB: ${fileName} (${mimeType}, ${fileSize} bytes)`);
+
+        // Get file content from storage using the document's file reference
+        let fileContent: Buffer;
+        
+        if (document.fileReference) {
+          // Get file stream from storage and convert to buffer
+          const fileStream = await fileStorage.openReadStream(document.fileReference);
+          const chunks: Buffer[] = [];
+          
+          for await (const chunk of fileStream) {
+            chunks.push(chunk as Buffer);
+          }
+          
+          fileContent = Buffer.concat(chunks);
+          logger.debug(`[${requestId}] Retrieved file content from storage: ${fileContent.length} bytes`);
+        } else {
+          throw new Error(`No file reference found for document: ${attachment.id}`);
+        }
+
+        // Convert to base64 for Claude API
+        const base64Data = fileContent.toString('base64');
+        
+        // Create Claude 4 fileBlock for PDFs and images
+        let fileBlock: Claude4FileBlock | undefined = undefined;
+        const shouldCreateFileBlock = mimeType === 'application/pdf' || mimeType.startsWith('image/');
+        
+        if (shouldCreateFileBlock) {
+          const blockType = this.determineClaudeBlockType(mimeType, fileName);
+          fileBlock = {
+            type: blockType,
+            source: {
+              type: 'base64',
+              media_type: mimeType,
+              data: base64Data
+            }
+          };
+          
+          logger.info(`[${requestId}] Created ${blockType} fileBlock for ${fileName} (${base64Data.length} chars)`);
+        }
+
+        // Create successful result
+        const result: AttachmentResult = {
+          id: attachment.id,
+          success: true,
+          fileBlock,
+          processingTime: Date.now() - startTime,
+          metadata: {
+            fileName,
+            mimeType,
+            fileSize,
+            processedAt: new Date(),
+            base64Data: shouldCreateFileBlock ? undefined : base64Data, // For text conversion
+            documentId: document.id
+          }
+        };
+
+        results.push(result);
+        this.metrics.successCount++;
+        
+        logger.info(`[${requestId}] Successfully processed chat attachment: ${fileName}`);
+
+      } catch (error: any) {
+        logger.error(`[${requestId}] Failed to process chat attachment ${attachment.id}:`, error);
+        
+        const errorResult: AttachmentResult = {
+          id: attachment.id,
+          success: false,
+          error: error.message || 'Failed to process attachment from user documents',
+          processingTime: Date.now() - startTime,
+          metadata: {
+            fileName: (attachment as any)?.name || 'unknown',
+            mimeType: (attachment as any)?.mimeType || 'unknown',
+            fileSize: 0,
+            processedAt: new Date()
+          }
+        };
+        
+        results.push(errorResult);
+        this.metrics.failureCount++;
+      }
+    }
+
+    return results;
   }
 }
 
