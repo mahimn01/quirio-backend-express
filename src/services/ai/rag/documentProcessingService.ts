@@ -10,7 +10,11 @@ import vectorDatabaseService, {
 	VectorRecord,
 } from './vectorDatabaseService';
 import metadataEnhancementService from './metadataEnhancementService';
-import { LlamaParseReader } from 'llamaindex';
+// CRITICAL FIX 1: Use the correct import from @llamaindex/cloud/reader
+// The 'llamaindex' import was incorrect
+import { LlamaParseReader } from '@llamaindex/cloud/reader';
+// Alternative: If migrating to newer package
+// import { LlamaParse } from 'llama-cloud-services';
 
 // Define LlamaParse result types
 interface LlamaParseResult {
@@ -61,29 +65,27 @@ class DocumentProcessingService {
 		// Initialize API clients
 		this.openai = new OpenAI({ apiKey: openaiApiKey });
 
-		// LlamaParse configuration with multiple API keys for rotation
-		// Priority order:
-		// 1. Explicit LLAMAPARSE_API_KEY* (dedicated parsing keys)
-		// 2. LLAMA_CLOUD_API_KEY* (fallback – broader cloud keys if they work for parsing)
-		// We also de-duplicate while preserving order.
+		// CRITICAL FIX 2: Proper API key handling
+		// Priority: LLAMA_CLOUD_API_KEY is the standard variable name
 		const rawKeys = [
-			process.env.LLAMAPARSE_API_KEY || '',
-			process.env.LLAMAPARSE_API_KEY_1 || '',
-			process.env.LLAMAPARSE_API_KEY_2 || '',
-			process.env.LLAMAPARSE_API_KEY_3 || '',
 			process.env.LLAMA_CLOUD_API_KEY || '',
 			process.env.LLAMA_CLOUD_API_KEY_1 || '',
 			process.env.LLAMA_CLOUD_API_KEY_2 || '',
 			process.env.LLAMA_CLOUD_API_KEY_3 || '',
+			// Secondary: Check for LLAMAPARSE_API_KEY as fallback
+			process.env.LLAMAPARSE_API_KEY || '',
+			process.env.LLAMAPARSE_API_KEY_1 || '',
+			process.env.LLAMAPARSE_API_KEY_2 || '',
+			process.env.LLAMAPARSE_API_KEY_3 || '',
 		];
 		this.llamaApiKeys = Array.from(new Set(rawKeys.filter(k => k.length > 0)));
 		
 		this.currentKeyIndex = 0;
 		
 		if (this.llamaApiKeys.length === 0) {
-			logger.warn('No LLAMAPARSE_API_KEY / LLAMA_CLOUD_API_KEY values found, LlamaParse will not be available');
+			logger.warn('No LLAMA_CLOUD_API_KEY values found, LlamaParse will not be available');
 		} else {
-			logger.info(`LlamaParse configured with ${this.llamaApiKeys.length} API key(s) (priority: dedicated > cloud)`);
+			logger.info(`LlamaParse configured with ${this.llamaApiKeys.length} API key(s)`);
 			// Initialize with first key
 			this.initializeLlamaParseWithCurrentKey();
 		}
@@ -133,18 +135,18 @@ class DocumentProcessingService {
 	public refreshLlamaParseKeys(): void {
 		const previousCount = this.llamaApiKeys?.length || 0;
 		const refreshedRaw = [
-			process.env.LLAMAPARSE_API_KEY || '',
-			process.env.LLAMAPARSE_API_KEY_1 || '',
-			process.env.LLAMAPARSE_API_KEY_2 || '',
-			process.env.LLAMAPARSE_API_KEY_3 || '',
 			process.env.LLAMA_CLOUD_API_KEY || '',
 			process.env.LLAMA_CLOUD_API_KEY_1 || '',
 			process.env.LLAMA_CLOUD_API_KEY_2 || '',
 			process.env.LLAMA_CLOUD_API_KEY_3 || '',
+			process.env.LLAMAPARSE_API_KEY || '',
+			process.env.LLAMAPARSE_API_KEY_1 || '',
+			process.env.LLAMAPARSE_API_KEY_2 || '',
+			process.env.LLAMAPARSE_API_KEY_3 || '',
 		];
 		this.llamaApiKeys = Array.from(new Set(refreshedRaw.filter(k => k.length > 0)));
 		if (this.llamaApiKeys.length === 0) {
-			logger.warn('refreshLlamaParseKeys: No LLAMAPARSE_API_KEY* or LLAMA_CLOUD_API_KEY* values present');
+			logger.warn('refreshLlamaParseKeys: No LLAMA_CLOUD_API_KEY* or LLAMAPARSE_API_KEY* values present');
 			this.llamaParse = undefined;
 			return;
 		}
@@ -162,38 +164,50 @@ class DocumentProcessingService {
 		}
 
 		const currentKey = this.llamaApiKeys[this.currentKeyIndex];
-		// Prefer explicit LlamaParse API base URL to avoid accidentally using LlamaCloud endpoints
-		// which can cause "Invalid authentication token" if the token type is for LlamaParse.
-		// Region-aware base URL resolution if explicit not provided.
-		// Supports overrides: LLAMAPARSE_BASE_URL > LLAMA_PARSE_BASE_URL > region inference.
-		// Known public endpoints (subject to provider updates):
-		//   US: https://api.llamaparse.com
-		//   EU: https://api.eu.llamaparse.com
-		// (Fallback remains US if region unrecognized)
+		
+		// CRITICAL FIX 3: Correct base URL handling
+		// The correct URLs as per documentation:
+		// US: https://api.cloud.llamaindex.ai
+		// EU: https://api.cloud.eu.llamaindex.ai
 		const region = (process.env.LLAMAPARSE_REGION || process.env.LLAMA_PARSE_REGION || '').toLowerCase();
-		let inferredBase = 'https://api.llamaparse.com';
-		if (region === 'eu' || region === 'europe') inferredBase = 'https://api.eu.llamaparse.com';
-		const llamaParseBaseUrl = process.env.LLAMAPARSE_BASE_URL?.trim() ||
-			process.env.LLAMA_PARSE_BASE_URL?.trim() ||
-			inferredBase;
+		let baseUrl = 'https://api.cloud.llamaindex.ai'; // Default US endpoint
+		
+		if (region === 'eu' || region === 'europe') {
+			baseUrl = 'https://api.cloud.eu.llamaindex.ai';
+		}
+		
+		// Allow override if explicitly set
+		if (process.env.LLAMAPARSE_BASE_URL?.trim()) {
+			baseUrl = process.env.LLAMAPARSE_BASE_URL.trim();
+		} else if (process.env.LLAMA_PARSE_BASE_URL?.trim()) {
+			baseUrl = process.env.LLAMA_PARSE_BASE_URL.trim();
+		}
 
 		// Store for health reporting
-		this.llamaBaseUrl = llamaParseBaseUrl;
-		this.llamaRegion = region || undefined;
+		this.llamaBaseUrl = baseUrl;
+		this.llamaRegion = region || 'us';
 
-			// Build options with flexible typing to support newer LlamaParse params (ocr, splitByPage, etc.)
-			const options: any = {
+		try {
+			// CRITICAL FIX 4: Correct LlamaParseReader initialization
+			// Use proper options structure as per documentation
+			this.llamaParse = new LlamaParseReader({
 				apiKey: currentKey,
 				resultType: this.llamaParseResultType, // "text" or "markdown"
+				baseUrl: baseUrl,
 				verbose: false,
-				baseUrl: llamaParseBaseUrl,
-				splitByPage: this.llamaParseSplitByPage,
-			};
-			if (this.llamaParseOcr) options.ocr = this.llamaParseOcr; // e.g., 'always' for scanned PDFs
+				// Optional parameters that are documented:
+				checkInterval: 1, // seconds
+				maxTimeout: 2000, // seconds
+				ignoreErrors: false, // We want to handle errors ourselves
+				// Parsing options
+				splitByPage: process.env.LLAMAPARSE_SPLIT_BY_PAGE !== 'false',
+			});
 
-			this.llamaParse = new LlamaParseReader(options as any);
-
-		logger.debug(`Initialized LlamaParse with key ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length} (baseUrl=${llamaParseBaseUrl}, region=${region || 'default'})`);
+			logger.debug(`Initialized LlamaParse with key ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length} (baseUrl=${baseUrl}, region=${this.llamaRegion})`);
+		} catch (error) {
+			logger.error(`Failed to initialize LlamaParse: ${error instanceof Error ? error.message : String(error)}`);
+			this.llamaParse = undefined;
+		}
 	}
 
 	/**
@@ -243,20 +257,38 @@ class DocumentProcessingService {
 				lastError = error instanceof Error ? error : new Error(String(error));
 				logger.warn(`LlamaParse failed with key ${this.currentKeyIndex + 1}: ${lastError.message}`);
 				
-				// Check if it's an auth/quota/rate-limit error (try next key)
+				// CRITICAL FIX 5: Better error detection
 				const errorMessage = lastError.message.toLowerCase();
-				const isAuthLike = errorMessage.includes('unauthorized') ||
+				const isAuthError = 
+					errorMessage.includes('unauthorized') ||
 					errorMessage.includes('forbidden') ||
 					errorMessage.includes('invalid authentication token') ||
 					errorMessage.includes('invalid token') ||
-					errorMessage.includes('authentication');
-				const isThrottle = errorMessage.includes('rate limit') || errorMessage.includes('quota');
-				if (isAuthLike || isThrottle) {
+					errorMessage.includes('authentication') ||
+					errorMessage.includes('401') ||
+					errorMessage.includes('403');
+				
+				const isRateLimit = 
+					errorMessage.includes('rate limit') ||
+					errorMessage.includes('quota') ||
+					errorMessage.includes('429');
+				
+				const isNetworkError = 
+					errorMessage.includes('fetch failed') ||
+					errorMessage.includes('network') ||
+					errorMessage.includes('econnrefused') ||
+					errorMessage.includes('timeout');
+
+				if (isAuthError || isRateLimit) {
 					if (!this.rotateApiKey()) {
 						break; // No more keys to try
 					}
+				} else if (isNetworkError) {
+					// For network errors, maybe try a different region/endpoint
+					logger.warn('Network error detected, consider using a different region');
+					break;
 				} else {
-					// Non-auth error, don't rotate keys
+					// Non-recoverable error, don't rotate keys
 					break;
 				}
 			}
@@ -426,9 +458,11 @@ class DocumentProcessingService {
 			logger.debug(`LlamaParse request details:
 	  - File: ${filename}
 	  - File Size: ${fileStats.size} bytes
-	  - Current API Key: ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length}`);
+	  - Current API Key: ${this.currentKeyIndex + 1}/${this.llamaApiKeys.length}
+	  - Base URL: ${this.llamaBaseUrl}
+	  - Region: ${this.llamaRegion}`);
 
-			// Use LlamaParse to extract text from the document with timeout and retry
+			// CRITICAL FIX 6: Proper error handling and timeout
 			const documents = await Promise.race([
 				this.llamaParse!.loadData(filePath),
 				new Promise((_, reject) => 
@@ -471,21 +505,33 @@ class DocumentProcessingService {
 						};
 			}
 
-			// Combine all document texts
-			const textContent = documents.map((doc: any) => doc.getText()).join('\n\n');
+			// Extract text from documents
+			// LlamaParseReader returns Document objects with getText() method
+			const textContent = documents.map((doc: any) => {
+				if (typeof doc.getText === 'function') {
+					return doc.getText();
+				} else if (doc.text) {
+					return doc.text;
+				} else {
+					logger.warn('Document has no text content');
+					return '';
+				}
+			}).join('\n\n');
 
 			if (!textContent || textContent.trim().length === 0) {
 				logger.warn('LlamaParse extracted empty text');
 				throw new Error('Empty text extracted from LlamaParse');
 			}
 
-			// Create basic metadata 
+			// Create metadata
 			const extractionMetadata = {
 				pages: documents.length,
 				filename: filename,
 				extractionMethod: 'llamaparse',
 				totalCharacters: textContent.length,
 				documentsProcessed: documents.length,
+				baseUrl: this.llamaBaseUrl,
+				region: this.llamaRegion,
 			};
 
 			logger.info(
@@ -503,13 +549,21 @@ class DocumentProcessingService {
 			
 			// Enhanced error diagnostics
 			if (errorMessage.includes('fetch failed')) {
-				logger.error('LlamaParse network error - check API key, network connectivity, or service availability');
+				logger.error('LlamaParse network error - check API endpoint, network connectivity, or service availability');
+				logger.error(`Current base URL: ${this.llamaBaseUrl}`);
 			} else if (errorMessage.includes('timeout')) {
 				logger.error('LlamaParse timeout - document may be too large or service overloaded');
 			} else if (errorMessage.includes('401') || errorMessage.includes('Unauthorized')) {
 				logger.error('LlamaParse authentication failed - check API key validity');
+				logger.error('Ensure you are using LLAMA_CLOUD_API_KEY environment variable');
+			} else if (errorMessage.includes('Invalid authentication token')) {
+				logger.error('Invalid authentication token - This often means:');
+				logger.error('1. Using wrong API key type (LlamaCloud vs LlamaParse)');
+				logger.error('2. Wrong base URL for your API key region');
+				logger.error('3. Expired or revoked API key');
+				logger.error(`Current base URL: ${this.llamaBaseUrl}, Region: ${this.llamaRegion}`);
 			} else if (errorMessage.includes('429') || errorMessage.includes('rate limit')) {
-				logger.error('LlamaParse rate limit exceeded - consider using API key rotation');
+				logger.error('LlamaParse rate limit exceeded - consider using API key rotation or waiting');
 			}
 			
 			throw new Error(`LlamaParse extraction failed: ${errorMessage}`);

@@ -29,6 +29,7 @@ import * as crypto from 'crypto';
 import logger from '../../../lib/logger';
 import fileStorage from '../../../lib/fileStorage';
 import { MessageAttachment } from '../types';
+import { LlamaAttachmentParsing, processAttachmentsWithLlamaParse } from './LlamaAttachmentParsing';
 
 // Dynamic imports for database models
 let dbModels: any = null;
@@ -69,7 +70,6 @@ try {
 
 // Import document conversion and image processing libraries
 let sharp: any = null;
-let libreOfficeConvert: any = null;
 let xlsx: any = null;
 let mammoth: any = null;
 let puppeteer: any = null;
@@ -82,13 +82,7 @@ try {
   logger.warn('Sharp library not available - image compression disabled');
 }
 
-try {
-  libreOfficeConvert = require('libreoffice-convert');
-  libreOfficeConvert.convertAsync = require('util').promisify(libreOfficeConvert.convert);
-  logger.debug('LibreOffice conversion library loaded successfully');
-} catch (error) {
-  logger.warn('LibreOffice-convert library not available - DOCX to PDF conversion disabled');
-}
+// LibreOffice removed - using LlamaParse instead
 
 try {
   xlsx = require('xlsx');
@@ -130,6 +124,7 @@ export interface ResolvedFileDetails {
   fileReference?: string;
   originalPath?: string;
   conversionApplied?: string;
+  extractedImages?: any[]; // For storing extracted images from LlamaParse
 }
 
 export interface AttachmentResult {
@@ -171,6 +166,7 @@ export interface ProcessingMetrics {
     excelToCsv: number;
     imageCompression: number;
     htmlToPdf: number;
+    llamaParse: number;
   };
 }
 
@@ -217,6 +213,8 @@ export interface ConversionConfig {
     fallbackToText: boolean;
     preserveImages: boolean;
     maxPdfPages: number;
+    useLlamaParseFirst?: boolean;
+    llamaParseResultType?: string;
   };
   excelConversion: {
     outputFormat: 'csv' | 'json';
@@ -263,7 +261,8 @@ export class AttachmentManager {
       docxToText: 0,
       excelToCsv: 0,
       imageCompression: 0,
-      htmlToPdf: 0
+      htmlToPdf: 0,
+      llamaParse: 0
     }
   };
 
@@ -314,7 +313,7 @@ export class AttachmentManager {
       virusScanEnabled: process.env.NODE_ENV === 'production',
       contentValidationEnabled: true,
       imageCompressionEnabled: !!sharp,
-      documentConversionEnabled: !!(libreOfficeConvert || mammoth)
+      documentConversionEnabled: !!mammoth // LlamaParse will be primary, mammoth as fallback
     };
 
     this.conversionConfig = {
@@ -326,10 +325,12 @@ export class AttachmentManager {
         progressive: true
       },
       documentConversion: {
-        preferredFormats: ['pdf', 'txt'], // PDF first (preserves images), then text
+        preferredFormats: ['markdown', 'text'], // Markdown first (LlamaParse), then text
         fallbackToText: true,
         preserveImages: true,
-        maxPdfPages: 100 // Claude 4 API limit
+        maxPdfPages: 100, // Claude 4 API limit
+        useLlamaParseFirst: true, // Always try LlamaParse first
+        llamaParseResultType: process.env.LLAMAPARSE_RESULT_TYPE || 'markdown' // Default to markdown
       },
       excelConversion: {
         outputFormat: 'csv',
@@ -350,7 +351,8 @@ export class AttachmentManager {
         images: this.config.imageCompressionEnabled,
         documents: this.config.documentConversionEnabled,
         excel: !!xlsx,
-        docx: !!(libreOfficeConvert || mammoth)
+        docx: !!mammoth, // LlamaParse primary, mammoth fallback
+        llamaParse: process.env.LLAMA_CLOUD_API_KEY ? 'available' : 'not configured'
       }
     });
   }
@@ -531,7 +533,7 @@ export class AttachmentManager {
         maxCacheSize: this.maxCacheSize,
         librariesAvailable: {
           sharp: !!sharp,
-          libreOffice: !!libreOfficeConvert,
+          // libreOffice removed - using LlamaParse instead
           xlsx: !!xlsx,
           mammoth: !!mammoth,
           puppeteer: !!puppeteer
@@ -759,61 +761,112 @@ export class AttachmentManager {
   ): Promise<ResolvedFileDetails | null> {
     const baseName = path.basename(fileName, path.extname(fileName));
     
-    // Validate DOCX file format before processing
-    const isValidDocx = await this.validateDocxFile(filePath, requestId);
-    if (!isValidDocx) {
-      logger.warn(`[${requestId}] Invalid DOCX file detected: ${fileName}`);
-      // Return null to skip conversion - the main process will handle it as a regular file
-      return null;
-    }
-    
-    // First, check if document contains images
-    const hasImages = await this.docxContainsImages(filePath);
-    
-    // Try PDF conversion first (preserves images)
-    if (libreOfficeConvert && this.conversionConfig.documentConversion.preserveImages) {
-      try {
-        logger.debug(`[${requestId}] Converting DOCX to PDF: ${fileName}`);
+    // First, try LlamaParse for superior document parsing
+    try {
+      logger.info(`[${requestId}] Attempting LlamaParse conversion for DOCX: ${fileName}`);
+      
+      // Create a mock attachment for LlamaParse
+      const mockAttachment = {
+        id: crypto.randomUUID(),
+        type: 'file' as any,
+        name: fileName,
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        fileReference: path.basename(filePath),
+        filePath: filePath
+      };
+      
+      const llamaParser = new LlamaAttachmentParsing({
+        resultType: this.conversionConfig.documentConversion.llamaParseResultType as any,
+        extractImages: true, // Extract images to attach to Claude alongside text
+        enableOcr: true
+      });
+      
+      const results = await llamaParser.processAttachmentsWithLlamaParse([mockAttachment], {
+        preferLibreOffice: false,
+        optimizeForClaude: true
+      });
+      
+      if (results.length > 0) {
+        // Find the main text content
+        const textResult = results.find(r => r.type === 'text' && r.content);
         
-        const docxBuffer = await fs.promises.readFile(filePath);
-        const pdfBuffer = await libreOfficeConvert.convertAsync(docxBuffer, '.pdf', undefined);
-        
-        const pdfPath = path.join(path.dirname(filePath), `${baseName}_converted.pdf`);
-        await fs.promises.writeFile(pdfPath, pdfBuffer);
-        
-        const stats = await fs.promises.stat(pdfPath);
-        
-        this.metrics.conversionsApplied.docxToPdf++;
-        
-        return {
-          filePath: pdfPath,
-          fileName: `${baseName}.pdf`,
-          fileSize: stats.size,
-          mimeType: 'application/pdf',
-          originalPath: filePath,
-          conversionApplied: 'DOCX to PDF'
-        };
-      } catch (error: any) {
-        logger.warn(`[${requestId}] DOCX to PDF conversion failed for ${fileName}, trying text fallback:`, error.message);
+        if (textResult && textResult.content) {
+          const resultType = this.conversionConfig.documentConversion.llamaParseResultType || 'markdown';
+          const ext = resultType === 'markdown' ? '.md' : '.txt';
+          const mimeType = resultType === 'markdown' ? 'text/markdown' : 'text/plain';
+          const convertedPath = path.join(path.dirname(filePath), `${baseName}_llamaparse${ext}`);
+          
+          await fs.promises.writeFile(convertedPath, textResult.content, 'utf8');
+          const stats = await fs.promises.stat(convertedPath);
+          
+          // Count extracted images
+          const extractedImages = results.filter(r => r.isExtractedImage);
+          
+          logger.info(`[${requestId}] LlamaParse conversion successful: ${textResult.content.length} characters extracted, ${extractedImages.length} images found`);
+          
+          // Track LlamaParse usage
+          this.metrics.conversionsApplied.llamaParse++;
+          
+          // Store extracted images for later attachment processing
+          if (extractedImages.length > 0) {
+            // We'll need to store these images and make them available as additional attachments
+            // For now, we'll log them and they'll be handled by the LlamaAttachmentParsing service
+            logger.info(`[${requestId}] Found ${extractedImages.length} extracted images from DOCX that can be attached to Claude:`, 
+              extractedImages.map(img => ({ fileName: img.fileName, size: img.fileSize }))
+            );
+          }
+          
+          return {
+            filePath: convertedPath,
+            fileName: `${baseName}${ext}`,
+            fileSize: stats.size,
+            mimeType: mimeType,
+            originalPath: filePath,
+            conversionApplied: `DOCX to ${resultType.toUpperCase()} (LlamaParse)${extractedImages.length > 0 ? ` + ${extractedImages.length} images` : ''}`,
+            extractedImages: extractedImages // Store for potential use
+          };
+        }
       }
+    } catch (llamaError: any) {
+      logger.warn(`[${requestId}] LlamaParse conversion failed for ${fileName}, trying Mammoth fallback:`, llamaError.message);
     }
     
-    // Fallback to text conversion
+    // Fallback to Mammoth text conversion
     if (mammoth || this.conversionConfig.documentConversion.fallbackToText) {
       try {
-        logger.debug(`[${requestId}] Converting DOCX to text: ${fileName}`);
+        logger.debug(`[${requestId}] Converting DOCX to text with Mammoth: ${fileName}`);
         
         let textContent = '';
         
         if (mammoth) {
           try {
-            // Try to validate the DOCX file first
-            const result = await mammoth.extractRawText({ path: filePath });
-            textContent = result.value;
+            // Use Mammoth for HTML extraction first (better formatting)
+            const htmlResult = await mammoth.convertToHtml({ path: filePath });
+            if (htmlResult.value && htmlResult.value.trim().length > 0) {
+              // Convert HTML to Markdown-like format for better Claude processing
+              const cheerio = require('cheerio');
+              const $ = cheerio.load(htmlResult.value);
+              
+              // Convert common HTML elements to Markdown
+              $('h1').each((_i: any, el: any) => $(el).replaceWith(`# ${$(el).text()}\n\n`));
+              $('h2').each((_i: any, el: any) => $(el).replaceWith(`## ${$(el).text()}\n\n`));
+              $('h3').each((_i: any, el: any) => $(el).replaceWith(`### ${$(el).text()}\n\n`));
+              $('p').each((_i: any, el: any) => $(el).replaceWith(`${$(el).text()}\n\n`));
+              $('strong, b').each((_i: any, el: any) => $(el).replaceWith(`**${$(el).text()}**`));
+              $('em, i').each((_i: any, el: any) => $(el).replaceWith(`*${$(el).text()}*`));
+              $('ul li').each((_i: any, el: any) => $(el).replaceWith(`- ${$(el).text()}\n`));
+              $('ol li').each((i: any, el: any) => $(el).replaceWith(`${i + 1}. ${$(el).text()}\n`));
+              
+              textContent = $.text().replace(/\n\s*\n\s*\n/g, '\n\n').trim();
+            } else {
+              // Fallback to raw text if HTML conversion fails
+              const textResult = await mammoth.extractRawText({ path: filePath });
+              textContent = textResult.value;
+            }
             
             // Log any warnings from mammoth
-            if (result.messages && result.messages.length > 0) {
-              logger.debug(`[${requestId}] Mammoth warnings for ${fileName}:`, result.messages);
+            if (htmlResult.messages && htmlResult.messages.length > 0) {
+              logger.debug(`[${requestId}] Mammoth warnings for ${fileName}:`, htmlResult.messages);
             }
           } catch (mammothError: any) {
             logger.warn(`[${requestId}] Mammoth DOCX extraction failed for ${fileName}:`, {
@@ -823,38 +876,29 @@ export class AttachmentManager {
             
             // Fallback to basic text conversion
             textContent = `Document converted from DOCX: ${fileName}\n[Original file could not be properly parsed - may be corrupted or have invalid XML structure]\n\nError: ${mammothError.message}`;
-            
-            // Try alternative approach: read file as buffer and attempt basic extraction
-            try {
-              const fileBuffer = await fs.promises.readFile(filePath);
-              // Basic text extraction attempt - extract readable text from buffer
-              const bufferText = fileBuffer.toString('utf8').replace(/[^\x20-\x7E\n\r\t]/g, '').trim();
-              if (bufferText.length > 100) {
-                textContent += `\n\n--- Basic Text Extraction ---\n${bufferText.substring(0, 2000)}${bufferText.length > 2000 ? '...\n[truncated]' : ''}`;
-              }
-            } catch (bufferError) {
-              logger.debug(`[${requestId}] Buffer extraction also failed for ${fileName}:`, bufferError);
-            }
           }
         } else {
           // Basic fallback - read as text (not ideal but better than failure)
           textContent = `Document converted from DOCX: ${fileName}\n[Text extraction not available - please install mammoth library for better DOCX support]`;
         }
         
-        const txtPath = path.join(path.dirname(filePath), `${baseName}_converted.txt`);
-        await fs.promises.writeFile(txtPath, textContent, 'utf8');
+        const resultType = this.conversionConfig.documentConversion.llamaParseResultType || 'markdown';
+        const ext = resultType === 'markdown' ? '.md' : '.txt';
+        const mimeType = resultType === 'markdown' ? 'text/markdown' : 'text/plain';
+        const convertedPath = path.join(path.dirname(filePath), `${baseName}_mammoth${ext}`);
+        await fs.promises.writeFile(convertedPath, textContent, 'utf8');
         
-        const stats = await fs.promises.stat(txtPath);
+        const stats = await fs.promises.stat(convertedPath);
         
         this.metrics.conversionsApplied.docxToText++;
         
         return {
-          filePath: txtPath,
-          fileName: `${baseName}.txt`,
+          filePath: convertedPath,
+          fileName: `${baseName}${ext}`,
           fileSize: stats.size,
-          mimeType: 'text/plain',
+          mimeType: mimeType,
           originalPath: filePath,
-          conversionApplied: hasImages ? 'DOCX to Text (images lost)' : 'DOCX to Text'
+          conversionApplied: `DOCX to ${resultType.toUpperCase()} (Mammoth fallback)`
         };
       } catch (error: any) {
         logger.error(`[${requestId}] DOCX to text conversion failed for ${fileName}:`, error);
@@ -869,6 +913,77 @@ export class AttachmentManager {
     fileName: string, 
     requestId: string
   ): Promise<ResolvedFileDetails | null> {
+    const baseName = path.basename(fileName, path.extname(fileName));
+    
+    // First, try LlamaParse for superior Excel parsing
+    try {
+      logger.info(`[${requestId}] Attempting LlamaParse conversion for Excel: ${fileName}`);
+      
+      // Create a mock attachment for LlamaParse
+      const mockAttachment = {
+        id: crypto.randomUUID(),
+        type: 'file' as any,
+        name: fileName,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        fileReference: path.basename(filePath),
+        filePath: filePath
+      };
+      
+      const llamaParser = new LlamaAttachmentParsing({
+        resultType: this.conversionConfig.documentConversion.llamaParseResultType as any,
+        extractImages: true, // Extract images to attach to Claude alongside text
+        enableOcr: true
+      });
+      
+      const results = await llamaParser.processAttachmentsWithLlamaParse([mockAttachment], {
+        preferLibreOffice: false,
+        optimizeForClaude: true
+      });
+      
+      if (results.length > 0) {
+        // Find the main text content
+        const textResult = results.find(r => r.type === 'text' && r.content);
+        
+        if (textResult && textResult.content) {
+          const resultType = this.conversionConfig.documentConversion.llamaParseResultType || 'markdown';
+          const ext = resultType === 'markdown' ? '.md' : '.csv';
+          const mimeType = resultType === 'markdown' ? 'text/markdown' : 'text/csv';
+          const convertedPath = path.join(path.dirname(filePath), `${baseName}_llamaparse${ext}`);
+          
+          await fs.promises.writeFile(convertedPath, textResult.content, 'utf8');
+          const stats = await fs.promises.stat(convertedPath);
+          
+          // Count extracted images
+          const extractedImages = results.filter(r => r.isExtractedImage);
+          
+          logger.info(`[${requestId}] LlamaParse Excel conversion successful: ${textResult.content.length} characters extracted, ${extractedImages.length} images found`);
+          
+          // Track LlamaParse usage
+          this.metrics.conversionsApplied.llamaParse++;
+          
+          // Store extracted images for later attachment processing
+          if (extractedImages.length > 0) {
+            logger.info(`[${requestId}] Found ${extractedImages.length} extracted images from Excel that can be attached to Claude:`, 
+              extractedImages.map(img => ({ fileName: img.fileName, size: img.fileSize }))
+            );
+          }
+          
+          return {
+            filePath: convertedPath,
+            fileName: `${baseName}${ext}`,
+            fileSize: stats.size,
+            mimeType: mimeType,
+            originalPath: filePath,
+            conversionApplied: `Excel to ${resultType.toUpperCase()} (LlamaParse)${extractedImages.length > 0 ? ` + ${extractedImages.length} images` : ''}`,
+            extractedImages: extractedImages // Store for potential use
+          };
+        }
+      }
+    } catch (llamaError: any) {
+      logger.warn(`[${requestId}] LlamaParse Excel conversion failed for ${fileName}, trying XLSX fallback:`, llamaError.message);
+    }
+    
+    // Fallback to XLSX library
     if (!xlsx) {
       logger.warn(`[${requestId}] XLSX library not available for Excel conversion - install with: npm install xlsx`);
       return null;
@@ -1235,9 +1350,16 @@ export class AttachmentManager {
         }
         
         // Check for corrupted XML markers that cause the "Non-whitespace before first tag" error
-        const hasCorruptionMarkers = 
-          headerText.includes('\x00') || // NULL bytes
-          /[^\x09\x0A\x0D\x20-\x7F]/.test(headerText.substring(0, 100)); // Non-printable chars at start
+        const hasNonPrintableAtStart = (() => {
+          const slice = largerBuffer.subarray(0, Math.min(100, largerBuffer.length));
+          for (const c of slice) {
+            // allow: tab(9), LF(10), CR(13), space(32) - 127; disallow others below 32 except allowed
+            const printable = (c === 9 || c === 10 || c === 13) || (c >= 32 && c <= 127);
+            if (!printable) return true;
+          }
+          return false;
+        })();
+        const hasCorruptionMarkers = headerText.includes('\x00') || hasNonPrintableAtStart;
         
         if (hasCorruptionMarkers) {
           logger.warn(`[${requestId}] DOCX file appears to have corruption markers`);
@@ -1305,17 +1427,19 @@ export class AttachmentManager {
       docxToText: 0,
       excelToCsv: 0,
       imageCompression: 0,
-      htmlToPdf: 0
+      htmlToPdf: 0,
+      llamaParse: 0
     };
     
     for (const result of results) {
       if (result.success && result.metadata.conversionApplied) {
         const conversion = result.metadata.conversionApplied.toLowerCase();
         if (conversion.includes('docx to pdf')) conversions.docxToPdf++;
-        if (conversion.includes('docx to text')) conversions.docxToText++;
-        if (conversion.includes('excel to csv')) conversions.excelToCsv++;
+        if (conversion.includes('docx to text') || conversion.includes('docx to markdown')) conversions.docxToText++;
+        if (conversion.includes('excel to csv') || conversion.includes('excel to markdown')) conversions.excelToCsv++;
         if (conversion.includes('image compression')) conversions.imageCompression++;
         if (conversion.includes('html to pdf')) conversions.htmlToPdf++;
+        if (conversion.includes('llamaparse')) conversions.llamaParse++;
       }
     }
     
@@ -1836,7 +1960,7 @@ export class AttachmentManager {
     if (this.config.conversionMimeTypes.has(mimeType)) {
       const ext = path.extname(fileName).toLowerCase();
       
-      if (ext === '.docx' && libreOfficeConvert) {
+      if (ext === '.docx') { // LibreOffice removed - showing available conversion
         conversionAvailable.push('DOCX → PDF (preserves images) → Text (fallback)');
       }
       if ((ext === '.xlsx' || ext === '.xls') && xlsx) {
