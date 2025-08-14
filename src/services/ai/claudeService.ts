@@ -2659,6 +2659,26 @@ export class ClaudeService {
 
 				// Ensure streaming is enabled and all parameters are properly formatted AFTER preflight modifications
 				const streamParams = { ...params, stream: true };
+				
+				// DEBUG: Log the exact content being sent to Claude API
+				const debugContent = streamParams.messages?.map((msg: any, i: number) => ({
+					messageIndex: i,
+					role: msg.role,
+					contentType: Array.isArray(msg.content) ? 'array' : typeof msg.content,
+					contentStructure: Array.isArray(msg.content) 
+						? msg.content.map((c: any) => ({
+							type: c.type,
+							hasText: !!c.text,
+							hasSource: !!c.source,
+							mediaType: c.source?.media_type,
+							dataLength: c.source?.data?.length || c.text?.length || 0
+						}))
+						: { textLength: typeof msg.content === 'string' ? msg.content.length : 0 }
+				}));
+				logger.info(`[${requestId}] CLAUDE API CONTENT DEBUG:`, { 
+					messageCount: streamParams.messages?.length || 0,
+					contentStructure: debugContent
+				});
 
 				// FINAL CACHE_CONTROL SANITIZATION: remove/normalize any unsupported types (allow only 'ephemeral')
 				try {

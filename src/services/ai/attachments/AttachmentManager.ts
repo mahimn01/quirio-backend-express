@@ -502,7 +502,14 @@ export class AttachmentManager {
       textContentLength: combinedTextContent.length,
       attachmentResultsProcessed: attachmentResults.length,
       resultsWithFileBlock: attachmentResults.filter(r => r.success && r.fileBlock).length,
-      resultsWithoutFileBlock: attachmentResults.filter(r => r.success && !r.fileBlock).length
+      resultsWithoutFileBlock: attachmentResults.filter(r => r.success && !r.fileBlock).length,
+      contentStructure: content.map(c => ({
+        type: c.type,
+        hasSource: !!c.source,
+        mediaType: c.source?.media_type,
+        dataLength: c.source?.data?.length || c.text?.length || 0,
+        dataPreview: c.source?.data?.substring(0, 50) || c.text?.substring(0, 100) || 'no data'
+      }))
     });
 
     return content;
