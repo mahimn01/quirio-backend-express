@@ -359,10 +359,42 @@ export class responseGeneratorService {
 					originalContentBlocks = originalUserContent;
 				}
 
+				// Create file handling guidance based on attachments
+				let fileHandlingGuidance = '';
+				if (attachments && attachments.length > 0) {
+					const attachmentTypes = attachments.map(att => att.mimeType || 'unknown').join(', ');
+					fileHandlingGuidance = `
+
+<CRITICAL_FILE_HANDLING_INSTRUCTIONS>
+IMPORTANT: You have ${attachments.length} file(s) attached to this message (${attachmentTypes}).
+
+FOR ATTACHED FILES:
+- You can DIRECTLY access and analyze all attached files (PDFs, Word docs, Excel, images, etc.)
+- These files are immediately available to you in this conversation
+- DO NOT use the 'user_documents' or 'user_documents_search' tools for files that are attached to THIS message
+- Attached files are already processed and accessible - analyze them directly
+
+FOR OTHER DOCUMENTS (not attached):
+- You MAY still use 'user_documents' and 'user_documents_search' tools to access the user's document database
+- These tools are for documents that are NOT attached to the current message
+- Use these tools if the user asks about other documents they've uploaded previously
+
+EXAMPLE SCENARIOS:
+✅ CORRECT: User uploads a PDF and asks about it → Analyze the attached PDF directly
+✅ CORRECT: User uploads a PDF but asks about "the contract I uploaded last week" → Use user_documents tools for the older contract
+❌ INCORRECT: User uploads a PDF → Using user_documents tool to try to find the same PDF
+❌ INCORRECT: User asks about attached files → Using user_documents tools instead of reading attached files
+
+Remember: Attached files = Direct access, Other documents = Use user_documents tools
+</CRITICAL_FILE_HANDLING_INSTRUCTIONS>
+
+`;
+				}
+
 				// Create the new content array for the last user message
 				const newUserContentBlocks: any[] = [
-					// a) Prepend the expert prompt as the first text block
-					{ type: 'text', text: expertPrompt },
+					// a) Prepend the expert prompt with file handling guidance
+					{ type: 'text', text: expertPrompt + fileHandlingGuidance },
 					// b) Append the original user text/attachment blocks
 					...originalContentBlocks,
 				];
@@ -398,16 +430,23 @@ export class responseGeneratorService {
 			logger.info(`[${requestId}] EXPERT Prompt: ${expertPrompt}`);
 
 			// PHASE 4: Prepare tools for response generation (PRESERVE ALL TOOLS)
-			// IMPORTANT: Per requirement to expose EVERY tool on EVERY query with zero gating/pruning.
-			// Added optional env flag RE_ENABLE_TOOL_GATING to restore old logic if ever needed.
+			// IMPORTANT: Keep ALL tools available but use prompting to guide proper usage
 			const allTools = getAllTools();
 			const claudeToolsAll = claudeService.convertToolsToClaudeFormat(allTools);
 			const claudeTools = claudeToolsAll;
+			
 			if (process.env.RE_ENABLE_TOOL_GATING === 'true') {
 				logger.warn(`[${requestId}] RE_ENABLE_TOOL_GATING flag is ON — old gating logic NOT implemented in this build. All tools still passed.`);
 			}
-			// No dynamic ineffective tool pruning; we log but never remove.
-			logger.info(`[${requestId}] Tool exposure: ${claudeToolsAll.length} tools (no gating, no pruning)`);
+			
+			// Log attachment context for tool usage guidance
+			if (attachments && attachments.length > 0) {
+				logger.info(`[${requestId}] Files attached (${attachments.length}): All tools available. Prompting will guide proper usage.`);
+			} else {
+				logger.info(`[${requestId}] No files attached: All tools available.`);
+			}
+			
+			logger.info(`[${requestId}] Tool exposure: ${claudeToolsAll.length} tools (no filtering, prompting-based guidance)`);
 			const prunedTools = claudeTools; // maintain variable name for downstream usage
 
 			// PHASE 5: Setup API parameters for response with appropriate thinking configuration
@@ -420,7 +459,7 @@ export class responseGeneratorService {
 				), // Increased from 50000
 				messages: currentMessagesCopy,
 				system: staticSystemPrompt,
-				temperature: thinkingUsed ? 1 : 0.7,
+				// temperature: Do not set explicitly; sanitizer will enforce rules
 				tools: prunedTools.length > 0 ? prunedTools : undefined,
 			};
 

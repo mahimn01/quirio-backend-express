@@ -2643,6 +2643,20 @@ export class ClaudeService {
 					logger.error(`[${requestId}] Preflight processing error (continuing with unmodified params):`, preflightErr);
 				}
 
+				// FINAL TEMPERATURE SANITIZATION: comply with Anthropic rule
+				try {
+					const thinkingEnabled = !!enableExtendedThinking || !!params.thinking;
+					if (thinkingEnabled) {
+						// When thinking is enabled, force temperature to 1
+						params.temperature = 1;
+					} else {
+						// When thinking is not enabled, remove temperature entirely
+						if ('temperature' in params) delete (params as any).temperature;
+					}
+				} catch (sanitizeTempErr) {
+					logger.warn(`[${requestId}] Temperature sanitization failed (continuing)`, sanitizeTempErr);
+				}
+
 				// Ensure streaming is enabled and all parameters are properly formatted AFTER preflight modifications
 				const streamParams = { ...params, stream: true };
 

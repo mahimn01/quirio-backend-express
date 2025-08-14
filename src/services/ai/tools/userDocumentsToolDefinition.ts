@@ -23,6 +23,9 @@ import * as ExcelJS from 'exceljs';
 import systemDocumentLoadingState from '../../systemDocumentLoadingState';
 import ragDocumentStatusChecker from '../../ragDocumentStatusChecker';
 import { createSystemMaintenanceError, createDocumentProcessingError, safeStatusCheck } from './standardErrorResponses';
+// Add robust Word parsing
+import mammoth from 'mammoth';
+import WordExtractor from 'word-extractor';
 
 /**
  * USER DOCUMENTS MANAGEMENT SYSTEM - Consolidated Enterprise Implementation
@@ -450,14 +453,44 @@ async function readRawDocumentContent(document: any, sectionIndex?: number): Pro
 				content = `[Excel content extraction failed: ${excelError instanceof Error ? excelError.message : 'Unknown error'}]`;
 				method = 'excel_error';
 			}
-		} else if (['.docx', '.doc'].includes(fileExtension)) {
+		} else if (fileExtension === '.docx') {
 			try {
-				// For Word documents, try to read as plain text (basic fallback)
-				const buffer = await fs.readFile(filePath);
-				content = buffer.toString('utf8');
-				method = 'word_raw';
+				// Prefer mammoth for DOCX extraction
+				const result = await mammoth.extractRawText({ path: filePath });
+				content = (result && result.value) ? result.value : '';
+				if (!content || !content.trim()) {
+					// Fallback to HTML then strip tags if raw text empty
+					const htmlRes = await mammoth.convertToHtml({ path: filePath });
+					const html = htmlRes && (htmlRes as any).value ? (htmlRes as any).value : '';
+					content = html
+						.replace(/<\/?(script|style)[^>]*>/gi, ' ')
+						.replace(/<br\s*\/?\s*>/gi, '\n')
+						.replace(/<[^>]+>/g, ' ')
+						.replace(/&nbsp;/g, ' ')
+						.replace(/\s+/g, ' ')
+						.trim();
+				}
+				method = 'word_mammoth';
 			} catch (wordError) {
-				content = `[Word document content extraction not available: ${wordError instanceof Error ? wordError.message : 'Unknown error'}]`;
+				// Final fallback: attempt safe buffer decode (may still be noisy)
+				try {
+					const buffer = await fs.readFile(filePath);
+					const utf8 = buffer.toString('utf8').replace(/[^\x20-\x7E\n\r\t]/g, '');
+					content = utf8.substring(0, 20000); // cap
+					method = 'word_fallback_utf8';
+				} catch (bufErr) {
+					content = `[Word document content extraction failed: ${wordError instanceof Error ? wordError.message : 'Unknown error'}]`;
+					method = 'word_error';
+				}
+			}
+		} else if (fileExtension === '.doc') {
+			try {
+				const extractor = new (WordExtractor as any)();
+				const extracted = await extractor.extract(filePath);
+				content = (extracted && extracted.getBody) ? extracted.getBody() : (extracted?.text || '');
+				method = 'word_extractor';
+			} catch (docErr) {
+				content = `[Legacy Word (.doc) extraction failed: ${docErr instanceof Error ? docErr.message : 'Unknown error'}]`;
 				method = 'word_error';
 			}
 		} else {
@@ -937,8 +970,11 @@ async function handleGetDocumentContent(
 		};
 
 		logger.info(`[GET_CONTENT:${requestId}] Querying vector database with filter for document: ${params.documentId}`);
-		const vectorChunks = await vectorDatabaseService.filterSearch(filter, 50); // PERFORMANCE FIX: Reduced from 1000 to 50
-		logger.info(`[GET_CONTENT:${requestId}] Vector database returned ${vectorChunks.length} chunks`);
+		const vecTimeoutMs = Number(process.env.DOC_SEARCH_VECTOR_TIMEOUT_MS || 1200);
+		const vectorPromise = vectorDatabaseService.filterSearch(filter, Math.min(25, Number(process.env.DOC_VECTOR_MAX_CHUNKS || 25)));
+		const timeoutPromise = new Promise<any[]>(resolve => setTimeout(() => resolve([]), vecTimeoutMs));
+		const vectorChunks = await Promise.race([vectorPromise, timeoutPromise]);
+		logger.info(`[GET_CONTENT:${requestId}] Vector database returned ${vectorChunks.length} chunks (timeout ${vecTimeoutMs}ms)`);
 
 		if (vectorChunks && vectorChunks.length > 0) {
 			// Sort chunks by chunk index
@@ -998,8 +1034,12 @@ async function handleGetDocumentContent(
 		};
 
 		logger.info(`[GET_CONTENT:${requestId}] Auto mode: Trying vector database first for document: ${params.documentId}`);
-		const vectorChunks = await vectorDatabaseService.filterSearch(filter, 50); // PERFORMANCE FIX: Reduced from 1000 to 50
-		logger.info(`[GET_CONTENT:${requestId}] Vector database returned ${vectorChunks.length} chunks`);
+		// Add strict timeout to prevent long stalls
+		const vecTimeoutMs = Number(process.env.DOC_SEARCH_VECTOR_TIMEOUT_MS || 1200);
+		const vectorPromise = vectorDatabaseService.filterSearch(filter, Math.min(25, Number(process.env.DOC_VECTOR_MAX_CHUNKS || 25)));
+		const timeoutPromise = new Promise<any[]>(resolve => setTimeout(() => resolve([]), vecTimeoutMs));
+		const vectorChunks = await Promise.race([vectorPromise, timeoutPromise]);
+		logger.info(`[GET_CONTENT:${requestId}] Vector database returned ${vectorChunks.length} chunks (timeout ${vecTimeoutMs}ms)`);
 
 		if (vectorChunks && vectorChunks.length > 0) {
 			// Sort chunks by chunk index
@@ -1445,7 +1485,12 @@ async function handleFullTextSearch(
 
 	const preliminaryLimit = Math.min(maxResults * 2, 40);
 	timing.preFilterSearch = Date.now();
-	let vectorChunks = await vectorDatabaseService.filterSearch(filter, preliminaryLimit);
+	// Enforce a short timeout to avoid long stalls
+	const ftTimeoutMs = Number(process.env.DOC_FULLTEXT_VECTOR_TIMEOUT_MS || 1000);
+	let vectorChunks = await Promise.race([
+		vectorDatabaseService.filterSearch(filter, preliminaryLimit),
+		new Promise<any[]>(resolve => setTimeout(() => resolve([]), ftTimeoutMs))
+	]);
 	timing.postFilterSearch = Date.now();
 
 	// If zero results and we had multi terms, relax to single OR term by removing term filter and using raw fallback
@@ -1589,7 +1634,7 @@ async function handleFindInDocument(
 
 // Try cache first (vector-combined content)
 	const cacheKeyVector = `vector:${params.documentId}`;
-	let cachedDocContent = documentContentCache.get(cacheKeyVector);
+	const cachedDocContent = documentContentCache.get(cacheKeyVector);
 
 	// Get document content from vector database
 	const filter = {
@@ -1618,7 +1663,7 @@ async function handleFindInDocument(
 		logger.info(`[FIND_IN_DOC:${requestId}] Vector content not available, attempting raw document search for ${params.documentId}`);
 		// Check raw cache first
 		const cacheKeyRaw = `raw:${params.documentId}`;
-		let rawCached = documentContentCache.get(cacheKeyRaw);
+		const rawCached = documentContentCache.get(cacheKeyRaw);
 		let rawResult: any = { content: rawCached, method: 'cache' };
 		if (!rawCached) {
 			rawResult = await readRawDocumentContent(document);

@@ -845,6 +845,238 @@ export default function registerRoutes(): Router {
 			},
 		);
 
+		/**
+		 * CHAT FILES: GET /files/:fileId/view and /files/:fileId/download
+		 * Serve chat-specific uploaded files by extracting from message attachments
+		 * Protected by auth middleware - only authenticated users can access chat files
+		 */
+		filesRouter.get(
+			'/:fileId/view',
+			auth, // Add authentication protection
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					const { fileId } = req.params;
+					
+					// Security: validate file ID format
+					if (!fileId || fileId.includes('..') || fileId.includes('/') || fileId.includes('\\')) {
+						return res.status(400).json({ error: 'Invalid file ID' });
+					}
+					
+					// Find the message with this file attachment
+					const { Message } = await import('./models/message.model');
+					const { Op } = await import('sequelize');
+					
+					// Search for messages that have attachments with this fileId
+					const messages = await Message.findAll({
+						where: {
+							attachments: {
+								[Op.not]: null
+							}
+						}
+					});
+					
+					let targetAttachment = null;
+					let foundMessage = null;
+					
+					// Search through messages for the attachment
+					for (const message of messages) {
+						if (message.attachments && Array.isArray(message.attachments)) {
+							for (const attachment of message.attachments) {
+								// Check various possible ID fields
+								if (attachment.id === fileId || 
+									attachment.fileId === fileId ||
+									(attachment.url && attachment.url.includes(fileId))) {
+									targetAttachment = attachment;
+									foundMessage = message;
+									break;
+								}
+							}
+							if (targetAttachment) break;
+						}
+					}
+					
+					if (!targetAttachment || !foundMessage) {
+						logger.debug(`Chat file not found: ${fileId}`);
+						return res.status(404).json({ error: 'File not found' });
+					}
+					
+					// Handle base64 encoded files
+					if (targetAttachment.data && targetAttachment.data.includes('base64')) {
+						const base64Data = targetAttachment.data.split(',')[1];
+						if (!base64Data) {
+							return res.status(400).json({ error: 'Invalid file data' });
+						}
+						
+						const buffer = Buffer.from(base64Data, 'base64');
+						
+						// Set proper headers
+						res.setHeader('Content-Type', targetAttachment.mimeType || 'application/octet-stream');
+						res.setHeader('Content-Length', buffer.length);
+						res.setHeader('Content-Disposition', `inline; filename="${targetAttachment.name || 'file'}"`); // inline for view
+						
+						return res.send(buffer);
+					}
+					
+					// Handle file references to actual files on disk/storage
+					if (targetAttachment.url) {
+						// Extract file reference from URL if needed
+						let fileReference = targetAttachment.url;
+						if (fileReference.startsWith('/api/files/') || fileReference.startsWith('/files/')) {
+							// Extract just the file ID part
+							const urlMatch = fileReference.match(/\/(?:api\/)?files\/([^\/]+)/);
+							if (urlMatch?.[1]) {
+								fileReference = urlMatch[1];
+							}
+						}
+						
+						// Check if file exists in storage
+						const fileExists = await fileStorage.fileExists(fileReference);
+						if (!fileExists) {
+							return res.status(404).json({ error: 'File not found in storage' });
+						}
+						
+						// Get file info
+						const fileInfo = await fileStorage.getFileInfo(fileReference);
+						if (!fileInfo) {
+							return res.status(404).json({ error: 'File information not available' });
+						}
+						
+						// Set headers for viewing
+						res.setHeader('Content-Type', fileInfo.mimetype);
+						res.setHeader('Content-Length', fileInfo.size);
+						res.setHeader('Content-Disposition', `inline; filename="${fileInfo.filename}"`); // inline for view
+						
+						// Stream the file
+						const fileStream = await fileStorage.openReadStream(fileReference);
+						fileStream.pipe(res);
+						return;
+					}
+					
+					return res.status(404).json({ error: 'File data not available' });
+					
+				} catch (error) {
+					logger.error('Error serving chat file for view:', error);
+					res.status(500).json({ error: 'Error serving file' });
+				}
+			}
+		);
+		
+		/**
+		 * CHAT FILES: GET /files/:fileId/download  
+		 * Same as view but with attachment disposition
+		 * Protected by auth middleware - only authenticated users can access chat files
+		 */
+		filesRouter.get(
+			'/:fileId/download',
+			auth, // Add authentication protection
+			async (req: AuthenticatedRequest, res: Response) => {
+				try {
+					const { fileId } = req.params;
+					
+					// Security: validate file ID format
+					if (!fileId || fileId.includes('..') || fileId.includes('/') || fileId.includes('\\')) {
+						return res.status(400).json({ error: 'Invalid file ID' });
+					}
+					
+					// Find the message with this file attachment
+					const { Message } = await import('./models/message.model');
+					const { Op } = await import('sequelize');
+					
+					// Search for messages that have attachments with this fileId
+					const messages = await Message.findAll({
+						where: {
+							attachments: {
+								[Op.not]: null
+							}
+						}
+					});
+					
+					let targetAttachment = null;
+					let foundMessage = null;
+					
+					// Search through messages for the attachment
+					for (const message of messages) {
+						if (message.attachments && Array.isArray(message.attachments)) {
+							for (const attachment of message.attachments) {
+								// Check various possible ID fields
+								if (attachment.id === fileId || 
+									attachment.fileId === fileId ||
+									(attachment.url && attachment.url.includes(fileId))) {
+									targetAttachment = attachment;
+									foundMessage = message;
+									break;
+								}
+							}
+							if (targetAttachment) break;
+						}
+					}
+					
+					if (!targetAttachment || !foundMessage) {
+						logger.debug(`Chat file not found: ${fileId}`);
+						return res.status(404).json({ error: 'File not found' });
+					}
+					
+					// Handle base64 encoded files
+					if (targetAttachment.data && targetAttachment.data.includes('base64')) {
+						const base64Data = targetAttachment.data.split(',')[1];
+						if (!base64Data) {
+							return res.status(400).json({ error: 'Invalid file data' });
+						}
+						
+						const buffer = Buffer.from(base64Data, 'base64');
+						
+						// Set proper headers for download
+						res.setHeader('Content-Type', targetAttachment.mimeType || 'application/octet-stream');
+						res.setHeader('Content-Length', buffer.length);
+						res.setHeader('Content-Disposition', `attachment; filename="${targetAttachment.name || 'file'}"`); // attachment for download
+						
+						return res.send(buffer);
+					}
+					
+					// Handle file references to actual files on disk/storage
+					if (targetAttachment.url) {
+						// Extract file reference from URL if needed
+						let fileReference = targetAttachment.url;
+						if (fileReference.startsWith('/api/files/') || fileReference.startsWith('/files/')) {
+							// Extract just the file ID part
+							const urlMatch = fileReference.match(/\/(?:api\/)?files\/([^\/]+)/);
+							if (urlMatch?.[1]) {
+								fileReference = urlMatch[1];
+							}
+						}
+						
+						// Check if file exists in storage
+						const fileExists = await fileStorage.fileExists(fileReference);
+						if (!fileExists) {
+							return res.status(404).json({ error: 'File not found in storage' });
+						}
+						
+						// Get file info
+						const fileInfo = await fileStorage.getFileInfo(fileReference);
+						if (!fileInfo) {
+							return res.status(404).json({ error: 'File information not available' });
+						}
+						
+						// Set headers for download
+						res.setHeader('Content-Type', fileInfo.mimetype);
+						res.setHeader('Content-Length', fileInfo.size);
+						res.setHeader('Content-Disposition', `attachment; filename="${fileInfo.filename}"`); // attachment for download
+						
+						// Stream the file
+						const fileStream = await fileStorage.openReadStream(fileReference);
+						fileStream.pipe(res);
+						return;
+					}
+					
+					return res.status(404).json({ error: 'File data not available' });
+					
+				} catch (error) {
+					logger.error('Error serving chat file for download:', error);
+					res.status(500).json({ error: 'Error serving file' });
+				}
+			}
+		);
+		
 		// Mount file router at both /files and /api/files (backward compatibility with generated URLs)
 		router.use('/files', filesRouter);
 		router.use('/api/files', filesRouter);

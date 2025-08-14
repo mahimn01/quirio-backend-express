@@ -169,7 +169,7 @@ class HomeGatheringService {
 			model: process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219', // Use a fast model for planning
 			max_tokens: 1500, // Enough for a tool call definition
 			system: `You are an AI assistant that plans property searches using the 'lookup_property_data' tool. Follow instructions precisely. Output only tool calls or an empty array.`,
-			temperature: 0.1, // Low temperature for deterministic planning
+			// temperature omitted; sanitizer removes when not thinking
 			tools: [this.propertyTool], // Provide the specific tool definition
 		};
 
@@ -525,7 +525,10 @@ class HomeGatheringService {
 	/** Simple escaping for potentially problematic characters in prompts. */
 	private escapePromptInput(text: string): string {
 		// Basic escaping for JSON-like structures or backticks that might confuse the LLM
-		return text.replace(/```/g, '`` `').replace(/[\{\}\[\]]/g, '\\$&');
+		// Use alternation to avoid unnecessary escapes flagged by linters inside character classes
+		return text
+			.replace(/```/g, '`` `')
+			.replace(/(\{|\}|\[|\])/g, '\\$&');
 	}
 
 	/** Type guard for PropertyDetail. */

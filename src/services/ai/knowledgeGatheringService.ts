@@ -167,6 +167,37 @@ export class KnowledgeGatheringService {
 				'knowledge', // Assuming tool definitions have a 'toolType' property
 			);
 
+			// Create file handling guidance for knowledge gathering
+			let fileHandlingGuidance = '';
+			if (attachments && attachments.length > 0) {
+				const attachmentTypes = attachments.map(att => att.mimeType || 'unknown').join(', ');
+				fileHandlingGuidance = `
+
+<CRITICAL_FILE_HANDLING_INSTRUCTIONS_FOR_KNOWLEDGE_GATHERING>
+IMPORTANT: User has ${attachments.length} file(s) attached to this message (${attachmentTypes}).
+
+DURING KNOWLEDGE GATHERING:
+- ATTACHED files are ALREADY available to you - do NOT use 'user_documents' or 'user_documents_search' tools for attached files
+- If user asks about attached files, you can access them directly in the response phase
+- Use knowledge gathering tools ONLY for external information (market data, regulations, etc.) or for documents NOT attached to this message
+- If user mentions "the attached document" or "this file" - that refers to attached files, not database documents
+
+ONLY use 'user_documents' tools if:
+✅ User asks about documents they uploaded previously (not in this message)
+✅ User says "my other documents" or "documents from last week"
+✅ User references specific document names that are clearly not the attached files
+
+DO NOT use 'user_documents' tools for:
+❌ Files attached to this current message
+❌ When user says "this document" or "attached file"
+❌ Trying to search for the same files that are attached
+
+Focus knowledge gathering on EXTERNAL information and data not available in attached files.
+</CRITICAL_FILE_HANDLING_INSTRUCTIONS_FOR_KNOWLEDGE_GATHERING>
+
+`;
+			}
+
 			// Prepare initial prompt
 			const initialPromptText = INITIAL_GATHERING_PROMPT.replace(
 				'{query}',
@@ -178,7 +209,7 @@ export class KnowledgeGatheringService {
 					intentData.transactionStage || 'not_applicable',
 				)
 				.replace('{clientContext}', clientContextStr)
-				.replace('{tool_descriptions}', toolDescriptions);
+				.replace('{tool_descriptions}', toolDescriptions) + fileHandlingGuidance;
 
 			// Process attachments if any (convert them to Claude format)
 			let attachmentContent: any[] = [];
@@ -233,7 +264,7 @@ export class KnowledgeGatheringService {
 				model: process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219',
 				max_tokens: 4096, // Max tokens for the gathering *turn* (mainly tool calls + maybe short text)
 				system: `You are an iterative knowledge gathering assistant for a real estate AI named Liora. Your sole purpose in this phase is to use the available knowledge tools to collect all necessary information required to eventually answer the user's query: "${userQuery}". Follow the instructions in the user messages precisely. Focus ONLY on identifying information gaps and requesting information via parallel tool calls. Do NOT generate conversational text or summaries until the final synthesis phase (which is handled separately). Signal completion by making NO tool calls.`,
-				temperature: 0.2, // Lower temp for more deterministic tool calling
+				// temperature omitted; sanitizer removes when not thinking
 				tools: claudeTools.length > 0 ? claudeTools : undefined,
 				// No 'thinking' needed for the gathering loop itself usually
 			};
@@ -568,7 +599,7 @@ export class KnowledgeGatheringService {
 				max_tokens: 16000,
 				messages: [{ role: 'user', content: synthesisPromptText }],
 				system: `You are a Knowledge Synthesis Expert. Your task is to consolidate the provided raw tool results into a structured, accurate, and objective knowledge base, following the user's instructions precisely. Focus ONLY on the provided results. Do not add external info or make tool calls.`,
-				temperature: 0.4,
+				// temperature omitted; sanitizer removes when not thinking
 				// No tools needed for synthesis
 				tools: undefined,
 				// Optional thinking for synthesis
