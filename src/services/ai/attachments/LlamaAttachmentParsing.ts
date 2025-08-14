@@ -465,7 +465,12 @@ export class LlamaAttachmentParsing {
         }
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error));
-        logger.warn(`LlamaParse attempt ${attempt + 1} failed:`, lastError.message);
+        logger.warn(`LlamaParse attempt ${attempt + 1} failed:`, {
+          error: lastError.message,
+          errorDetails: error,
+          errorType: error instanceof Error ? error.constructor.name : typeof error,
+          stack: lastError.stack?.split('\n').slice(0, 3).join('\n') // First 3 lines of stack
+        });
 
         // Check if we should rotate keys
         const errorMessage = lastError.message.toLowerCase();
@@ -773,13 +778,22 @@ export class LlamaAttachmentParsing {
    * Resolve file path from attachment
    */
   private async resolveFilePath(attachment: MessageAttachment): Promise<string | null> {
-    // This would integrate with the existing file resolution logic
-    // For now, try common patterns
+    // Try direct file path first (when AttachmentManager passes full path)
+    const directPath = (attachment as any)?.filePath;
+    if (directPath) {
+      try {
+        await fs.access(directPath);
+        logger.debug(`Found file via direct path: ${directPath}`);
+        return directPath;
+      } catch {
+        logger.debug(`Direct path not accessible: ${directPath}`);
+      }
+    }
     
+    // Try upload directory patterns
     const uploadDir = process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads');
     const patterns = [
       (attachment as any)?.fileReference,
-      (attachment as any)?.filePath,
       attachment.id
     ];
 
@@ -788,12 +802,21 @@ export class LlamaAttachmentParsing {
         const filePath = path.join(uploadDir, pattern);
         try {
           await fs.access(filePath);
+          logger.debug(`Found file via pattern: ${filePath}`);
           return filePath;
         } catch {
-          // Continue to next pattern
+          logger.debug(`Pattern path not accessible: ${filePath}`);
         }
       }
     }
+
+    logger.warn('Could not resolve file path for attachment', {
+      attachmentId: attachment.id,
+      directPath,
+      fileReference: (attachment as any)?.fileReference,
+      uploadDir,
+      tried: [directPath, ...patterns.map(p => p ? path.join(uploadDir, p) : null)].filter(Boolean)
+    });
 
     return null;
   }

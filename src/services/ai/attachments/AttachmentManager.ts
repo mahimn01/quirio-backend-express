@@ -515,6 +515,29 @@ export class AttachmentManager {
     };
   }
 
+  /**
+   * Filter attachment results to only include essential metadata for Claude
+   * This reduces confusion by only showing DocumentIDs, FileId, and FileReference
+   */
+  public filterAttachmentMetadataForClaude(results: AttachmentResult[]): AttachmentResult[] {
+    return results.map(result => ({
+      ...result,
+      metadata: {
+        // Essential fields for Claude - keep proper types from original
+        documentId: result.metadata.documentId,
+        fileReference: result.metadata.fileReference,
+        // Keep basic file info for context
+        fileName: result.metadata.fileName,
+        fileSize: result.metadata.fileSize,
+        mimeType: result.metadata.mimeType,
+        processedAt: result.metadata.processedAt,
+        // Keep processing info for debugging
+        conversionApplied: result.metadata.conversionApplied,
+        // Remove all other internal metadata to reduce confusion (securityHash, compressionRatio, etc.)
+      }
+    }));
+  }
+
   public getHealthStatus(): { healthy: boolean; details: any } {
     const memoryUsage = this.calculateCacheMemoryUsage();
     const isHealthy = this.circuitBreaker.state !== 'OPEN' && 
@@ -1555,8 +1578,19 @@ export class AttachmentManager {
   }
 
   private async getDocumentIdFromAttachment(attachment: MessageAttachment): Promise<string | undefined> {
-  // 1) Direct documentId on attachment
-  if ((attachment as any).documentId) return (attachment as any).documentId;
+  // 1) Direct documentId on attachment - validate UUID format
+  const directDocumentId = (attachment as any).documentId;
+  if (directDocumentId) {
+    if (this.isValidUUID(directDocumentId)) {
+      return directDocumentId;
+    } else {
+      logger.debug('Invalid UUID format for documentId:', {
+        attachmentId: attachment.id,
+        documentId: directDocumentId,
+        type: typeof directDocumentId
+      });
+    }
+  }
   // 2) fileId commonly used by frontend for file attachments
   const fileId = (attachment as any).fileId;
   if (fileId && this.isValidUUID(fileId)) return fileId;

@@ -196,7 +196,9 @@ Note: ${attachments.length} file(s) attached. Focus knowledge gathering on exter
 			let attachmentContent: any[] = [];
 			if (attachments && attachments.length > 0) {
 				try {
-					const attachmentResults = await attachmentManager.processAttachments(attachments);
+					const rawAttachmentResults = await attachmentManager.processAttachments(attachments);
+					// Filter attachment metadata to reduce confusion for Claude - only keep essential fields
+					const attachmentResults = attachmentManager.filterAttachmentMetadataForClaude(rawAttachmentResults);
 					attachmentContent = attachmentResults
 						.filter(result => result.success)
 						.map(result => {

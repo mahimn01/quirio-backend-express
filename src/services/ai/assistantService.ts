@@ -456,7 +456,10 @@ export class assistantService {
 			if (attachments && attachments.length > 0) {
 				try {
 					logger.info(`[${requestId}] Processing ${attachments.length} attachments for Claude 4.0 native processing...`);
-					processedAttachments = await attachmentManager.processAttachments(attachments);
+					const rawAttachmentResults = await attachmentManager.processAttachments(attachments);
+					
+					// Filter attachment metadata to reduce confusion for Claude - only keep essential fields
+					processedAttachments = attachmentManager.filterAttachmentMetadataForClaude(rawAttachmentResults);
 
 					const successCount = processedAttachments.filter(r => r.success).length;
 					const failedCount = processedAttachments.length - successCount;
