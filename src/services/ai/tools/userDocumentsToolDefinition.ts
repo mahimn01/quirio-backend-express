@@ -735,18 +735,18 @@ async function handleListDocuments(
 	let homeMap = new Map();
 	
 	if (documents.length > 0) {
-		const clientIds = [...new Set(documents.map(d => d.clientId).filter(Boolean))];
-		const homeIds = [...new Set(documents.map(d => d.homeId).filter(Boolean))];
+		const clientIds = [...new Set(documents.map(d => d.clientId).filter((v): v is string => typeof v === 'string'))];
+		const homeIds = [...new Set(documents.map(d => d.homeId).filter((v): v is string => typeof v === 'string'))];
 		
 		// Parallel fetch for better performance
 		const [clients, homes] = await Promise.all([
 			clientIds.length ? db.Client.findAll({
-				where: { id: { [Op.in]: clientIds } },
+				where: { id: { [Op.in]: clientIds as string[] } },
 				attributes: ['id', 'fullName'],
 				logging: false
 			}) : [],
 			homeIds.length ? db.Home.findAll({
-				where: { id: { [Op.in]: homeIds } },
+				where: { id: { [Op.in]: homeIds as string[] } },
 				attributes: ['id', 'street', 'city', 'state'],
 				logging: false
 			}) : []
@@ -1732,12 +1732,8 @@ async function handleFindInDocument(
 			return indexA - indexB;
 		});
 	}
-		const indexA = a.metadata?.chunkIndex || 0;
-		const indexB = b.metadata?.chunkIndex || 0;
-		return indexA - indexB;
-	});
 
-	const documentContent = cachedDocContent || vectorChunks.map(chunk => chunk.content).join('\n\n');
+const documentContent = cachedDocContent || vectorChunks.map(chunk => chunk.content).join('\n\n');
 	// Cache the combined content for subsequent searches
 	if (!cachedDocContent && documentContent && documentContent.length > 0) {
 		documentContentCache.set(cacheKeyVector, documentContent);
