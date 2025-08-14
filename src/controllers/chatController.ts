@@ -2,8 +2,9 @@
 import { Response } from 'express';
 import { Chat } from '../models/chat.model';
 import {
-    Message,
-    MessageStatus,
+	Message,
+	MessageStatus,
+	MessagePhase,
 } from '../models/message.model';
 import { Op } from 'sequelize';
 // Update the imports to get the proper service instances
@@ -341,11 +342,77 @@ const chatController = {
 			}
 
 			const messages = await Message.findAll(queryOptions);
-			
-			// Transform messages to include aiError field for frontend compatibility
+
+			// Helper: normalize tool calls and positions for historical messages or inconsistent rows
+			const normalizeToolData = (m: any) => {
+				try {
+					const text: string = typeof m.text === 'string' ? m.text : '';
+					let toolCalls: any[] = Array.isArray(m.toolCalls) ? m.toolCalls.filter((c: any) => c && c.id) : [];
+					let positions: any[] = Array.isArray(m.toolCallPositions) ? m.toolCallPositions.filter((p: any) => p && p.id) : [];
+
+					// Merge toolCalls by id (last write wins)
+					const byId = new Map<string, any>();
+					for (const c of toolCalls) {
+						byId.set(c.id, c);
+					}
+
+					// If positions reference ids missing in toolCalls, synthesize minimal entries
+					for (const p of positions) {
+						if (!byId.has(p.id)) {
+							byId.set(p.id, {
+								id: p.id,
+								name: p.name || 'Tool',
+								status:
+									m.status === MessageStatus.SENT || m.phase === MessagePhase.COMPLETE
+										? 'complete'
+										: 'in_progress',
+								_historicalFix: true,
+							});
+						}
+					}
+
+					toolCalls = Array.from(byId.values());
+
+					// If no positions but we have calls, generate positions at end of text
+					if ((!Array.isArray(positions) || positions.length === 0) && toolCalls.length > 0) {
+						positions = toolCalls.map((c: any, idx: number) => ({
+							id: c.id,
+							name: c.name,
+							position: (text?.length || 0) + idx * 10,
+							placeholder: `[TOOL_CALL:${c.id}]`,
+							_historicalFix: true,
+						}));
+					} else {
+						// Ensure placeholders and numeric positions
+						const tmpById = new Map<string, any>();
+						for (const p of positions) {
+							const name = p.name || byId.get(p.id)?.name || 'Tool';
+							tmpById.set(p.id, {
+								id: p.id,
+								name,
+								position: typeof p.position === 'number' ? p.position : 0,
+								placeholder: p.placeholder || `[TOOL_CALL:${p.id}]`,
+							});
+						}
+						positions = Array.from(tmpById.values());
+						positions.sort((a: any, b: any) => (a.position || 0) - (b.position || 0));
+					}
+
+					m.toolCalls = toolCalls;
+					m.toolCallPositions = positions;
+				} catch (e) {
+					// No-op on normalization errors
+				}
+				return m;
+			};
+
+			// Transform messages to include aiError field and normalize tool data
 			const transformedMessages = messages.map(message => {
 				const messageData = message.toJSON();
-				
+
+				// Normalize tool call data so frontend can always render all calls
+				normalizeToolData(messageData);
+
 				// If the message has error information, transform it to aiError format
 				if (messageData.errorType || messageData.errorCode || messageData.aiErrorMessage) {
 					messageData.aiError = {
@@ -365,7 +432,7 @@ const chatController = {
 						timestamp: messageData.errorOccurredAt
 					};
 				}
-				
+
 				return messageData;
 			});
 			
