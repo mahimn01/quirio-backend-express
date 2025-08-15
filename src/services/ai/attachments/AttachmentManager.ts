@@ -2318,6 +2318,14 @@ export class AttachmentManager {
               conversionApplied = converted.conversionApplied || '';
               this.tempFiles.add(converted.filePath);
               logger.info(`[${requestId}] Applied conversion for chat attachment`, { conversionApplied, newMimeType: mimeType, fileName });
+              
+              // Handle extracted images from LlamaParse conversion
+              if (converted.extractedImages && converted.extractedImages.length > 0) {
+                logger.info(`[${requestId}] Processing ${converted.extractedImages.length} extracted images from LlamaParse conversion in user documents flow`);
+                
+                // Store extracted images for processing after main document
+                (attachment as any)._extractedImages = converted.extractedImages;
+              }
             } else if (ext === '.docx' || ext === '.doc' || ext === '.xlsx' || ext === '.xls') {
               // Hard fallback: don't pass binary as text; embed a small readable note instead
               const note = `Attachment ${fileName} could not be converted on the server. Please download and re-upload as PDF or plain text for best results.`;
@@ -2412,6 +2420,27 @@ export class AttachmentManager {
         
         results.push(errorResult);
         this.metrics.failureCount++;
+      }
+    }
+
+    // Process any extracted images from LlamaParse conversions in user documents flow
+    for (const attachment of attachments) {
+      const extractedImages = (attachment as any)._extractedImages;
+      
+      if (extractedImages && extractedImages.length > 0) {
+        logger.info(`[${requestId}] Converting ${extractedImages.length} extracted images to Claude image blocks for attachment ${attachment.id}`);
+        
+        for (const extractedImage of extractedImages) {
+          try {
+            // LlamaParse ProcessedAttachment objects already have base64Data, convert directly to AttachmentResult
+            const imageResult = await this.convertLlamaParseImageToAttachmentResult(extractedImage, attachment.id, requestId);
+            if (imageResult) {
+              results.push(imageResult);
+            }
+          } catch (error: any) {
+            logger.error(`[${requestId}] Failed to process extracted image ${extractedImage.fileName}:`, error.message);
+          }
+        }
       }
     }
 
