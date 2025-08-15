@@ -1905,6 +1905,39 @@ export class AttachmentManager {
   }
 
   /**
+   * Detect image MIME type from base64 data by checking file signature
+   */
+  private detectMimeTypeFromBase64(base64Data: string): string {
+    try {
+      // Decode first few bytes to check file signature
+      const buffer = Buffer.from(base64Data.substring(0, 20), 'base64');
+      
+      // Check file signatures
+      if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47) {
+        return 'image/png';
+      }
+      if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) {
+        return 'image/jpeg';
+      }
+      if (buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46) {
+        return 'image/gif';
+      }
+      if (buffer[0] === 0x42 && buffer[1] === 0x4D) {
+        return 'image/bmp';
+      }
+      if (buffer.includes(Buffer.from('WEBP'))) {
+        return 'image/webp';
+      }
+      
+      // Default fallback
+      return 'image/jpeg';
+    } catch (error) {
+      logger.warn('Failed to detect MIME type from base64, defaulting to image/jpeg:', error);
+      return 'image/jpeg';
+    }
+  }
+
+  /**
    * Convert a LlamaParse ProcessedAttachment (image) to AttachmentResult for Claude
    * LlamaParse images already have base64Data, so no file reading needed
    */
@@ -1922,12 +1955,17 @@ export class AttachmentManager {
         return null;
       }
       
-      // Create Claude image block using existing base64Data
+      // Detect actual MIME type from base64 data instead of trusting filename
+      const actualMimeType = this.detectMimeTypeFromBase64(llamaImage.base64Data);
+      
+      logger.debug(`[${requestId}] Detected MIME type for ${llamaImage.fileName}: ${actualMimeType} (was: ${llamaImage.mimeType})`);
+      
+      // Create Claude image block using existing base64Data with correct MIME type
       const imageBlock: Claude4FileBlock = {
         type: 'image',
         source: {
           type: 'base64',
-          media_type: llamaImage.mimeType || 'image/jpeg',
+          media_type: actualMimeType,
           data: llamaImage.base64Data
         }
       };
@@ -1936,7 +1974,8 @@ export class AttachmentManager {
       
       logger.info(`[${requestId}] Successfully converted LlamaParse image to AttachmentResult: ${llamaImage.fileName}`, {
         fileSize: llamaImage.fileSize,
-        mimeType: llamaImage.mimeType,
+        detectedMimeType: actualMimeType,
+        originalMimeType: llamaImage.mimeType,
         parentAttachmentId,
         processingTime
       });
@@ -1949,7 +1988,7 @@ export class AttachmentManager {
         metadata: {
           fileName: llamaImage.fileName,
           fileSize: llamaImage.fileSize,
-          mimeType: llamaImage.mimeType || 'image/jpeg',
+          mimeType: actualMimeType, // Use the detected MIME type
           processedAt: new Date(),
           documentId: undefined, // Extracted images don't have document IDs
           conversionApplied: 'LlamaParse Image Extraction',
