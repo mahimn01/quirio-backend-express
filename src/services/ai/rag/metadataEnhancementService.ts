@@ -483,7 +483,8 @@ Generate the comprehensive JSON metadata object based on the document content.`;
 			// Parse the response
 			const responseContent = response.choices[0].message.content;
 			if (!responseContent?.trim()) {
-				throw new Error('Empty response from OpenAI API');
+				logger.error('Empty response content from OpenAI API, falling back to basic metadata');
+				return this.generateBasicMetadata(textContent, existingMetadata, isSystemDocument);
 			}
 
 			// Parse JSON with enhanced error handling
