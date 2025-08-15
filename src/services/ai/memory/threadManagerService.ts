@@ -30,8 +30,8 @@ function estimateTokens(text: string): number {
 function formatAttachmentPlaceholder(attachment: MessageAttachment): string {
 	const typeLabel = attachment.type || 'file';
 	const name = (attachment as any).name || 'unnamed';
-	const id = attachment.id;
-	return `[User attached ${typeLabel}: "${name}" (ID: ${id})]`;
+	// Don't show attachment ID - it confuses Claude and causes tool call errors with non-UUID identifiers
+	return `[User attached ${typeLabel}: "${name}"]`;
 }
 
 class ThreadManagerService {

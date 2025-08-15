@@ -637,7 +637,8 @@ export class AttachmentManager {
           
           for (const extractedImage of extractedImages) {
             try {
-              const imageResult = await this.processExtractedImage(extractedImage, attachment.id, requestId);
+              // LlamaParse ProcessedAttachment objects already have base64Data, convert directly to AttachmentResult
+              const imageResult = await this.convertLlamaParseImageToAttachmentResult(extractedImage, attachment.id, requestId);
               if (imageResult) {
                 results.push(imageResult);
               }
@@ -1904,7 +1905,67 @@ export class AttachmentManager {
   }
 
   /**
+   * Convert a LlamaParse ProcessedAttachment (image) to AttachmentResult for Claude
+   * LlamaParse images already have base64Data, so no file reading needed
+   */
+  private async convertLlamaParseImageToAttachmentResult(
+    llamaImage: any, 
+    parentAttachmentId: string, 
+    requestId: string
+  ): Promise<AttachmentResult | null> {
+    const startTime = Date.now();
+    
+    try {
+      // LlamaParse ProcessedAttachment already has base64Data
+      if (!llamaImage.base64Data) {
+        logger.warn(`[${requestId}] LlamaParse image ${llamaImage.fileName} missing base64Data`);
+        return null;
+      }
+      
+      // Create Claude image block using existing base64Data
+      const imageBlock: Claude4FileBlock = {
+        type: 'image',
+        source: {
+          type: 'base64',
+          media_type: llamaImage.mimeType || 'image/jpeg',
+          data: llamaImage.base64Data
+        }
+      };
+      
+      const processingTime = Date.now() - startTime;
+      
+      logger.info(`[${requestId}] Successfully converted LlamaParse image to AttachmentResult: ${llamaImage.fileName}`, {
+        fileSize: llamaImage.fileSize,
+        mimeType: llamaImage.mimeType,
+        parentAttachmentId,
+        processingTime
+      });
+      
+      return {
+        id: `${parentAttachmentId}_img_${llamaImage.id}`,
+        success: true,
+        fileBlock: imageBlock,
+        processingTime,
+        metadata: {
+          fileName: llamaImage.fileName,
+          fileSize: llamaImage.fileSize,
+          mimeType: llamaImage.mimeType || 'image/jpeg',
+          processedAt: new Date(),
+          documentId: undefined, // Extracted images don't have document IDs
+          conversionApplied: 'LlamaParse Image Extraction',
+          isExtractedImage: true,
+          extractedFromPage: llamaImage.metadata?.page
+        }
+      };
+    } catch (error: any) {
+      logger.error(`[${requestId}] Failed to convert LlamaParse image ${llamaImage.fileName}:`, error);
+      return null;
+    }
+  }
+
+  /**
    * Process an extracted image from LlamaParse into an AttachmentResult for Claude
+   * DEPRECATED: Use convertLlamaParseImageToAttachmentResult instead
    */
   private async processExtractedImage(
     extractedImage: any, 
