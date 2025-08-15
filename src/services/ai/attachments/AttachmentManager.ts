@@ -150,6 +150,10 @@ export interface AttachmentResult {
       imageCount: number;
       totalImageSize: number;
     };
+    // Fields for LlamaParse extracted images
+    isExtractedImage?: boolean;
+    parentAttachmentId?: string;
+    extractedFromPage?: number;
   };
 }
 
@@ -460,7 +464,8 @@ export class AttachmentManager {
                 mimeType: result.metadata.mimeType,
                 conversionApplied: result.metadata.conversionApplied,
                 contentLength: decodedContent.length,
-                contentPreview: decodedContent.substring(0, 200)
+                contentPreview: decodedContent.substring(0, 200),
+                isLlamaParseConverted: result.metadata.conversionApplied?.includes('LlamaParse') || false
               });
             } catch (error) {
               logger.error(`Failed to decode text content from metadata for ${result.metadata.fileName}:`, error);
@@ -504,6 +509,30 @@ export class AttachmentManager {
       }))
     });
 
+    // DEBUG: Log the final content blocks that will be sent to Claude
+    logger.info(`CLAUDE CONTENT DEBUG - Final content blocks being sent:`, {
+      contentBlockCount: content.length,
+      extractedImageCount: attachmentResults.filter(r => r.success && r.metadata.isExtractedImage).length,
+      blocks: content.map((block, index) => ({
+        blockIndex: index,
+        type: block.type,
+        ...(block.type === 'text' ? {
+          textLength: block.text?.length || 0,
+          textPreview: block.text?.substring(0, 200) + (block.text?.length > 200 ? '...' : ''),
+          containsConvertedDoc: block.text?.includes('DOCX to MARKDOWN') || block.text?.includes('LlamaParse'),
+        } : {}),
+        ...(block.type === 'document' ? {
+          mediaType: block.source?.media_type,
+          dataSize: block.source?.data?.length || 0
+        } : {}),
+        ...(block.type === 'image' ? {
+          mediaType: block.source?.media_type,
+          dataSize: block.source?.data?.length || 0,
+          isExtractedImage: attachmentResults.find(r => r.fileBlock === block)?.metadata.isExtractedImage || false
+        } : {})
+      }))
+    });
+
     return content;
   }
 
@@ -533,6 +562,12 @@ export class AttachmentManager {
         processedAt: result.metadata.processedAt,
         // Keep processing info for debugging
         conversionApplied: result.metadata.conversionApplied,
+        // CRITICAL: Keep base64Data for text content to be included in Claude messages
+        base64Data: result.metadata.base64Data,
+        // Keep extracted image metadata
+        isExtractedImage: result.metadata.isExtractedImage,
+        parentAttachmentId: result.metadata.parentAttachmentId,
+        extractedFromPage: result.metadata.extractedFromPage,
         // Remove all other internal metadata to reduce confusion (securityHash, compressionRatio, etc.)
       }
     }));
@@ -592,6 +627,27 @@ export class AttachmentManager {
       const chunk = attachments.slice(i, i + this.maxConcurrency);
       const chunkResults = await processChunk(chunk);
       results.push(...chunkResults);
+      
+      // Process any extracted images from LlamaParse conversions
+      for (let j = 0; j < chunk.length; j++) {
+        const attachment = chunk[j];
+        const extractedImages = (attachment as any)._extractedImages;
+        
+        if (extractedImages && extractedImages.length > 0) {
+          logger.info(`[${requestId}] Converting ${extractedImages.length} extracted images to Claude image blocks for attachment ${attachment.id}`);
+          
+          for (const extractedImage of extractedImages) {
+            try {
+              const imageResult = await this.processExtractedImage(extractedImage, attachment.id, requestId);
+              if (imageResult) {
+                results.push(imageResult);
+              }
+            } catch (error: any) {
+              logger.error(`[${requestId}] Failed to process extracted image ${extractedImage.fileName}:`, error.message);
+            }
+          }
+        }
+      }
     }
 
     return results;
@@ -648,6 +704,14 @@ export class AttachmentManager {
           
           // Add to temp files for cleanup
           this.tempFiles.add(filePath);
+          
+          // Handle extracted images from LlamaParse
+          if (convertedFile.extractedImages && convertedFile.extractedImages.length > 0) {
+            logger.info(`[${requestId}] Processing ${convertedFile.extractedImages.length} extracted images from LlamaParse conversion`);
+            
+            // Store extracted images for processing after main document
+            (attachment as any)._extractedImages = convertedFile.extractedImages;
+          }
         }
       }
 
@@ -846,7 +910,7 @@ export class AttachmentManager {
             mimeType: mimeType,
             originalPath: filePath,
             conversionApplied: `DOCX to ${resultType.toUpperCase()} (LlamaParse)${extractedImages.length > 0 ? ` + ${extractedImages.length} images` : ''}`,
-            extractedImages: extractedImages // Store for potential use
+            extractedImages: extractedImages // Store for integration
           };
         }
       }
@@ -1838,6 +1902,64 @@ export class AttachmentManager {
       id, success: false, error: errorMessage, processingTime,
       metadata: { fileName: 'unknown', fileSize: 0, mimeType: 'unknown', processedAt: new Date() }
     };
+  }
+
+  /**
+   * Process an extracted image from LlamaParse into an AttachmentResult for Claude
+   */
+  private async processExtractedImage(
+    extractedImage: any, 
+    parentAttachmentId: string, 
+    requestId: string
+  ): Promise<AttachmentResult | null> {
+    const startTime = Date.now();
+    
+    try {
+      // Read the extracted image file
+      const imageBuffer = await fs.promises.readFile(extractedImage.path);
+      const base64Data = imageBuffer.toString('base64');
+      
+      // Create Claude image block
+      const imageBlock: Claude4FileBlock = {
+        type: 'image',
+        source: {
+          type: 'base64',
+          media_type: extractedImage.mimeType || 'image/jpeg',
+          data: base64Data
+        }
+      };
+      
+      const processingTime = Date.now() - startTime;
+      
+      logger.info(`[${requestId}] Successfully processed extracted image: ${extractedImage.fileName}`, {
+        fileSize: extractedImage.size,
+        mimeType: extractedImage.mimeType,
+        parentAttachmentId,
+        processingTime
+      });
+      
+      return {
+        id: `${parentAttachmentId}_img_${extractedImage.id}`,
+        success: true,
+        fileBlock: imageBlock,
+        processingTime,
+        metadata: {
+          fileName: extractedImage.fileName,
+          fileSize: extractedImage.size,
+          mimeType: extractedImage.mimeType || 'image/jpeg',
+          processedAt: new Date(),
+          documentId: undefined, // Extracted images don't have document IDs
+          fileReference: undefined,
+          conversionApplied: 'LlamaParse Image Extraction',
+          isExtractedImage: true,
+          parentAttachmentId: parentAttachmentId,
+          extractedFromPage: extractedImage.page
+        }
+      };
+    } catch (error: any) {
+      logger.error(`[${requestId}] Failed to process extracted image ${extractedImage.fileName}:`, error);
+      return null;
+    }
   }
 
   private createSuccessResult(
