@@ -6,12 +6,16 @@ import {
 	BelongsTo,
 	BelongsToMany,
 	HasOne,
+	HasMany,
 	ForeignKey,
 	Index,
 } from 'sequelize-typescript';
 import { User } from './user.model';
 import { Client } from './client.model';
 import { ClientSuggestedHomes } from './clientSuggestedHomes.model';
+import { DeedHistory } from './deedHistory.model';
+import { MortgageHistory } from './mortgageHistory.model';
+import { PropertyTaxHistory } from './propertyTaxHistory.model';
 
 export function formatCurrency(value: number): string {
 	return value.toFixed(2);
@@ -52,6 +56,7 @@ interface HomeAttributes {
 	propertySubtype?: string;
 	yearBuilt?: number;
 	effectiveYearBuilt?: number;
+	listingDate?: Date;
 	stories?: number;
 	roomCount?: number;
 	unitCount?: number;
@@ -96,7 +101,6 @@ interface HomeAttributes {
 	mlsStatus?: string;
 	daysOnMarket?: number;
 	originalListingDate?: Date;
-	listingDate?: Date; // ADD THIS LINE - this is the missing field
 	listingDescription?: string;
 	listingDirections?: string;
 	
@@ -157,6 +161,212 @@ interface HomeAttributes {
 	listingAgentEmail?: string;
 	listingAgentPhone?: string;
 	listingOfficeName?: string;
+	
+	// 1. IDENTIFIERS & CODES
+	oldApn?: string;
+	fipsCode?: string;
+	addressHash?: string;
+	oldApnCodeDescription?: string;
+	
+	// 2. LOT DETAILED MEASUREMENTS
+	lotDepthFeet?: number;
+	lotFrontageFeet?: number;
+	
+	// 3. TAX SYSTEM DETAILS
+	taxRateCodeArea?: string;
+	schoolTaxDistrictCodes?: string[];
+	taxExemptions?: string[];
+	
+	// 4. SALE TRANSACTION DETAILS
+	flipLength?: number;
+	flipProfit?: number;
+	flipLengthCategory?: number;
+	lastSalePriceCode?: string;
+	lastSalePriceCodeDescription?: string;
+	lastSaleBookNumber?: string;
+	lastSalePageNumber?: string;
+	lastSaleDocumentType?: string;
+	lastSaleDocumentNumber?: string;
+	lastSaleDocumentTypeCode?: string;
+	lastSaleRecordingDate?: Date;
+	lastSalePriceIsEstimated?: boolean;
+	lastSaleBuyers?: string[];
+	lastSaleSellers?: string[];
+	
+	// 5. OWNER DETAILED INFORMATION
+	ownerFirstName?: string;
+	ownerLastName?: string;
+	lengthOfResidenceMonths?: number;
+	ownerMailingStreet?: string;
+	ownerMailingCity?: string;
+	ownerMailingState?: string;
+	ownerMailingZip?: string;
+	ownerMailingZipPlus4?: string;
+	ownerMailingCounty?: string;
+	ownerMailingHash?: string;
+	ownerMailingAddressValidity?: string;
+	ownershipRights?: string;
+	ownerStatusTypeCode?: string;
+	ownershipRightsCode?: string;
+	
+	// 6. ADDRESS GEOCODING DETAILS
+	geoStatus?: string;
+	geoStatusCode?: string;
+	addressValidity?: string;
+	addressNormalized?: boolean;
+	houseNumber?: string;
+	streetNoUnit?: string;
+	formattedStreet?: string;
+	cityAliases?: string[];
+	oldHashes?: string[];
+	countyFipsCode?: string;
+	
+	// 7. GENERAL PROPERTY METADATA
+	timeZone?: string;
+	utcOffset?: number;
+	daylightSavingsTime?: boolean;
+	censusTract?: string;
+	congressionalDistrict?: string;
+	carrierRoute?: string;
+	propertyTypeCategory?: string;
+	standardizedLandUseCode?: string;
+	parcelCount?: number;
+	primaryParcel?: boolean;
+	mailingAddressVacant?: boolean;
+	
+	// 8. LISTING & MLS DETAILS
+	listingUrl?: string;
+	maxListPrice?: number;
+	minListPrice?: number;
+	maxListPriceDate?: Date;
+	minListPriceDate?: Date;
+	listingAgentRoles?: string[];
+	brokeragePhoneNumber?: string;
+	listingStatusCategory?: string;
+	listingStatusUpdatedAt?: Date;
+	newConstruction?: boolean;
+	listingProviderId?: string;
+	listingProviderName?: string;
+	exteriorConstruction?: string;
+	listingPatioDetails?: string;
+	listingSoldDate?: Date;
+	listingLivingArea?: number;
+	
+	// 9. BUILDING CONSTRUCTION DETAILS
+	foundation?: string;
+	roofCover?: string;
+	heatSource?: string;
+	airConditioningSource?: string;
+	garageSquareFeet?: number;
+	garageParkingSpaceCount?: number;
+	garageCode?: string;
+	livingAreaSquareFeet?: number;
+	groundFloorAreaSquareFeet?: number;
+	totalBuildingAreaSquareFeet?: number;
+	calculatedBathroomCount?: number;
+	patioDetails?: string;
+	porchDetails?: string;
+	patioCode?: string;
+	porchCode?: string;
+	styleCode?: string;
+	foundationCode?: string;
+	heatSourceCode?: string;
+	roofCoverCode?: string;
+	exteriorWallsCode?: string;
+	airConditioningSourceCode?: string;
+	totalBuildingAreaCode?: string;
+	totalBuildingAreaCodeDescription?: string;
+	roofType?: string;
+	roofTypeCode?: string;
+	buildingQualityCode?: string;
+	constructionTypeCode?: string;
+	buildingConditionCode?: string;
+	residentialUnitCount?: number;
+	
+	// 10. FINANCIAL & VALUATION DETAILS
+	loanToValueRatio?: number;
+	equityPercent?: number;
+	equityCurrentEstimatedBalance?: number;
+	valuationAsOfDate?: Date;
+	valuationStandardDeviation?: number;
+	marketValueYear?: number;
+	
+	// 11. FORECLOSURE DETAILS
+	foreclosureStatus?: string;
+	foreclosureStatusCode?: string;
+	auctionDate?: Date;
+	auctionTime?: string;
+	auctionCity?: string;
+	auctionLocation?: string;
+	trusteeName?: string;
+	trusteeAddress?: string;
+	trusteePhone?: string;
+	foreclosureBorrowerName?: string;
+	foreclosureCurrentLenderName?: string;
+	foreclosureDocumentType?: string;
+	foreclosureDocumentNumber?: string;
+	foreclosureRecordingDate?: Date;
+	trusteeSaleNumber?: string;
+	originalLoanAmount?: number;
+	
+	// 12. DEMOGRAPHICS & OWNER PROFILE
+	ownerIncome?: number;
+	ownerNetWorth?: number;
+	ownerDiscretionaryIncome?: number;
+	ownerGender?: string;
+	ownerGenderCode?: string;
+	ownerReligious?: boolean;
+	ownerReligiousAffiliation?: string;
+	ownerReligiousAffiliationCode?: string;
+	ownerHomeownerRenter?: string;
+	ownerHomeownerRenterCode?: string;
+	ownerRecentlyMovedYear?: number;
+	ownerRecentlyMovedMonth?: number;
+	
+	// 13. PROPERTY OWNER INVESTMENT PROFILE
+	ownerPropertiesCount?: number;
+	ownerMortgagesCount?: number;
+	ownerPropertiesTotalEstimatedValue?: number;
+	ownerPropertiesTotalEquity?: number;
+	ownerMortgagesTotalBalance?: number;
+	ownerTotalPurchasePrice?: number;
+	ownerAveragePurchasePrice?: number;
+	ownerMortgagesAverageBalance?: number;
+	ownerAverageYearBuilt?: number;
+	
+	// 14. MISSING QUICKLIST FLAGS
+	isInherited?: boolean;
+	isVacantLot?: boolean;
+	isTrustOwned?: boolean;
+	isUnknownEquity?: boolean;
+	isNoticeOfSale?: boolean;
+	isNoticeOfDefault?: boolean;
+	isNoticeOfLisPendens?: boolean;
+	isActiveAuction?: boolean;
+	isFailedListing?: boolean;
+	isExpiredListing?: boolean;
+	isCanceledListing?: boolean;
+	isPendingListing?: boolean;
+	isForSaleByOwner?: boolean;
+	isListedBelowMarketPrice?: boolean;
+	isOutOfStateOwner?: boolean;
+	isAbsenteeOwnerInState?: boolean;
+	isAbsenteeOwnerOutOfState?: boolean;
+	isSamePropertyAndMailingAddress?: boolean;
+	hasHoaFees?: boolean;
+	
+	// 15. OPEN LIEN DETAILS
+	firstLoanType?: string;
+	firstLoanTypeCode?: string;
+	firstLoanAmount?: number;
+	firstLoanInterestRate?: number;
+	firstLoanDueDate?: Date;
+	firstLoanRecordingDate?: Date;
+	firstLoanTermMonths?: number;
+	firstLoanLenderName?: string;
+	assignedLenderName?: string;
+	lastLoanRecordingDate?: Date;
+	firstLoanRecordingDateLiens?: Date;
 	
 	// Raw Data Storage
 	rawApiData?: object; // Store the complete API response for reference
@@ -1004,12 +1214,1269 @@ export class Home extends Model<HomeAttributes> {
 	})
 	createdFromMessageId?: string;
 
+	// 1. IDENTIFIERS & CODES
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'old_apn'
+	})
+	oldApn?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'fips_code'
+	})
+	fipsCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'address_hash'
+	})
+	addressHash?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'old_apn_code_description'
+	})
+	oldApnCodeDescription?: string;
+
+	// 2. LOT DETAILED MEASUREMENTS
+	@Column({
+		type: DataType.DECIMAL(10, 2),
+		allowNull: true,
+		field: 'lot_depth_feet'
+	})
+	lotDepthFeet?: number;
+
+	@Column({
+		type: DataType.DECIMAL(10, 2),
+		allowNull: true,
+		field: 'lot_frontage_feet'
+	})
+	lotFrontageFeet?: number;
+
+	// 3. TAX SYSTEM DETAILS
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'tax_rate_code_area'
+	})
+	taxRateCodeArea?: string;
+
+	@Column({
+		type: DataType.ARRAY(DataType.STRING),
+		allowNull: true,
+		field: 'school_tax_district_codes'
+	})
+	schoolTaxDistrictCodes?: string[];
+
+	@Column({
+		type: DataType.ARRAY(DataType.STRING),
+		allowNull: true,
+		field: 'tax_exemptions'
+	})
+	taxExemptions?: string[];
+
+	// 4. SALE TRANSACTION DETAILS
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'flip_length'
+	})
+	flipLength?: number;
+
+	@Column({
+		type: DataType.DECIMAL(12, 2),
+		allowNull: true,
+		field: 'flip_profit'
+	})
+	flipProfit?: number;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'flip_length_category'
+	})
+	flipLengthCategory?: number;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'last_sale_price_code'
+	})
+	lastSalePriceCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'last_sale_price_code_description'
+	})
+	lastSalePriceCodeDescription?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'last_sale_book_number'
+	})
+	lastSaleBookNumber?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'last_sale_page_number'
+	})
+	lastSalePageNumber?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'last_sale_document_type'
+	})
+	lastSaleDocumentType?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'last_sale_document_number'
+	})
+	lastSaleDocumentNumber?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'last_sale_document_type_code'
+	})
+	lastSaleDocumentTypeCode?: string;
+
+	@Column({
+		type: DataType.DATE,
+		allowNull: true,
+		field: 'last_sale_recording_date'
+	})
+	lastSaleRecordingDate?: Date;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'last_sale_price_is_estimated'
+	})
+	lastSalePriceIsEstimated?: boolean;
+
+	@Column({
+		type: DataType.ARRAY(DataType.STRING),
+		allowNull: true,
+		field: 'last_sale_buyers'
+	})
+	lastSaleBuyers?: string[];
+
+	@Column({
+		type: DataType.ARRAY(DataType.STRING),
+		allowNull: true,
+		field: 'last_sale_sellers'
+	})
+	lastSaleSellers?: string[];
+
+	// 5. OWNER DETAILED INFORMATION
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_first_name'
+	})
+	ownerFirstName?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_last_name'
+	})
+	ownerLastName?: string;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'length_of_residence_months'
+	})
+	lengthOfResidenceMonths?: number;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_mailing_street'
+	})
+	ownerMailingStreet?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_mailing_city'
+	})
+	ownerMailingCity?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_mailing_state'
+	})
+	ownerMailingState?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_mailing_zip'
+	})
+	ownerMailingZip?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_mailing_zip_plus_4'
+	})
+	ownerMailingZipPlus4?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_mailing_county'
+	})
+	ownerMailingCounty?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_mailing_hash'
+	})
+	ownerMailingHash?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_mailing_address_validity'
+	})
+	ownerMailingAddressValidity?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'ownership_rights'
+	})
+	ownershipRights?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_status_type_code'
+	})
+	ownerStatusTypeCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'ownership_rights_code'
+	})
+	ownershipRightsCode?: string;
+
+	// 6. ADDRESS GEOCODING DETAILS
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'geo_status'
+	})
+	geoStatus?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'geo_status_code'
+	})
+	geoStatusCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'address_validity'
+	})
+	addressValidity?: string;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'address_normalized'
+	})
+	addressNormalized?: boolean;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'house_number'
+	})
+	houseNumber?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'street_no_unit'
+	})
+	streetNoUnit?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'formatted_street'
+	})
+	formattedStreet?: string;
+
+	@Column({
+		type: DataType.ARRAY(DataType.STRING),
+		allowNull: true,
+		field: 'city_aliases'
+	})
+	cityAliases?: string[];
+
+	@Column({
+		type: DataType.ARRAY(DataType.STRING),
+		allowNull: true,
+		field: 'old_hashes'
+	})
+	oldHashes?: string[];
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'county_fips_code'
+	})
+	countyFipsCode?: string;
+
+	// 7. GENERAL PROPERTY METADATA
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'time_zone'
+	})
+	timeZone?: string;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'utc_offset'
+	})
+	utcOffset?: number;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'daylight_savings_time'
+	})
+	daylightSavingsTime?: boolean;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'census_tract'
+	})
+	censusTract?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'congressional_district'
+	})
+	congressionalDistrict?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'carrier_route'
+	})
+	carrierRoute?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'property_type_category'
+	})
+	propertyTypeCategory?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'standardized_land_use_code'
+	})
+	standardizedLandUseCode?: string;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'parcel_count'
+	})
+	parcelCount?: number;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'primary_parcel'
+	})
+	primaryParcel?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'mailing_address_vacant'
+	})
+	mailingAddressVacant?: boolean;
+
+	// 8. LISTING & MLS DETAILS
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'listing_url'
+	})
+	listingUrl?: string;
+
+	@Column({
+		type: DataType.DECIMAL(12, 2),
+		allowNull: true,
+		field: 'max_list_price'
+	})
+	maxListPrice?: number;
+
+	@Column({
+		type: DataType.DECIMAL(12, 2),
+		allowNull: true,
+		field: 'min_list_price'
+	})
+	minListPrice?: number;
+
+	@Column({
+		type: DataType.DATE,
+		allowNull: true,
+		field: 'max_list_price_date'
+	})
+	maxListPriceDate?: Date;
+
+	@Column({
+		type: DataType.DATE,
+		allowNull: true,
+		field: 'min_list_price_date'
+	})
+	minListPriceDate?: Date;
+
+	@Column({
+		type: DataType.ARRAY(DataType.STRING),
+		allowNull: true,
+		field: 'listing_agent_roles'
+	})
+	listingAgentRoles?: string[];
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'brokerage_phone_number'
+	})
+	brokeragePhoneNumber?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'listing_status_category'
+	})
+	listingStatusCategory?: string;
+
+	@Column({
+		type: DataType.DATE,
+		allowNull: true,
+		field: 'listing_status_updated_at'
+	})
+	listingStatusUpdatedAt?: Date;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'new_construction'
+	})
+	newConstruction?: boolean;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'listing_provider_id'
+	})
+	listingProviderId?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'listing_provider_name'
+	})
+	listingProviderName?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'exterior_construction'
+	})
+	exteriorConstruction?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'listing_patio_details'
+	})
+	listingPatioDetails?: string;
+
+	@Column({
+		type: DataType.DATE,
+		allowNull: true,
+		field: 'listing_sold_date'
+	})
+	listingSoldDate?: Date;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'listing_living_area'
+	})
+	listingLivingArea?: number;
+
+	// 9. BUILDING CONSTRUCTION DETAILS
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'foundation'
+	})
+	foundation?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'roof_cover'
+	})
+	roofCover?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'heat_source'
+	})
+	heatSource?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'air_conditioning_source'
+	})
+	airConditioningSource?: string;
+
+	@Column({
+		type: DataType.DECIMAL(10, 2),
+		allowNull: true,
+		field: 'garage_square_feet'
+	})
+	garageSquareFeet?: number;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'garage_parking_space_count'
+	})
+	garageParkingSpaceCount?: number;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'garage_code'
+	})
+	garageCode?: string;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'living_area_square_feet'
+	})
+	livingAreaSquareFeet?: number;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'ground_floor_area_square_feet'
+	})
+	groundFloorAreaSquareFeet?: number;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'total_building_area_square_feet'
+	})
+	totalBuildingAreaSquareFeet?: number;
+
+	@Column({
+		type: DataType.DECIMAL(3, 1),
+		allowNull: true,
+		field: 'calculated_bathroom_count'
+	})
+	calculatedBathroomCount?: number;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'patio_details'
+	})
+	patioDetails?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'porch_details'
+	})
+	porchDetails?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'patio_code'
+	})
+	patioCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'porch_code'
+	})
+	porchCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'style_code'
+	})
+	styleCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'foundation_code'
+	})
+	foundationCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'heat_source_code'
+	})
+	heatSourceCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'roof_cover_code'
+	})
+	roofCoverCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'exterior_walls_code'
+	})
+	exteriorWallsCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'air_conditioning_source_code'
+	})
+	airConditioningSourceCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'total_building_area_code'
+	})
+	totalBuildingAreaCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'total_building_area_code_description'
+	})
+	totalBuildingAreaCodeDescription?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'roof_type'
+	})
+	roofType?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'roof_type_code'
+	})
+	roofTypeCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'building_quality_code'
+	})
+	buildingQualityCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'construction_type_code'
+	})
+	constructionTypeCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'building_condition_code'
+	})
+	buildingConditionCode?: string;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'residential_unit_count'
+	})
+	residentialUnitCount?: number;
+
+	// 10. FINANCIAL & VALUATION DETAILS
+	@Column({
+		type: DataType.DECIMAL(5, 2),
+		allowNull: true,
+		field: 'loan_to_value_ratio'
+	})
+	loanToValueRatio?: number;
+
+	@Column({
+		type: DataType.DECIMAL(5, 2),
+		allowNull: true,
+		field: 'equity_percent'
+	})
+	equityPercent?: number;
+
+	@Column({
+		type: DataType.DECIMAL(12, 2),
+		allowNull: true,
+		field: 'equity_current_estimated_balance'
+	})
+	equityCurrentEstimatedBalance?: number;
+
+	@Column({
+		type: DataType.DATE,
+		allowNull: true,
+		field: 'valuation_as_of_date'
+	})
+	valuationAsOfDate?: Date;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'valuation_standard_deviation'
+	})
+	valuationStandardDeviation?: number;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'market_value_year'
+	})
+	marketValueYear?: number;
+
+	// 11. FORECLOSURE DETAILS
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'foreclosure_status'
+	})
+	foreclosureStatus?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'foreclosure_status_code'
+	})
+	foreclosureStatusCode?: string;
+
+	@Column({
+		type: DataType.DATE,
+		allowNull: true,
+		field: 'auction_date'
+	})
+	auctionDate?: Date;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'auction_time'
+	})
+	auctionTime?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'auction_city'
+	})
+	auctionCity?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'auction_location'
+	})
+	auctionLocation?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'trustee_name'
+	})
+	trusteeName?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'trustee_address'
+	})
+	trusteeAddress?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'trustee_phone'
+	})
+	trusteePhone?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'foreclosure_borrower_name'
+	})
+	foreclosureBorrowerName?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'foreclosure_current_lender_name'
+	})
+	foreclosureCurrentLenderName?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'foreclosure_document_type'
+	})
+	foreclosureDocumentType?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'foreclosure_document_number'
+	})
+	foreclosureDocumentNumber?: string;
+
+	@Column({
+		type: DataType.DATE,
+		allowNull: true,
+		field: 'foreclosure_recording_date'
+	})
+	foreclosureRecordingDate?: Date;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'trustee_sale_number'
+	})
+	trusteeSaleNumber?: string;
+
+	@Column({
+		type: DataType.DECIMAL(12, 2),
+		allowNull: true,
+		field: 'original_loan_amount'
+	})
+	originalLoanAmount?: number;
+
+	// 12. DEMOGRAPHICS & OWNER PROFILE
+	@Column({
+		type: DataType.DECIMAL(12, 2),
+		allowNull: true,
+		field: 'owner_income'
+	})
+	ownerIncome?: number;
+
+	@Column({
+		type: DataType.DECIMAL(12, 2),
+		allowNull: true,
+		field: 'owner_net_worth'
+	})
+	ownerNetWorth?: number;
+
+	@Column({
+		type: DataType.DECIMAL(12, 2),
+		allowNull: true,
+		field: 'owner_discretionary_income'
+	})
+	ownerDiscretionaryIncome?: number;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_gender'
+	})
+	ownerGender?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_gender_code'
+	})
+	ownerGenderCode?: string;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'owner_religious'
+	})
+	ownerReligious?: boolean;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_religious_affiliation'
+	})
+	ownerReligiousAffiliation?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_religious_affiliation_code'
+	})
+	ownerReligiousAffiliationCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_homeowner_renter'
+	})
+	ownerHomeownerRenter?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_homeowner_renter_code'
+	})
+	ownerHomeownerRenterCode?: string;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'owner_recently_moved_year'
+	})
+	ownerRecentlyMovedYear?: number;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'owner_recently_moved_month'
+	})
+	ownerRecentlyMovedMonth?: number;
+
+	// 13. PROPERTY OWNER INVESTMENT PROFILE
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'owner_properties_count'
+	})
+	ownerPropertiesCount?: number;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'owner_mortgages_count'
+	})
+	ownerMortgagesCount?: number;
+
+	@Column({
+		type: DataType.DECIMAL(15, 2),
+		allowNull: true,
+		field: 'owner_properties_total_estimated_value'
+	})
+	ownerPropertiesTotalEstimatedValue?: number;
+
+	@Column({
+		type: DataType.DECIMAL(15, 2),
+		allowNull: true,
+		field: 'owner_properties_total_equity'
+	})
+	ownerPropertiesTotalEquity?: number;
+
+	@Column({
+		type: DataType.DECIMAL(15, 2),
+		allowNull: true,
+		field: 'owner_mortgages_total_balance'
+	})
+	ownerMortgagesTotalBalance?: number;
+
+	@Column({
+		type: DataType.DECIMAL(15, 2),
+		allowNull: true,
+		field: 'owner_total_purchase_price'
+	})
+	ownerTotalPurchasePrice?: number;
+
+	@Column({
+		type: DataType.DECIMAL(12, 2),
+		allowNull: true,
+		field: 'owner_average_purchase_price'
+	})
+	ownerAveragePurchasePrice?: number;
+
+	@Column({
+		type: DataType.DECIMAL(12, 2),
+		allowNull: true,
+		field: 'owner_mortgages_average_balance'
+	})
+	ownerMortgagesAverageBalance?: number;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'owner_average_year_built'
+	})
+	ownerAverageYearBuilt?: number;
+
+	// 14. MISSING QUICKLIST FLAGS
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_inherited'
+	})
+	isInherited?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_vacant_lot'
+	})
+	isVacantLot?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_trust_owned'
+	})
+	isTrustOwned?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_unknown_equity'
+	})
+	isUnknownEquity?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_notice_of_sale'
+	})
+	isNoticeOfSale?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_notice_of_default'
+	})
+	isNoticeOfDefault?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_notice_of_lis_pendens'
+	})
+	isNoticeOfLisPendens?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_active_auction'
+	})
+	isActiveAuction?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_failed_listing'
+	})
+	isFailedListing?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_expired_listing'
+	})
+	isExpiredListing?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_canceled_listing'
+	})
+	isCanceledListing?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_pending_listing'
+	})
+	isPendingListing?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_for_sale_by_owner'
+	})
+	isForSaleByOwner?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_listed_below_market_price'
+	})
+	isListedBelowMarketPrice?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_out_of_state_owner'
+	})
+	isOutOfStateOwner?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_absentee_owner_in_state'
+	})
+	isAbsenteeOwnerInState?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_absentee_owner_out_of_state'
+	})
+	isAbsenteeOwnerOutOfState?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'is_same_property_and_mailing_address'
+	})
+	isSamePropertyAndMailingAddress?: boolean;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'has_hoa_fees'
+	})
+	hasHoaFees?: boolean;
+
+	// 15. OPEN LIEN DETAILS
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'first_loan_type'
+	})
+	firstLoanType?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'first_loan_type_code'
+	})
+	firstLoanTypeCode?: string;
+
+	@Column({
+		type: DataType.DECIMAL(12, 2),
+		allowNull: true,
+		field: 'first_loan_amount'
+	})
+	firstLoanAmount?: number;
+
+	@Column({
+		type: DataType.DECIMAL(5, 2),
+		allowNull: true,
+		field: 'first_loan_interest_rate'
+	})
+	firstLoanInterestRate?: number;
+
+	@Column({
+		type: DataType.DATE,
+		allowNull: true,
+		field: 'first_loan_due_date'
+	})
+	firstLoanDueDate?: Date;
+
+	@Column({
+		type: DataType.DATE,
+		allowNull: true,
+		field: 'first_loan_recording_date'
+	})
+	firstLoanRecordingDate?: Date;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'first_loan_term_months'
+	})
+	firstLoanTermMonths?: number;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'first_loan_lender_name'
+	})
+	firstLoanLenderName?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'assigned_lender_name'
+	})
+	assignedLenderName?: string;
+
+	@Column({
+		type: DataType.DATE,
+		allowNull: true,
+		field: 'last_loan_recording_date'
+	})
+	lastLoanRecordingDate?: Date;
+
+	@Column({
+		type: DataType.DATE,
+		allowNull: true,
+		field: 'first_loan_recording_date_liens'
+	})
+	firstLoanRecordingDateLiens?: Date;
+
 	// Relationships
 	@BelongsToMany(() => Client, () => ClientSuggestedHomes)
 	interestedClients!: Client[];
 
 	@HasOne(() => Client, 'finalPickedHomeId')
 	buyerClient!: Client;
+
+	// Historical data relationships
+	@HasMany(() => DeedHistory)
+	deedHistories!: DeedHistory[];
+
+	@HasMany(() => MortgageHistory)
+	mortgageHistories!: MortgageHistory[];
+
+	@HasMany(() => PropertyTaxHistory)
+	propertyTaxHistories!: PropertyTaxHistory[];
 
 	// Methods
 	toJSON(): HomeAttributes {
