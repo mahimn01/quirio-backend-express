@@ -13,6 +13,9 @@ import { SystemDocument } from './systemDocument.model';
 import { Feedback } from './feedback.model';
 import { SupportRequest } from './supportRequest.model';
 import { RagProcessingQueue } from './ragProcessingQueue.model';
+import { DeedHistory } from './deedHistory.model';
+import { MortgageHistory } from './mortgageHistory.model';
+import { PropertyTaxHistory } from './propertyTaxHistory.model';
 
 const env = process.env.NODE_ENV || 'development';
 console.log('Current NODE_ENV:', env);
@@ -52,7 +55,10 @@ const sequelize = new Sequelize({
     SystemDocument,
     Feedback,
     SupportRequest,
-    RagProcessingQueue
+    RagProcessingQueue,
+    DeedHistory,
+    MortgageHistory,
+    PropertyTaxHistory
   ],
 });
 
@@ -103,6 +109,9 @@ const db = {
   Feedback,
   SupportRequest,
   RagProcessingQueue,
+  DeedHistory,
+  MortgageHistory,
+  PropertyTaxHistory,
 };
 
 export type DbType = typeof db;
