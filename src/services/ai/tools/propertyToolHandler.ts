@@ -1794,6 +1794,9 @@ async function handlePropertyDataToolCall(
 					logger.info(
 						`[PropertyTool] Created structuredPayload for propertyAnalysis using enriched data.`,
 					);
+					logger.info(
+						`[PropertyTool] DETAILED DATA SENT TO AI: ${JSON.stringify(structuredPayload, null, 2)}`
+					);
 				} else {
 					logger.warn(
 						`[PropertyTool] Skipping structuredPayload for propertyAnalysis as enrichment failed or returned null.`,
@@ -1841,6 +1844,22 @@ async function handlePropertyDataToolCall(
 		} catch (e) {
 			logger.warn('[PropertyTool] Final normalization guard failed', e);
 		}
+		
+		// Log detailed data being sent to AI
+		logger.info(
+			`[PropertyTool] COMPLETE DATA SENT TO AI - Action: ${args?.action}, Tool Call ID: ${toolCallId}`
+		);
+		logger.info(
+			`[PropertyTool] OUTPUT PAYLOAD: ${JSON.stringify(payload, null, 2)}`
+		);
+		if (structuredPayload) {
+			logger.info(
+				`[PropertyTool] STRUCTURED PAYLOAD: ${JSON.stringify(structuredPayload, null, 2)}`
+			);
+		} else {
+			logger.info(`[PropertyTool] NO STRUCTURED PAYLOAD`);
+		}
+		
 		return {
 			tool_call_id: toolCallId, // <--- ADDED: Required by handlers.ts
 			output: JSON.stringify(payload),
