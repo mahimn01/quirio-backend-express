@@ -426,13 +426,14 @@ export class LlamaAttachmentParsing {
 
         logger.info(`Attempting LlamaParse parsing for ${path.basename(filePath)}`);
 
-        // Parse based on result type
-        if (this.config.resultType === 'json') {
-          // Use JSON mode for image extraction
+        // Parse based on result type - FORCE JSON mode if image extraction is enabled
+        if (this.config.resultType === 'json' || this.config.extractImages) {
+          // Use JSON mode for image extraction (required for extractImages to work)
+          logger.debug(`Using JSON mode for LlamaParse parsing (extractImages: ${this.config.extractImages}, resultType: ${this.config.resultType})`);
           const jsonResult = await this.parseWithJsonMode(filePath);
           return jsonResult;
         } else {
-          // Use regular parsing for text/markdown
+          // Use regular parsing for text/markdown (only when no image extraction needed)
           const documents = await this.llamaParse.loadData(filePath);
           
           if (!documents || documents.length === 0) {

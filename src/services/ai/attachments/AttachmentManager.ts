@@ -546,16 +546,15 @@ export class AttachmentManager {
 
   /**
    * Filter attachment results to only include essential metadata for Claude
-   * This reduces confusion by only showing DocumentIDs, FileId, and FileReference
+   * This reduces confusion by only showing proper documentId for tool calls
    */
   public filterAttachmentMetadataForClaude(results: AttachmentResult[]): AttachmentResult[] {
     return results.map(result => ({
       ...result,
       metadata: {
-        // Essential fields for Claude - keep proper types from original
+        // Essential fields for Claude - ONLY keep documentId for tool calls
         documentId: result.metadata.documentId,
-        fileReference: result.metadata.fileReference,
-        // Keep basic file info for context
+        // Keep basic file info for context (but not other IDs that confuse Claude)
         fileName: result.metadata.fileName,
         fileSize: result.metadata.fileSize,
         mimeType: result.metadata.mimeType,
@@ -564,10 +563,10 @@ export class AttachmentManager {
         conversionApplied: result.metadata.conversionApplied,
         // CRITICAL: Keep base64Data for text content to be included in Claude messages
         base64Data: result.metadata.base64Data,
-        // Keep extracted image metadata
+        // Keep extracted image metadata (but remove parentAttachmentId to avoid confusion)
         isExtractedImage: result.metadata.isExtractedImage,
-        parentAttachmentId: result.metadata.parentAttachmentId,
         extractedFromPage: result.metadata.extractedFromPage,
+        // REMOVED: fileReference, parentAttachmentId - these confuse Claude and cause tool call errors
         // Remove all other internal metadata to reduce confusion (securityHash, compressionRatio, etc.)
       }
     }));
