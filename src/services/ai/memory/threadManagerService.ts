@@ -243,7 +243,9 @@ class ThreadManagerService {
 					}
 
 					// --- MANDATORY: Add User Message with Tool Results if Assistant Used Tools ---
-					if (parsedDbToolCalls.length > 0) { // Check against the tool calls from THIS assistant message
+					// CRITICAL FIX: Only add tool_result blocks if the assistant message was actually added to claudeMessages
+					const assistantMessageWasAdded = assistantContentBlocks.length > 0;
+					if (parsedDbToolCalls.length > 0 && assistantMessageWasAdded) { // Check that assistant message exists in final output
 						const toolResultsContentBlocks: Anthropic.Messages.ToolResultBlockParam[] = [];
 						let parsedDbToolResults: ToolResult[] = [];
 
@@ -330,19 +332,25 @@ class ThreadManagerService {
 								`[ThreadManager:${threadId}] CRITICAL: Assistant message ${dbMessage.id} had tool_calls but no tool_result blocks were generated. This indicates a logic flaw.`,
 							);
 						}
+					} else if (parsedDbToolCalls.length > 0 && !assistantMessageWasAdded) {
+						// CRITICAL FIX: Assistant message was not added but has tool calls - this prevents orphaned tool_result blocks
+						logger.error(
+							`[ThreadManager:${threadId}] CRITICAL: Assistant message ${dbMessage.id} has tool_calls but was not added to conversation history. Skipping tool_result blocks to prevent API validation errors. Tool IDs: ${parsedDbToolCalls.map(tc => tc.id).join(', ')}`,
+						);
 					}
 				}
 			}
 
 			// --- Validate tool_use/tool_result pairing before token counting ---
-			this.validateToolUsePairing(claudeMessages, threadId);
+			// CRITICAL FIX: Use validated messages to ensure no invalid tool_result blocks reach Claude API
+			const validatedClaudeMessages = this.validateToolUsePairing(claudeMessages, threadId);
 
 			// --- Token Counting and Truncation ---
 			const finalHistory: Anthropic.Messages.MessageParam[] = [];
 			let currentTokenCount = 0;
 
-			for (let i = claudeMessages.length - 1; i >= 0; i--) {
-				const message = claudeMessages[i];
+			for (let i = validatedClaudeMessages.length - 1; i >= 0; i--) {
+				const message = validatedClaudeMessages[i];
 				let messageTokens = 0;
 
 				if (Array.isArray(message.content)) {
@@ -684,7 +692,10 @@ class ThreadManagerService {
 	/**
 	 * Validate that every tool_result has a corresponding tool_use in the previous message
 	 */
-	private validateToolUsePairing(messages: Anthropic.Messages.MessageParam[], threadId: string): void {
+	private validateToolUsePairing(messages: Anthropic.Messages.MessageParam[], threadId: string): Anthropic.Messages.MessageParam[] {
+		const validatedMessages: Anthropic.Messages.MessageParam[] = [];
+		let hasErrors = false;
+
 		for (let i = 0; i < messages.length; i++) {
 			const message = messages[i];
 			
@@ -697,25 +708,62 @@ class ThreadManagerService {
 					
 					if (!prevMessage || prevMessage.role !== 'assistant' || !Array.isArray(prevMessage.content)) {
 						logger.error(
-							`[ThreadManager:${threadId}] VALIDATION ERROR: Found tool_result blocks without preceding assistant message at index ${i}`,
+							`[ThreadManager:${threadId}] CRITICAL VALIDATION ERROR: Found tool_result blocks without preceding assistant message at index ${i}. REMOVING THIS MESSAGE to prevent API error.`,
 						);
-						continue;
+						hasErrors = true;
+						continue; // Skip this invalid message entirely
 					}
 					
 					const toolUseBlocks = prevMessage.content.filter(block => block.type === 'tool_use');
 					const toolUseIds = new Set(toolUseBlocks.map(block => (block as any).id));
 					
+					// Filter out invalid tool_result blocks
+					const validToolResultBlocks = [];
 					for (const toolResult of toolResultBlocks) {
 						const toolResultBlock = toolResult as any;
 						if (!toolUseIds.has(toolResultBlock.tool_use_id)) {
 							logger.error(
-								`[ThreadManager:${threadId}] VALIDATION ERROR: tool_result with tool_use_id '${toolResultBlock.tool_use_id}' has no corresponding tool_use block in previous message. Available tool_use IDs: ${Array.from(toolUseIds).join(', ')}`,
+								`[ThreadManager:${threadId}] VALIDATION ERROR: tool_result with tool_use_id '${toolResultBlock.tool_use_id}' has no corresponding tool_use block in previous message. Available tool_use IDs: ${Array.from(toolUseIds).join(', ')}. REMOVING this tool_result block.`,
 							);
+							hasErrors = true;
+						} else {
+							validToolResultBlocks.push(toolResult);
 						}
 					}
+					
+					// Only add the message if it has valid tool_result blocks
+					if (validToolResultBlocks.length > 0) {
+						const nonToolResultBlocks = message.content.filter(block => block.type !== 'tool_result');
+						validatedMessages.push({
+							...message,
+							content: [...nonToolResultBlocks, ...validToolResultBlocks]
+						});
+					} else if (message.content.some(block => block.type !== 'tool_result')) {
+						// Keep the message if it has non-tool_result content
+						const nonToolResultBlocks = message.content.filter(block => block.type !== 'tool_result');
+						validatedMessages.push({
+							...message,
+							content: nonToolResultBlocks
+						});
+					}
+					// If message only had invalid tool_result blocks, it gets removed entirely
+				} else {
+					// Normal user message without tool results
+					validatedMessages.push(message);
 				}
+			} else {
+				// Assistant message or user message without array content
+				validatedMessages.push(message);
 			}
 		}
+
+		if (hasErrors) {
+			logger.error(
+				`[ThreadManager:${threadId}] Conversation history had tool_use/tool_result pairing errors. Original: ${messages.length} messages, Cleaned: ${validatedMessages.length} messages.`,
+			);
+		}
+
+		return validatedMessages;
 	}
 }
 
