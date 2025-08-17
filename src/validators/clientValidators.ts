@@ -4,7 +4,7 @@ const noteSchema = Joi.object({
   date: Joi.date().required(),
   content: Joi.string().required(),
   author: Joi.string().required(),
-  category: Joi.string().valid('General', 'Showing', 'Offer', 'Feedback', 'Follow-up').optional(),
+  category: Joi.string().allow(null, '').optional(), // Allow any string value for flexibility
 });
 
 const preferencesSchema = Joi.object({
