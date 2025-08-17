@@ -9,6 +9,37 @@ interface AuthenticatedRequest extends Request {
 	};
 }
 
+/**
+ * Auto-calculate isSellingCurrentHome if not explicitly provided by frontend
+ * Logic: If homeBeingSold and currentHome are the same (and not empty), then true
+ * Otherwise false. Respects explicit frontend values.
+ */
+function calculateIsSellingCurrentHome(
+	homeBeingSold?: string | null,
+	currentHome?: string | null,
+	explicitValue?: boolean | null
+): boolean | null {
+	// If frontend explicitly provided a value, respect it
+	if (explicitValue !== undefined && explicitValue !== null) {
+		return explicitValue;
+	}
+
+	// Auto-calculate logic
+	// Both must be truthy (not null, undefined, or empty string) and equal
+	if (
+		homeBeingSold && 
+		currentHome && 
+		homeBeingSold.trim() !== '' && 
+		currentHome.trim() !== '' &&
+		homeBeingSold.trim() === currentHome.trim()
+	) {
+		return true;
+	}
+
+	// All other cases: different values, one/both empty, one/both null
+	return false;
+}
+
 const clientController = {
 	// Create a new client
 	async createClient(
@@ -46,10 +77,18 @@ const clientController = {
 				return;
 			}
 
-			const newClient = await db.Client.create({
+			// Auto-calculate isSellingCurrentHome if not explicitly provided
+			const clientData = {
 				...req.body,
 				realtorId: req.user.userId,
-			});
+				isSellingCurrentHome: calculateIsSellingCurrentHome(
+					req.body.homeBeingSold,
+					req.body.currentHome,
+					req.body.isSellingCurrentHome
+				)
+			};
+
+			const newClient = await db.Client.create(clientData);
 
 			// Return the client object directly
 			res.status(201).json(newClient);
@@ -213,7 +252,32 @@ const clientController = {
 				}
 			}
 
-			await client.update(req.body);
+			// Auto-calculate isSellingCurrentHome for updates if not explicitly provided
+			const updateData = { ...req.body };
+			
+			// Only recalculate if home fields are being updated or isSellingCurrentHome is not explicitly set
+			if (
+				updateData.homeBeingSold !== undefined || 
+				updateData.currentHome !== undefined || 
+				updateData.isSellingCurrentHome === undefined
+			) {
+				// Get the final values after the update (current values + updates)
+				const finalHomeBeingSold = updateData.homeBeingSold !== undefined 
+					? updateData.homeBeingSold 
+					: client.homeBeingSold;
+				const finalCurrentHome = updateData.currentHome !== undefined 
+					? updateData.currentHome 
+					: client.currentHome;
+				
+				// Calculate isSellingCurrentHome (respects explicit value if provided)
+				updateData.isSellingCurrentHome = calculateIsSellingCurrentHome(
+					finalHomeBeingSold,
+					finalCurrentHome,
+					updateData.isSellingCurrentHome
+				);
+			}
+
+			await client.update(updateData);
 
 			// Fetch the updated client with all associations
 			const updatedClient = await db.Client.findOne({

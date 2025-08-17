@@ -59,6 +59,11 @@ const clientValidators = {
     currentStage: Joi.string().allow(null, ''),
     buyerPreferences: preferencesSchema.optional(),
     notes: Joi.array().items(noteSchema).optional(),
+    // New home-related properties
+    // Can be UUID (homes in our system) or address string (external properties)
+    homeBeingSold: Joi.string().allow(null, '').optional(),
+    currentHome: Joi.string().allow(null, '').optional(),
+    isSellingCurrentHome: Joi.boolean().allow(null).optional(),
   }),
 
   updateClientSchema: Joi.object({
@@ -79,7 +84,12 @@ const clientValidators = {
     otherPreferences: Joi.object().allow(null),
     currentStage: Joi.string().allow(null, ''),
     buyerPreferences: preferencesSchema.optional(),
-    notes: Joi.array().items(noteSchema).optional(), // Added notes field
+    notes: Joi.array().items(noteSchema).optional(),
+    // New home-related properties
+    // Can be UUID (homes in our system) or address string (external properties)
+    homeBeingSold: Joi.string().allow(null, '').optional(),
+    currentHome: Joi.string().allow(null, '').optional(),
+    isSellingCurrentHome: Joi.boolean().allow(null).optional(),
   }),
 
   suggestedHomeSchema: Joi.object({

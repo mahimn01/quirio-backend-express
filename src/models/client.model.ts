@@ -36,6 +36,10 @@ interface ClientAttributes {
 	buyerPreferences?: object;
 	realtorId: string;
 	finalPickedHomeId?: string;
+	// New home-related properties
+	homeBeingSold?: string;
+	currentHome?: string;
+	isSellingCurrentHome?: boolean;
 	notes?: {
 		id?: string;
 		date: Date;
@@ -290,6 +294,32 @@ export class Client extends Model<ClientAttributes> {
 		field: 'final_picked_home_id',
 	})
 	finalPickedHomeId?: string;
+
+	// New home-related properties
+	// Can be UUID (if referencing homes in our system) or address string (if external property)
+	@Column({
+		type: DataType.TEXT,
+		allowNull: true,
+		field: 'home_being_sold',
+		comment: 'Can be UUID referencing homes table or address string for external properties',
+	})
+	homeBeingSold?: string;
+
+	@Column({
+		type: DataType.TEXT,
+		allowNull: true,
+		field: 'current_home',
+		comment: 'Can be UUID referencing homes table or address string for external properties',
+	})
+	currentHome?: string;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		defaultValue: null,
+		field: 'is_selling_current_home',
+	})
+	isSellingCurrentHome?: boolean;
 
 	@BelongsTo(() => User, 'realtorId')
 	realtor!: User;
