@@ -341,6 +341,25 @@ class ClientContextService {
 
 		context += `- **Client Since**: ${new Date(client.createdAt).toLocaleDateString()}\n`;
 
+		// Add home selling information
+		const hasHomeInfo = client.homeBeingSold || client.currentHome || client.isSellingCurrentHome !== null;
+		if (hasHomeInfo) {
+			context += `\n### Home Ownership & Selling Status\n`;
+			
+			if (client.currentHome) {
+				context += `- **Current Home**: ${client.currentHome}\n`;
+			}
+			
+			if (client.homeBeingSold) {
+				context += `- **Home Being Sold**: ${client.homeBeingSold}\n`;
+			}
+			
+			if (client.isSellingCurrentHome !== null && client.isSellingCurrentHome !== undefined) {
+				const sellingStatus = client.isSellingCurrentHome ? 'Yes' : 'No';
+				context += `- **Is Selling Current Home**: ${sellingStatus}\n`;
+			}
+		}
+
 		logger.info(`Formatted basic information for ${client.fullName} (${client.id})`);
 		logger.info(`Basic information context: ${context}`);
 

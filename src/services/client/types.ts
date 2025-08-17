@@ -59,6 +59,11 @@ export interface ClientDetails {
 	currentStage?: string;
 	clientType?: string;
 
+	// Home selling information
+	homeBeingSold?: string;
+	currentHome?: string;
+	isSellingCurrentHome?: boolean;
+
 	// Associated information
 	realtorId?: string;
 	realtor?: {
