@@ -1,5 +1,5 @@
 import { parsePhoneNumber, isValidPhoneNumber, NumberType, CountryCode } from 'libphonenumber-js/max';
-import IPQS_API from 'ipqs-node-sdk';
+import axios from 'axios';
 import environment from '../../config/environment';
 import logger from '../../lib/logger';
 
@@ -196,7 +196,7 @@ class PhoneValidationService {
   }
 
   /**
-   * Validates phone number using IPQualityScore
+   * Validates phone number using IPQualityScore via direct HTTP API
    */
   private async validateWithIPQS(phoneNumber: string): Promise<any | null> {
     if (!this.ipqsInitialized || !environment.IPQS_API_KEY) {
@@ -204,32 +204,43 @@ class PhoneValidationService {
     }
 
     try {
-      const params = {
-        config: {
-          exportType: 'json' as const,
-          pkAsGetOrPostParam: true,
-          pkAsHeader: false,
-        },
-        requestParameters: {
-          phone: phoneNumber,
-          country: 'US', // Focus on US validation as requested
-        },
-      };
-
       logger.info(`Validating phone with IPQS: ${phoneNumber}`);
-      const response = await IPQS_API.phoneValidation(environment.IPQS_API_KEY, params).get();
+      
+      // Use axios for HTTP request instead of the problematic SDK
+      const url = `https://ipqualityscore.com/api/json/phone/${environment.IPQS_API_KEY}/${encodeURIComponent(phoneNumber)}`;
+      
+      const response = await axios.get(url, {
+        headers: {
+          'Accept': 'application/json',
+          'User-Agent': 'Quirio-Backend/1.0'
+        },
+        timeout: 5000, // 5 second timeout
+      });
 
-      if (response && response.success) {
-        return response;
+      const data = response.data;
+
+      if (data && data.success !== false) {
+        return data;
       } else {
-        logger.warn(`IPQS validation unsuccessful for ${phoneNumber}:`, response);
+        logger.warn(`IPQS validation unsuccessful for ${phoneNumber}:`, data);
         return null;
       }
 
-    } catch (error) {
+    } catch (error: any) {
       logger.error(`IPQS API error for ${phoneNumber}:`, error);
       
-      // Handle specific IPQS errors
+      // Handle axios errors
+      if (error.response) {
+        if (error.response.status === 401) {
+          throw new Error('Invalid IPQS API credentials');
+        }
+        if (error.response.status === 429) {
+          throw new Error('IPQS quota exceeded');
+        }
+        throw new Error(`IPQS API returned status ${error.response.status}`);
+      }
+      
+      // Handle other errors
       if (error instanceof Error) {
         if (error.message.includes('unauthorized') || error.message.includes('invalid key')) {
           throw new Error('Invalid IPQS API credentials');
