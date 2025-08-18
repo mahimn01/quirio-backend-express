@@ -41,7 +41,7 @@ const clientValidators = {
   createClientSchema: Joi.object({
     fullName: Joi.string().required(),
     email: Joi.string().email().required(),
-    phoneNumber: Joi.string().required(),
+    phoneNumber: Joi.string().optional().allow(null, ''),
     clientType: Joi.string()
       .valid('Current Buyer', 'Current Seller', 'Unactive', 'Past Client')
       .required(),
@@ -69,7 +69,7 @@ const clientValidators = {
   updateClientSchema: Joi.object({
     fullName: Joi.string(),
     email: Joi.string().email(),
-    phoneNumber: Joi.string(),
+    phoneNumber: Joi.string().optional().allow(null, ''),
     clientType: Joi.string().valid('Current Buyer', 'Current Seller', 'Unactive', 'Past Client'),
     birthDate: Joi.date().iso().optional().allow(null),
     annualIncome: Joi.number().precision(2).allow(null),

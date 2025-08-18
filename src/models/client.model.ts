@@ -19,7 +19,7 @@ interface ClientAttributes {
 	id?: string;
 	fullName: string;
 	email: string;
-	phoneNumber: string;
+	phoneNumber?: string;
 	annualIncome?: number;
 	birthDate?: Date;
 	creditScore?: number;
@@ -122,10 +122,10 @@ export class Client extends Model<ClientAttributes> {
 
 	@Column({
 		type: DataType.STRING,
-		allowNull: false,
+		allowNull: true,
 		field: 'phone_number',
 	})
-	phoneNumber!: string;
+	phoneNumber?: string;
 
 	@Column({
 		type: DataType.DATE,
