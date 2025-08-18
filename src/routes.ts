@@ -679,6 +679,7 @@ export default function registerRoutes(): Router {
 		clientRouter.use(auth);
 		clientRouter.post(
 			'/',
+			validate(clientValidators.createClientSchema),
 			clientController.createClient,
 		);
 		clientRouter.get('/', clientController.getClientsForRealtor);
@@ -686,6 +687,7 @@ export default function registerRoutes(): Router {
 		clientRouter.put(
 			'/:clientId',
 			ValidationMiddleware.validateUuidParam('clientId'),
+			validate(clientValidators.updateClientSchema),
 			clientController.updateClient,
 		);
 		clientRouter.delete('/:clientId', clientController.deleteClient);
