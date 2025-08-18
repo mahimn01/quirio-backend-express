@@ -33,7 +33,7 @@ class EmailService {
 	): Promise<nodemailer.SentMessageInfo> {
 		const logoAttachment = EmailLogoService.getLogoAttachment();
 	const mailOptions: Mail.Options = {
-			from: environment.EMAIL_USER,
+			from: 'Quirio Support <support@quirio.io>',
 			to,
 			subject,
 			text,

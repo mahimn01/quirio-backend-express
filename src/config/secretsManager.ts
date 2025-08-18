@@ -157,6 +157,9 @@ class SecretsManager {
       'ATTOM_API_BASE_URL',
       
       // Email Configuration
+      'EMAIL_SERVICE',
+      'EMAIL_HOST',
+      'EMAIL_PORT',
       'EMAIL_USER',
       'EMAIL_PASS',
       
