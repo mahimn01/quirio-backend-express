@@ -9,6 +9,9 @@ import { Home } from '../models/home.model';
 import { Client } from '../models/client.model';
 import { User } from '../models/user.model';
 import { ClientSuggestedHomes } from '../models/clientSuggestedHomes.model';
+import { PropertyTaxHistory } from '../models/propertyTaxHistory.model';
+import { DeedHistory } from '../models/deedHistory.model';
+import { MortgageHistory } from '../models/mortgageHistory.model';
 import { Op, Transaction, WhereOptions } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -139,6 +142,9 @@ export class HomeSaveService {
 
 					if (saveResult.homeId) {
 						result.savedHomeIds.push(saveResult.homeId);
+						
+						// Save historical data for this home
+						await this.saveHistoricalData(property, saveResult.homeId, t);
 					}
 				} catch (error) {
 					const errorMsg = `Error saving property ${property._id || 'unknown'}: ${error instanceof Error ? error.message : 'Unknown error'}`;
@@ -1049,7 +1055,7 @@ export class HomeSaveService {
 				hasHoa: quickLists.hasHoa,
 
 				// MLS Information
-				mlsNumber: mls.mlsNumber,
+				mlsNumber: mls.mlsNumber || mls.listingNumber,
 				mlsStatus: mls.status,
 				daysOnMarket: mls.daysOnMarket,
 				originalListingDate: mls.originalListingDate
@@ -1062,6 +1068,18 @@ export class HomeSaveService {
 						: new Date(), // Default to current date if no listing date found
 				listingDescription: mls.description,
 				listingDirections: mls.directions,
+				mlsId: mls.mlsId,
+				mlsName: mls.mlsName,
+				listingNumber: mls.listingNumber || mls.mlsNumber,
+				listingStatusCategory: mls.statusCategory,
+				listingStatusUpdatedAt: mls.statusUpdatedAt ? new Date(mls.statusUpdatedAt) : undefined,
+				brokeragePhoneNumber: mls.brokerage?.phoneNumber,
+				salePriceIsEstimated: mls.salePriceIsEstimated,
+				listingUrl: mls.listingUrl,
+				maxListPrice: mls.maxListPrice,
+				minListPrice: mls.minListPrice,
+				maxListPriceDate: mls.maxListPriceDate ? new Date(mls.maxListPriceDate) : undefined,
+				minListPriceDate: mls.minListPriceDate ? new Date(mls.minListPriceDate) : undefined,
 
 				// School Information
 				schoolDistrict: general.schoolDistrict,
@@ -1082,15 +1100,32 @@ export class HomeSaveService {
 				block: legal.block,
 				apn: property.ids?.apn,
 				taxId: property.ids?.taxId,
+				lotCode: legal.lotCode,
+				assessorsMapReference: legal.assessorsMapReference,
+				cityTownshipMunicipality: legal.cityTownshipMunicipality,
 
 				// Ownership Information
 				ownerName: owner.fullName,
 				ownerType: owner.ownerStatusType,
 				ownerOccupied: owner.ownerOccupied,
 				lengthOfResidenceYears: owner.lengthOfResidenceYears,
+				lengthOfResidenceMonths: owner.lengthOfResidenceMonths,
 				ownershipStartDate: owner.ownershipStartDate
 					? new Date(owner.ownershipStartDate)
 					: undefined,
+				// Extract individual owner names from names array
+				ownerFirstName: owner.names?.[0]?.first,
+				ownerLastName: owner.names?.[0]?.last,
+				// Owner mailing address
+				ownerMailingStreet: owner.mailingAddress?.street,
+				ownerMailingCity: owner.mailingAddress?.city,
+				ownerMailingState: owner.mailingAddress?.state,
+				ownerMailingZip: owner.mailingAddress?.zip,
+				ownerMailingZipPlus4: owner.mailingAddress?.zipPlus4,
+				ownerMailingCounty: owner.mailingAddress?.county,
+				ownerMailingHash: owner.mailingAddress?.hash,
+				ownerMailingAddressValidity: owner.mailingAddress?.addressValidity,
+				ownerStatusTypeCode: owner.ownerStatusTypeCode,
 
 				// Financial Information
 				lastSoldDate: intel.lastSoldDate
@@ -1135,6 +1170,52 @@ export class HomeSaveService {
 				listingOfficeName: mls.agentOffices?.[0]?.name,
 			};
 
+			// Extract and add missing fields from rawApiData
+			const demographics = property.demographics || {};
+			const firstMortgage = openLien.mortgages?.[0] || {};
+			
+			// Add the new fields we identified
+			homeData.ownerAge = demographics.age;
+			homeData.ownerMaritalStatus = demographics.maritalStatus;
+			homeData.ownerMaritalStatusCode = demographics.maritalStatusCode;
+			homeData.ownerMillionaire = demographics.millionaire;
+			homeData.ownerEducation = demographics.individualEducation;
+			homeData.ownerEducationCode = demographics.individualEducationCode;
+			homeData.ownerOccupation = demographics.individualOccupation;
+			homeData.ownerOccupationCode = demographics.individualOccupationCode;
+			
+			// Building details - COMPLETE EXTRACTION from building section
+			homeData.hasFireplace = mls.hasFireplace;
+			homeData.porch = building.porch;                                      // "Porch - Open"
+			homeData.floorCount = mls.floorCount || building.storyCount;          // 2
+			homeData.roofType = building.roofType;                                // "Hip"
+			homeData.roofCover = building.roofCover;                              // "Composition Shingle"
+			homeData.garageType = building.garage;                                // "Attached Garage"
+			homeData.heatSource = building.heatSource;                            // "Central"
+			homeData.airConditioningSource = building.airConditioningSource;     // "Central"
+			homeData.garageSquareFeet = building.garageSquareFeet;                // 716
+			homeData.garageParkingSpaceCount = building.garageParkingSpaceCount;  // 3
+			homeData.garageCode = building.garageCode;                            // "A"
+			homeData.livingAreaSquareFeet = building.livingAreaSquareFeet;        // 4785
+			homeData.totalBuildingAreaSquareFeet = building.totalBuildingAreaSquareFeet; // 5501
+			homeData.calculatedBathroomCount = building.calculatedBathroomCount;  // 6
+			homeData.porchCode = building.porchCode;                              // "B"
+			homeData.heatSourceCode = building.heatSourceCode;                    // "B"
+			homeData.roofCoverCode = building.roofCoverCode;                      // "H"
+			homeData.airConditioningSourceCode = building.airConditioningSourceCode; // "A"
+			homeData.roofTypeCode = building.roofTypeCode;                        // "G"
+			homeData.buildingQualityCode = building.buildingQualityCode;          // "G"
+			homeData.buildingConditionCode = building.buildingConditionCode;      // "F"
+			homeData.totalBuildingAreaCode = building.totalBuildingAreaCode;      // "B"
+			homeData.totalBuildingAreaCodeDescription = building.totalBuildingAreaCodeDescription; // "Living Area"
+			homeData.residentialUnitCount = building.unitCount;                   // 1
+			
+			// Financial details
+			homeData.currentEstimatedBalance = firstMortgage.currentEstimatedBalance;
+			homeData.loanTermMonths = firstMortgage.loanTermMonths;
+			homeData.financingType = firstMortgage.financingType;
+			homeData.financingTypeCode = firstMortgage.financingTypeCode;
+
 			return homeData;
 		} catch (error) {
 			logger.error(
@@ -1143,6 +1224,120 @@ export class HomeSaveService {
 			);
 			return null;
 		}
+	}
+	
+	/**
+	 * Save historical data (taxes, deeds, mortgages) for a home
+	 */
+	private async saveHistoricalData(
+		property: PropertyDetail,
+		homeId: string,
+		transaction?: Transaction,
+	): Promise<void> {
+		try {
+			// Save tax history from multiple sources
+			await this.saveTaxHistory(property, homeId, transaction);
+			
+			// Save deed history
+			if (property.deedHistory && Array.isArray(property.deedHistory)) {
+				await this.saveDeedHistory(property.deedHistory, homeId, transaction);
+			}
+			
+			// Save mortgage history
+			if (property.mortgageHistory && Array.isArray(property.mortgageHistory)) {
+				await this.saveMortgageHistory(property.mortgageHistory, homeId, transaction);
+			}
+		} catch (error) {
+			logger.error(`Error saving historical data for home ${homeId}:`, error);
+		}
+	}
+	
+	/**
+	 * Extract and save multi-year tax data from various sources
+	 */
+	private async saveTaxHistory(
+		property: PropertyDetail,
+		homeId: string,
+		transaction?: Transaction,
+	): Promise<void> {
+		const taxRecords: { year: number; amount: number }[] = [];
+		
+		// Extract from mls.taxes (primary source)
+		if (property.mls?.taxes && Array.isArray(property.mls.taxes)) {
+			for (const tax of property.mls.taxes) {
+				if (tax.year && tax.amount) {
+					taxRecords.push({ year: tax.year, amount: tax.amount });
+				}
+			}
+		}
+		
+		// Extract from listing.taxes (secondary source)
+		if (property.listing?.taxes && Array.isArray(property.listing.taxes)) {
+			for (const tax of property.listing.taxes) {
+				if (tax.year && tax.amount) {
+					// Only add if we don't already have this year
+					if (!taxRecords.find(t => t.year === tax.year)) {
+						taxRecords.push({ year: tax.year, amount: tax.amount });
+					}
+				}
+			}
+		}
+		
+		// Add current year tax from tax object if not already included
+		if (property.tax?.taxYear && property.tax?.taxAmount) {
+			if (!taxRecords.find(t => t.year === property.tax?.taxYear)) {
+				taxRecords.push({ 
+					year: property.tax.taxYear, 
+					amount: property.tax.taxAmount 
+				});
+			}
+		}
+		
+		// Save all tax records
+		for (const taxRecord of taxRecords) {
+			await PropertyTaxHistory.findOrCreate({
+				where: {
+					homeId: homeId,
+					taxYear: taxRecord.year,
+				},
+				defaults: {
+					id: uuidv4(),
+					homeId: homeId,
+					taxYear: taxRecord.year,
+					taxAmount: taxRecord.amount,
+					dataSource: 'BatchData',
+				},
+				transaction,
+			});
+		}
+		
+		logger.debug(`Saved ${taxRecords.length} tax history records for home ${homeId}`);
+	}
+	
+	/**
+	 * Save deed history data
+	 */
+	private async saveDeedHistory(
+		deedHistory: any[],
+		homeId: string,
+		transaction?: Transaction,
+	): Promise<void> {
+		// Implementation for deed history - create DeedHistory records
+		// This would follow similar pattern to tax history
+		logger.debug(`Would save ${deedHistory.length} deed history records for home ${homeId}`);
+	}
+	
+	/**
+	 * Save mortgage history data
+	 */
+	private async saveMortgageHistory(
+		mortgageHistory: any[],
+		homeId: string,
+		transaction?: Transaction,
+	): Promise<void> {
+		// Implementation for mortgage history - create MortgageHistory records
+		// This would follow similar pattern to tax history
+		logger.debug(`Would save ${mortgageHistory.length} mortgage history records for home ${homeId}`);
 	}
 
 	private extractSchoolByCategory(

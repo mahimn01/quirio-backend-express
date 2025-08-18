@@ -74,6 +74,9 @@ interface HomeAttributes {
 	coolingTypes?: string[];
 	appliances?: string[];
 	fireplaceCount?: number;
+	hasFireplace?: boolean;
+	porch?: string;
+	floorCount?: number;
 	
 	// Utilities & Services
 	waterService?: string;
@@ -117,6 +120,9 @@ interface HomeAttributes {
 	block?: string;
 	apn?: string;
 	taxId?: string;
+	lotCode?: string;
+	assessorsMapReference?: string;
+	cityTownshipMunicipality?: string;
 	
 	// Ownership Information
 	ownerName?: string;
@@ -167,6 +173,8 @@ interface HomeAttributes {
 	fipsCode?: string;
 	addressHash?: string;
 	oldApnCodeDescription?: string;
+	mlsId?: string;
+	mlsName?: string;
 	
 	// 2. LOT DETAILED MEASUREMENTS
 	lotDepthFeet?: number;
@@ -251,6 +259,8 @@ interface HomeAttributes {
 	listingPatioDetails?: string;
 	listingSoldDate?: Date;
 	listingLivingArea?: number;
+	listingNumber?: string;
+	salePriceIsEstimated?: boolean;
 	
 	// 9. BUILDING CONSTRUCTION DETAILS
 	foundation?: string;
@@ -282,6 +292,7 @@ interface HomeAttributes {
 	constructionTypeCode?: string;
 	buildingConditionCode?: string;
 	residentialUnitCount?: number;
+	garageType?: string;
 	
 	// 10. FINANCIAL & VALUATION DETAILS
 	loanToValueRatio?: number;
@@ -310,6 +321,7 @@ interface HomeAttributes {
 	originalLoanAmount?: number;
 	
 	// 12. DEMOGRAPHICS & OWNER PROFILE
+	ownerAge?: number;
 	ownerIncome?: number;
 	ownerNetWorth?: number;
 	ownerDiscretionaryIncome?: number;
@@ -320,6 +332,13 @@ interface HomeAttributes {
 	ownerReligiousAffiliationCode?: string;
 	ownerHomeownerRenter?: string;
 	ownerHomeownerRenterCode?: string;
+	ownerMaritalStatus?: string;
+	ownerMaritalStatusCode?: string;
+	ownerMillionaire?: boolean;
+	ownerEducation?: string;
+	ownerEducationCode?: string;
+	ownerOccupation?: string;
+	ownerOccupationCode?: string;
 	ownerRecentlyMovedYear?: number;
 	ownerRecentlyMovedMonth?: number;
 	
@@ -367,6 +386,10 @@ interface HomeAttributes {
 	assignedLenderName?: string;
 	lastLoanRecordingDate?: Date;
 	firstLoanRecordingDateLiens?: Date;
+	currentEstimatedBalance?: number;
+	loanTermMonths?: number;
+	financingType?: string;
+	financingTypeCode?: string;
 	
 	// Raw Data Storage
 	rawApiData?: object; // Store the complete API response for reference
@@ -717,6 +740,27 @@ export class Home extends Model<HomeAttributes> {
 	})
 	fireplaceCount?: number;
 
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'has_fireplace'
+	})
+	hasFireplace?: boolean;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'porch'
+	})
+	porch?: string;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'floor_count'
+	})
+	floorCount?: number;
+
 	// Utilities
 	@Column({
 		type: DataType.STRING,
@@ -939,6 +983,27 @@ export class Home extends Model<HomeAttributes> {
 		field: 'tax_id'
 	})
 	taxId?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'lot_code'
+	})
+	lotCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'assessors_map_reference'
+	})
+	assessorsMapReference?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'city_township_municipality'
+	})
+	cityTownshipMunicipality?: string;
 
 	// Ownership Information
 	@Column({
@@ -1221,6 +1286,20 @@ export class Home extends Model<HomeAttributes> {
 		field: 'old_apn'
 	})
 	oldApn?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'mls_id'
+	})
+	mlsId?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'mls_name'
+	})
+	mlsName?: string;
 
 	@Column({
 		type: DataType.STRING,
@@ -1740,6 +1819,20 @@ export class Home extends Model<HomeAttributes> {
 	})
 	listingLivingArea?: number;
 
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'listing_number'
+	})
+	listingNumber?: string;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'sale_price_is_estimated'
+	})
+	salePriceIsEstimated?: boolean;
+
 	// 9. BUILDING CONSTRUCTION DETAILS
 	@Column({
 		type: DataType.STRING,
@@ -1944,6 +2037,13 @@ export class Home extends Model<HomeAttributes> {
 	})
 	residentialUnitCount?: number;
 
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'garage_type'
+	})
+	garageType?: string;
+
 	// 10. FINANCIAL & VALUATION DETAILS
 	@Column({
 		type: DataType.DECIMAL(5, 2),
@@ -2102,6 +2202,13 @@ export class Home extends Model<HomeAttributes> {
 
 	// 12. DEMOGRAPHICS & OWNER PROFILE
 	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'owner_age'
+	})
+	ownerAge?: number;
+
+	@Column({
 		type: DataType.DECIMAL(12, 2),
 		allowNull: true,
 		field: 'owner_income'
@@ -2184,6 +2291,55 @@ export class Home extends Model<HomeAttributes> {
 		field: 'owner_recently_moved_month'
 	})
 	ownerRecentlyMovedMonth?: number;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_marital_status'
+	})
+	ownerMaritalStatus?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_marital_status_code'
+	})
+	ownerMaritalStatusCode?: string;
+
+	@Column({
+		type: DataType.BOOLEAN,
+		allowNull: true,
+		field: 'owner_millionaire'
+	})
+	ownerMillionaire?: boolean;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_education'
+	})
+	ownerEducation?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_education_code'
+	})
+	ownerEducationCode?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_occupation'
+	})
+	ownerOccupation?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'owner_occupation_code'
+	})
+	ownerOccupationCode?: string;
 
 	// 13. PROPERTY OWNER INVESTMENT PROFILE
 	@Column({
@@ -2460,6 +2616,34 @@ export class Home extends Model<HomeAttributes> {
 		field: 'first_loan_recording_date_liens'
 	})
 	firstLoanRecordingDateLiens?: Date;
+
+	@Column({
+		type: DataType.DECIMAL(12, 2),
+		allowNull: true,
+		field: 'current_estimated_balance'
+	})
+	currentEstimatedBalance?: number;
+
+	@Column({
+		type: DataType.INTEGER,
+		allowNull: true,
+		field: 'loan_term_months'
+	})
+	loanTermMonths?: number;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'financing_type'
+	})
+	financingType?: string;
+
+	@Column({
+		type: DataType.STRING,
+		allowNull: true,
+		field: 'financing_type_code'
+	})
+	financingTypeCode?: string;
 
 	// Relationships
 	@BelongsToMany(() => Client, () => ClientSuggestedHomes)
