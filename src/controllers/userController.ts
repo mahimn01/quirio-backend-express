@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import userValidators from '../validators/userValidators';
+import enhancedUserValidators from '../validators/enhancedUserValidators';
 import { User, UserCreationAttributes } from '../models/user.model';
 import emailService from '../lib/emailService';
 import jwt, { SignOptions, Secret } from 'jsonwebtoken';
@@ -22,24 +23,37 @@ const accessTokenOptions: SignOptions = {
 };
 
 const userController = {
-	// Register a new user
+	// Register a new user with enhanced validation
 	async register(
 		req: Request,
 		res: Response,
 		next: NextFunction,
 	): Promise<void> {
 		try {
-			logger.info('Register function called');
-			logger.info('Request body:', req.body);
+			logger.info('Register function called with enhanced validation');
+			logger.info('Request body:', { ...req.body, password: '[REDACTED]' });
 
-			const { error } = userValidators.registerSchema.validate(req.body);
-			if (error) {
-				logger.warn('Validation failed:', error.details[0].message);
-				res.status(400).json({ error: error.details[0].message });
+			// Step 1: Enhanced validation with real-time email and phone verification
+			const validationResult = await enhancedUserValidators.validateRegistration(req.body);
+			
+			if (!validationResult.isValid) {
+				logger.warn('Enhanced validation failed:', validationResult.errors);
+				res.status(400).json({
+					error: 'Validation failed',
+					details: validationResult.errors,
+					warnings: validationResult.warnings,
+				});
 				return;
 			}
-			logger.info('Validation passed');
 
+			// Log any warnings for monitoring
+			if (validationResult.warnings.length > 0) {
+				logger.warn('Registration validation warnings:', validationResult.warnings);
+			}
+
+			logger.info('Enhanced validation passed');
+
+			// Use validated and potentially formatted data
 			const {
 				fullName,
 				email,
@@ -47,22 +61,23 @@ const userController = {
 				phoneNumber,
 				licenseNumber,
 				agencyAffiliation,
-			} = req.body;
+			} = validationResult.data;
 
 			await User.sync(); // Ensure the User table exists
 
-			// Check if user already exists
+			// Step 2: Check if user already exists
 			const existingUser = await User.findOne({ where: { email } });
 			if (existingUser) {
 				logger.warn('User already exists:', email);
-				res.status(400).json({
+				res.status(409).json({
 					error: 'User with this email already exists',
+					code: 'USER_EXISTS',
 				});
 				return;
 			}
 			logger.info('No existing user found, proceeding with creation');
 
-			// Hash password with bcrypt
+			// Step 3: Hash password with bcrypt
 			let hashedPassword;
 			try {
 				const saltRounds = 12; // High security salt rounds for production
@@ -72,21 +87,22 @@ const userController = {
 				logger.error('Error hashing password:', hashError);
 				res.status(500).json({
 					error: 'Error during user registration',
+					code: 'PASSWORD_HASH_FAILED',
 				});
 				return;
 			}
 
-			// Create user
+			// Step 4: Create user with validated data
 			const userCreationData: UserCreationAttributes = {
 				fullName,
 				email,
 				password: hashedPassword,
-				phoneNumber,
+				phoneNumber, // This will be the formatted version from validation
 				licenseNumber,
 				agencyAffiliation,
 			};
 
-			logger.info('Attempting to create user with data:', {
+			logger.info('Attempting to create user with validated data:', {
 				...userCreationData,
 				password: '[REDACTED]',
 			});
@@ -97,13 +113,30 @@ const userController = {
 				logger.info('User created successfully:', user.id);
 			} catch (createError) {
 				logger.error('Error creating user:', createError);
-				res.status(500).json({
-					error: 'Error during user registration',
-				});
+				const err = createError as {
+					name?: string;
+					errors?: { path: string; value: unknown }[];
+				};
+				
+				if (err.name === 'SequelizeUniqueConstraintError' && err.errors) {
+					res.status(409).json({
+						error: 'Unique constraint violation',
+						details: err.errors.map(
+							(e: { path: string; value: unknown }) =>
+								`${e.path}: ${String(e.value)} is already taken`,
+						),
+						code: 'UNIQUE_CONSTRAINT_ERROR',
+					});
+				} else {
+					res.status(500).json({
+						error: 'Error during user registration',
+						code: 'USER_CREATION_FAILED',
+					});
+				}
 				return;
 			}
 
-			// Generate JWT token
+			// Step 5: Generate JWT token
 			let token;
 			try {
 				token = jwt.sign({ id: user.id }, environment.JWT_SECRET, accessTokenOptions);
@@ -112,11 +145,12 @@ const userController = {
 				logger.error('Error generating token:', tokenError);
 				res.status(500).json({
 					error: 'Error during user registration',
+					code: 'TOKEN_GENERATION_FAILED',
 				});
 				return;
 			}
 
-			// Send welcome email
+			// Step 6: Send welcome email (non-blocking)
 			try {
 				await emailService.sendWelcomeEmail(user);
 				logger.info('Welcome email sent successfully');
@@ -125,16 +159,25 @@ const userController = {
 				// Note: We're not failing the registration if email fails
 			}
 
-			res.status(201).json({
+			// Step 7: Prepare response with validation warnings if any
+			const response: any = {
 				message: 'User registered successfully',
 				user: {
 					id: user.id,
 					fullName: user.fullName,
 					email: user.email,
+					phoneNumber: user.phoneNumber, // Formatted phone number
 				},
 				token,
-			});
-			logger.info('Registration complete, response sent');
+			};
+
+			// Include warnings in response for client awareness
+			if (validationResult.warnings.length > 0) {
+				response.validationWarnings = validationResult.warnings;
+			}
+
+			res.status(201).json(response);
+			logger.info('Registration complete with enhanced validation, response sent');
 		} catch (error) {
 			logger.error('Unexpected error in register function:', error);
 			next(error);
@@ -366,7 +409,7 @@ const userController = {
 		}
 	},
 
-	// Update user profile
+	// Update user profile with enhanced validation
 	async updateProfile(
 		req: AuthenticatedRequest,
 		res: Response,
@@ -378,29 +421,62 @@ const userController = {
 				return;
 			}
 
-			const { error } = userValidators.updateProfileSchema.validate(
-				req.body,
-			);
-			if (error) {
-				res.status(400).json({ error: error.details[0].message });
+			// Enhanced validation with phone number verification
+			const validationResult = await enhancedUserValidators.validateProfileUpdate(req.body);
+			
+			if (!validationResult.isValid) {
+				logger.warn('Profile update validation failed:', validationResult.errors);
+				res.status(400).json({
+					error: 'Validation failed',
+					details: validationResult.errors,
+					warnings: validationResult.warnings,
+				});
 				return;
 			}
 
+			// Log any warnings
+			if (validationResult.warnings.length > 0) {
+				logger.warn('Profile update validation warnings:', validationResult.warnings);
+			}
+
 			const { fullName, phoneNumber, licenseNumber, agencyAffiliation } =
-				req.body;
+				validationResult.data;
+				
 			const user = await User.findByPk(req.user.userId);
 			if (!user) {
 				res.status(404).json({ error: 'User not found' });
 				return;
 			}
+
 			await user.update({
 				fullName,
-				phoneNumber,
+				phoneNumber, // This will be the formatted version from validation
 				licenseNumber,
 				agencyAffiliation,
 			});
-			res.json({ message: 'Profile updated successfully', user });
+
+			// Prepare response with warnings if any
+			const response: any = {
+				message: 'Profile updated successfully',
+				user: {
+					id: user.id,
+					fullName: user.fullName,
+					email: user.email,
+					phoneNumber: user.phoneNumber,
+					licenseNumber: user.licenseNumber,
+					agencyAffiliation: user.agencyAffiliation,
+				},
+			};
+
+			// Include warnings in response
+			if (validationResult.warnings.length > 0) {
+				response.validationWarnings = validationResult.warnings;
+			}
+
+			res.json(response);
+			logger.info('Profile updated successfully with enhanced validation');
 		} catch (error) {
+			logger.error('Error updating profile:', error);
 			next(error);
 		}
 	},

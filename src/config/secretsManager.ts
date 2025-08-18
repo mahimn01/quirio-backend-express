@@ -173,6 +173,11 @@ class SecretsManager {
       'REDIS_URL',
       'REDIS_HOST',
       'REDIS_PASSWORD',
+      
+      // Validation Services
+      'VERIFALIA_USERNAME',
+      'VERIFALIA_PASSWORD',
+      'IPQS_API_KEY',
     ];
 
     const secrets = await this.getSecrets(requiredSecrets);

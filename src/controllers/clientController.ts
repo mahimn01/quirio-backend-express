@@ -2,6 +2,8 @@ import { Request, Response } from 'express';
 import db from '../models';
 import rivuletAI from '../lib/rivuletAI';
 import clientValidators from '../validators/clientValidators';
+import enhancedClientValidators from '../validators/enhancedClientValidators';
+import logger from '../lib/logger';
 
 interface AuthenticatedRequest extends Request {
 	user?: {
@@ -41,7 +43,7 @@ function calculateIsSellingCurrentHome(
 }
 
 const clientController = {
-	// Create a new client
+	// Create a new client with enhanced validation
 	async createClient(
 		req: AuthenticatedRequest,
 		res: Response,
@@ -52,52 +54,78 @@ const clientController = {
 				return;
 			}
 
-			const { error: validationError } =
-				clientValidators.createClientSchema.validate(req.body, {
-					abortEarly: false,
-				});
-			if (validationError) {
+			logger.info('Creating client with enhanced validation');
+			logger.info('Request body:', { ...req.body, email: '[PROTECTED]', phoneNumber: '[PROTECTED]' });
+
+			// Step 1: Enhanced validation with real-time email and phone verification
+			const validationResult = await enhancedClientValidators.validateCreateClient(req.body);
+			
+			if (!validationResult.isValid) {
+				logger.warn('Client creation validation failed:', validationResult.errors);
 				res.status(400).json({
 					error: 'Validation failed',
-					details: validationError.details.map(
-						(detail) => detail.message,
-					),
+					details: validationResult.errors,
+					warnings: validationResult.warnings,
 				});
 				return;
 			}
 
+			// Log any warnings for monitoring
+			if (validationResult.warnings.length > 0) {
+				logger.warn('Client creation validation warnings:', validationResult.warnings);
+			}
+
+			logger.info('Enhanced validation passed for client creation');
+
+			// Step 2: Check if client already exists
 			const existingClient = await db.Client.findOne({
-				where: { email: req.body.email },
+				where: { email: validationResult.data.email },
 			});
 			if (existingClient) {
+				logger.warn('Client already exists with email:', validationResult.data.email);
 				res.status(409).json({
 					error: 'A client with this email already exists',
 					field: 'email',
+					code: 'CLIENT_EXISTS',
 				});
 				return;
 			}
 
-			// Auto-calculate isSellingCurrentHome if not explicitly provided
+			// Step 3: Auto-calculate isSellingCurrentHome if not explicitly provided
 			const clientData = {
-				...req.body,
+				...validationResult.data, // Use validated and formatted data
 				realtorId: req.user.userId,
 				isSellingCurrentHome: calculateIsSellingCurrentHome(
-					req.body.homeBeingSold,
-					req.body.currentHome,
-					req.body.isSellingCurrentHome
+					validationResult.data.homeBeingSold,
+					validationResult.data.currentHome,
+					validationResult.data.isSellingCurrentHome
 				)
 			};
 
+			logger.info('Creating client with validated data');
+
+			// Step 4: Create client
 			const newClient = await db.Client.create(clientData);
 
-			// Return the client object directly
-			res.status(201).json(newClient);
+			// Step 5: Prepare response with validation warnings if any
+			const response: any = {
+				...newClient.toJSON(),
+			};
+
+			// Include warnings in response for realtor awareness
+			if (validationResult.warnings.length > 0) {
+				response.validationWarnings = validationResult.warnings;
+			}
+
+			logger.info('Client created successfully:', newClient.id);
+			res.status(201).json(response);
 		} catch (error: unknown) {
-			console.error('Error creating client:', error);
+			logger.error('Error creating client:', error);
 			const err = error as {
 				name?: string;
 				errors?: { path: string; value: unknown }[];
 			};
+			
 			if (err.name === 'SequelizeUniqueConstraintError' && err.errors) {
 				res.status(409).json({
 					error: 'Unique constraint violation',
@@ -105,23 +133,27 @@ const clientController = {
 						(e: { path: string; value: unknown }) =>
 							`${e.path}: ${String(e.value)} is already taken`,
 					),
+					code: 'UNIQUE_CONSTRAINT_ERROR',
 				});
 			} else if (err.name === 'SequelizeValidationError' && err.errors) {
 				res.status(400).json({
 					error: 'Database validation error',
 					details: err.errors.map(
 						(e: { path: string; value: unknown }) =>
-							`${e.path}: ${String(e.value)} is already taken`,
+							`${e.path}: ${String(e.value)} is invalid`,
 					),
+					code: 'DATABASE_VALIDATION_ERROR',
 				});
 			} else if (err.name === 'SequelizeForeignKeyConstraintError') {
 				res.status(400).json({
 					error: 'Invalid realtor ID',
 					details: 'The specified realtor does not exist',
+					code: 'INVALID_REALTOR_ID',
 				});
 			} else {
 				res.status(500).json({
 					error: 'An unexpected error occurred while creating the client',
+					code: 'CLIENT_CREATION_FAILED',
 				});
 			}
 		}
@@ -189,7 +221,7 @@ const clientController = {
 		}
 	},
 
-	// Update client information
+	// Update client information with enhanced validation
 	async updateClient(
 		req: AuthenticatedRequest,
 		res: Response,
@@ -200,19 +232,24 @@ const clientController = {
 				return;
 			}
 
-			// Assuming you created an 'updateClientSchema' in your validators
-			const { error: validationError } =
-				clientValidators.updateClientSchema.validate(req.body, {
-					abortEarly: false,
-				});
-			if (validationError) {
+			logger.info('Updating client with enhanced validation');
+
+			// Enhanced validation with real-time email and phone verification
+			const validationResult = await enhancedClientValidators.validateUpdateClient(req.body);
+			
+			if (!validationResult.isValid) {
+				logger.warn('Client update validation failed:', validationResult.errors);
 				res.status(400).json({
 					error: 'Validation failed',
-					details: validationError.details.map(
-						(detail) => detail.message,
-					),
+					details: validationResult.errors,
+					warnings: validationResult.warnings,
 				});
 				return;
+			}
+
+			// Log any warnings
+			if (validationResult.warnings.length > 0) {
+				logger.warn('Client update validation warnings:', validationResult.warnings);
 			}
 
 			const client = await db.Client.findOne({
@@ -235,25 +272,8 @@ const clientController = {
 				return;
 			}
 
-			// Validate notes structure if it's being updated
-			if (req.body.notes) {
-				if (!Array.isArray(req.body.notes)) {
-					res.status(400).json({ error: 'Notes must be an array' });
-					return;
-				}
-
-				for (const note of req.body.notes) {
-					if (!note.date || !note.content || !note.author) {
-						res.status(400).json({
-							error: 'Each note must have date, content, and author fields',
-						});
-						return;
-					}
-				}
-			}
-
 			// Auto-calculate isSellingCurrentHome for updates if not explicitly provided
-			const updateData = { ...req.body };
+			const updateData = { ...validationResult.data };
 			
 			// Only recalculate if home fields are being updated or isSellingCurrentHome is not explicitly set
 			if (
@@ -295,11 +315,21 @@ const clientController = {
 				],
 			});
 
-			res.json(updatedClient);
+			// Prepare response with validation warnings if any
+			const response: any = updatedClient?.toJSON();
+
+			// Include warnings in response
+			if (validationResult.warnings.length > 0) {
+				response.validationWarnings = validationResult.warnings;
+			}
+
+			logger.info('Client updated successfully with enhanced validation');
+			res.json(response);
 		} catch (error) {
-			console.error('Error updating client:', error);
+			logger.error('Error updating client:', error);
 			res.status(500).json({
 				error: 'An error occurred while updating the client',
+				code: 'CLIENT_UPDATE_FAILED',
 			});
 		}
 	},

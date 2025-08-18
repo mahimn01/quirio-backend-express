@@ -112,6 +112,10 @@ interface Environment {
 	BACKUP_ENCRYPTION: string;
 	BACKUP_COMPRESSION: string;
 	BACKUP_ENCRYPTION_KEY: string;
+	// Validation services
+	VERIFALIA_USERNAME: string;
+	VERIFALIA_PASSWORD: string;
+	IPQS_API_KEY: string;
 }
 
 const isK8s = !!process.env.KUBERNETES_SERVICE_HOST;
@@ -160,6 +164,10 @@ const environment: Environment = {
 	BACKUP_ENCRYPTION: process.env.BACKUP_ENCRYPTION || 'false',
 	BACKUP_COMPRESSION: process.env.BACKUP_COMPRESSION || 'true',
 	BACKUP_ENCRYPTION_KEY: process.env.BACKUP_ENCRYPTION_KEY || '',
+	// Validation services
+	VERIFALIA_USERNAME: process.env.VERIFALIA_USERNAME || '',
+	VERIFALIA_PASSWORD: process.env.VERIFALIA_PASSWORD || '',
+	IPQS_API_KEY: process.env.IPQS_API_KEY || '',
 };
 
 export default environment;

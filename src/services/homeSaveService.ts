@@ -1272,8 +1272,8 @@ export class HomeSaveService {
 		}
 		
 		// Extract from listing.taxes (secondary source)
-		if (property.listing?.taxes && Array.isArray(property.listing.taxes)) {
-			for (const tax of property.listing.taxes) {
+		if ((property as any).listing?.taxes && Array.isArray((property as any).listing.taxes)) {
+			for (const tax of (property as any).listing.taxes) {
 				if (tax.year && tax.amount) {
 					// Only add if we don't already have this year
 					if (!taxRecords.find(t => t.year === tax.year)) {
@@ -1306,6 +1306,8 @@ export class HomeSaveService {
 					taxYear: taxRecord.year,
 					taxAmount: taxRecord.amount,
 					dataSource: 'BatchData',
+					createdAt: new Date(),
+					updatedAt: new Date(),
 				},
 				transaction,
 			});

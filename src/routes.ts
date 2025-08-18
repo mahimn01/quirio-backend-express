@@ -35,6 +35,7 @@ import {
 } from './middleware/comprehensiveValidation';
 import { createStreamingUploadMiddleware } from './middleware/streamingUpload';
 import recoveryController from './controllers/recoveryController';
+import validationStatusController from './controllers/validationStatusController';
 
 // Import validators
 import clientValidators from './validators/clientValidators';
@@ -2309,6 +2310,20 @@ export default function registerRoutes(): Router {
 		recoveryRouter.delete('/recovery-points/:recoveryPointId', recoveryController.deleteRecoveryPoint);
 		
 		router.use('/api/v1/disaster-recovery', recoveryRouter);
+
+		// Validation Service Status Routes
+		const validationRouter = Router();
+		
+		// Public status endpoint (no auth required for monitoring)
+		validationRouter.get('/status', validationStatusController.getValidationStatus);
+		
+		// Test endpoints (require auth)
+		validationRouter.use(auth); // Require authentication for test endpoints
+		validationRouter.post('/test/email', validationStatusController.testEmailValidation);
+		validationRouter.post('/test/phone', validationStatusController.testPhoneValidation);
+		validationRouter.post('/test/both', validationStatusController.testBothValidation);
+		
+		router.use('/api/v1/validation', validationRouter);
 
 		return router;
 	} catch (error) {
