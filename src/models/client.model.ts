@@ -8,6 +8,9 @@ import {
 	BelongsToMany,
 	HasMany,
 	Index,
+	BeforeCreate,
+	BeforeUpdate,
+	AfterFind,
 } from 'sequelize-typescript';
 import { User } from './user.model';
 import { Home } from './home.model';
@@ -576,6 +579,25 @@ export class Client extends Model<ClientAttributes> {
 		return clients
 			.filter(client => client.matchesHomeCriteria(home))
 			.sort((a, b) => b.getCompatibilityScore(home) - a.getCompatibilityScore(home));
+	}
+
+	// Encryption hooks
+	@BeforeCreate
+	static async encryptSensitiveDataOnCreate(instance: Client) {
+		const { beforeCreateHook } = await import('../middleware/encryptionMiddleware');
+		return beforeCreateHook(instance, {});
+	}
+
+	@BeforeUpdate
+	static async encryptSensitiveDataOnUpdate(instance: Client) {
+		const { beforeUpdateHook } = await import('../middleware/encryptionMiddleware');
+		return beforeUpdateHook(instance, {});
+	}
+
+	@AfterFind
+	static async decryptSensitiveDataOnFind(instances: Client | Client[]) {
+		const { afterFindHook } = await import('../middleware/encryptionMiddleware');
+		return afterFindHook(instances, {});
 	}
 }
 

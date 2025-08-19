@@ -1,4 +1,4 @@
-import { Table, Column, Model, DataType, HasMany, HasOne } from 'sequelize-typescript';
+import { Table, Column, Model, DataType, HasMany, HasOne, BeforeCreate, BeforeUpdate, AfterFind } from 'sequelize-typescript';
 import { Home } from './home.model';
 import { Client } from './client.model';
 import { Optional } from 'sequelize';
@@ -193,6 +193,25 @@ export class User extends Model<UserAttributes, UserCreationAttributes> {
 
 	@HasOne(() => Settings)
 	settings!: Settings;
+
+	// Encryption hooks
+	@BeforeCreate
+	static async encryptSensitiveDataOnCreate(instance: User) {
+		const { beforeCreateHook } = await import('../middleware/encryptionMiddleware');
+		return beforeCreateHook(instance, {});
+	}
+
+	@BeforeUpdate
+	static async encryptSensitiveDataOnUpdate(instance: User) {
+		const { beforeUpdateHook } = await import('../middleware/encryptionMiddleware');
+		return beforeUpdateHook(instance, {});
+	}
+
+	@AfterFind
+	static async decryptSensitiveDataOnFind(instances: User | User[]) {
+		const { afterFindHook } = await import('../middleware/encryptionMiddleware');
+		return afterFindHook(instances, {});
+	}
 }
 
 export default User;
