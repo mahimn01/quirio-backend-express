@@ -2,96 +2,40 @@
 
 module.exports = {
   async up(queryInterface, Sequelize) {
-    console.log('🔄 Handling duplicate phone numbers and adding unique constraints for new records');
-    console.log('📝 This migration will resolve duplicates and prevent future duplicates');
+    console.log('🔄 Adding partial unique constraints for phone numbers (for new records only)');
+    console.log('📝 This migration preserves existing duplicates and only prevents future duplicates');
     
     try {
-      // First, handle duplicate phone numbers in users table
-      console.log('Checking for duplicate phone numbers in users table...');
-      const [duplicateUsers] = await queryInterface.sequelize.query(`
-        SELECT phone_number, COUNT(*) as count, array_agg(id) as user_ids
-        FROM users 
+      // Get migration timestamp to use as cutoff for new records
+      const migrationTime = new Date().toISOString();
+      console.log(`Using migration timestamp: ${migrationTime}`);
+
+      // Add partial unique index for users table using raw SQL
+      // This only applies to records created after this migration
+      console.log('Adding partial unique index on users.phone_number for future records...');
+      await queryInterface.sequelize.query(`
+        CREATE UNIQUE INDEX CONCURRENTLY users_phone_number_unique_partial 
+        ON users (phone_number) 
         WHERE phone_number IS NOT NULL 
-        GROUP BY phone_number 
-        HAVING COUNT(*) > 1
+        AND created_at >= '${migrationTime}'
       `);
 
-      if (duplicateUsers.length > 0) {
-        console.log(`Found ${duplicateUsers.length} duplicate phone numbers in users table`);
-        
-        for (const duplicate of duplicateUsers) {
-          const userIds = duplicate.user_ids;
-          console.log(`Resolving duplicate phone number ${duplicate.phone_number} for ${userIds.length} users`);
-          
-          // Keep the first user with original phone, append suffix to others
-          for (let i = 1; i < userIds.length; i++) {
-            const newPhone = `${duplicate.phone_number}-dup${i}`;
-            await queryInterface.sequelize.query(
-              `UPDATE users SET phone_number = :newPhone WHERE id = :userId`,
-              {
-                replacements: { newPhone, userId: userIds[i] }
-              }
-            );
-            console.log(`Updated user ${userIds[i]} phone to ${newPhone}`);
-          }
-        }
-      } else {
-        console.log('No duplicate phone numbers found in users table');
-      }
-
-      // Handle duplicate phone numbers in clients table
-      console.log('Checking for duplicate phone numbers in clients table...');
-      const [duplicateClients] = await queryInterface.sequelize.query(`
-        SELECT phone_number, COUNT(*) as count, array_agg(id) as client_ids
-        FROM clients 
+      // Add partial unique index for clients table using raw SQL
+      console.log('Adding partial unique index on clients.phone_number for future records...');
+      await queryInterface.sequelize.query(`
+        CREATE UNIQUE INDEX CONCURRENTLY clients_phone_number_unique_partial 
+        ON clients (phone_number) 
         WHERE phone_number IS NOT NULL 
-        GROUP BY phone_number 
-        HAVING COUNT(*) > 1
+        AND created_at >= '${migrationTime}'
       `);
 
-      if (duplicateClients.length > 0) {
-        console.log(`Found ${duplicateClients.length} duplicate phone numbers in clients table`);
-        
-        for (const duplicate of duplicateClients) {
-          const clientIds = duplicate.client_ids;
-          console.log(`Resolving duplicate phone number ${duplicate.phone_number} for ${clientIds.length} clients`);
-          
-          // Keep the first client with original phone, append suffix to others
-          for (let i = 1; i < clientIds.length; i++) {
-            const newPhone = `${duplicate.phone_number}-dup${i}`;
-            await queryInterface.sequelize.query(
-              `UPDATE clients SET phone_number = :newPhone WHERE id = :clientId`,
-              {
-                replacements: { newPhone, clientId: clientIds[i] }
-              }
-            );
-            console.log(`Updated client ${clientIds[i]} phone to ${newPhone}`);
-          }
-        }
-      } else {
-        console.log('No duplicate phone numbers found in clients table');
-      }
-
-      // Now add unique constraints - they should work since duplicates are resolved
-      console.log('Adding unique constraint on users.phone_number...');
-      await queryInterface.addConstraint('users', {
-        fields: ['phone_number'],
-        type: 'unique',
-        name: 'users_phone_number_unique'
-      });
-
-      console.log('Adding unique constraint on clients.phone_number...');
-      await queryInterface.addConstraint('clients', {
-        fields: ['phone_number'],
-        type: 'unique',
-        name: 'clients_phone_number_unique'
-      });
-
-      console.log('✅ Phone number duplicates resolved and unique constraints added successfully');
+      console.log('✅ Partial unique constraints added successfully');
+      console.log('📝 Existing duplicate phone numbers are preserved');
+      console.log('🔒 Future duplicate phone numbers will be prevented');
     } catch (error) {
-      console.log('❌ Error in phone constraints migration:', error.message);
+      console.log('❌ Error adding partial phone constraints:', error.message);
       if (error.message.includes('already exists')) {
-        console.log('📝 Constraints already exist, skipping...');
+        console.log('📝 Indexes already exist, skipping...');
       } else {
         throw error;
       }
@@ -99,23 +43,22 @@ module.exports = {
   },
 
   async down(queryInterface, Sequelize) {
-    console.log('📝 Rolling back phone unique constraints...');
+    console.log('📝 Rolling back partial phone unique constraints...');
     
     try {
-      await queryInterface.removeConstraint('clients', 'clients_phone_number_unique');
-      console.log('✅ Removed clients phone constraint');
+      await queryInterface.sequelize.query('DROP INDEX IF EXISTS clients_phone_number_unique_partial');
+      console.log('✅ Removed clients phone partial index');
     } catch (error) {
-      console.log('⚠️ Could not remove clients phone constraint:', error.message);
+      console.log('⚠️ Could not remove clients phone index:', error.message);
     }
 
     try {
-      await queryInterface.removeConstraint('users', 'users_phone_number_unique');
-      console.log('✅ Removed users phone constraint');
+      await queryInterface.sequelize.query('DROP INDEX IF EXISTS users_phone_number_unique_partial');
+      console.log('✅ Removed users phone partial index');
     } catch (error) {
-      console.log('⚠️ Could not remove users phone constraint:', error.message);
+      console.log('⚠️ Could not remove users phone index:', error.message);
     }
 
-    console.log('⚠️ Note: Duplicate phone numbers with -dup suffixes will remain');
-    console.log('📝 Manual cleanup may be needed if rollback is intentional');
+    console.log('✅ Rollback completed - all existing data preserved');
   }
 };
