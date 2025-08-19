@@ -4,6 +4,7 @@ metadata:
   name: quirio-backend-migrations
   labels:
     app: quirio-backend
+    version: "ssl-fix"
 spec:
   ttlSecondsAfterFinished: 120
   template:
