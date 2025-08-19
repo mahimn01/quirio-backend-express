@@ -123,6 +123,7 @@ export class Client extends Model<ClientAttributes> {
 	@Column({
 		type: DataType.STRING,
 		allowNull: true,
+		unique: true,
 		field: 'phone_number',
 	})
 	phoneNumber?: string;
