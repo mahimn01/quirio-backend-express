@@ -11,6 +11,8 @@ import qrcode from 'qrcode';
 import logger from '../lib/logger'; 
 import { generateRecoveryCodes, hashRecoveryCodes, verifyRecoveryCode } from '../lib/recoveryCode';
 import bcrypt from 'bcryptjs';
+import { Op } from 'sequelize';
+import encryptionService from '../services/encryptionService';
 
 export interface AuthenticatedRequest extends Request {
 	user?: {
@@ -65,13 +67,38 @@ const userController = {
 
 			await User.sync(); // Ensure the User table exists
 
-			// Step 2: Check if user already exists
+			// Step 2: Check if user already exists (email and phone number)
 			const existingUser = await User.findOne({ where: { email } });
 			if (existingUser) {
 				logger.warn('User already exists:', email);
 				res.status(409).json({
 					error: 'User with this email already exists',
 					code: 'USER_EXISTS',
+				});
+				return;
+			}
+
+			// Check for existing phone number (handle encrypted phone numbers)
+			const originalPhoneNumber = req.body.phoneNumber; // Original unformatted version
+			const allUsers = await User.findAll({
+				attributes: ['id', 'phoneNumber'],
+			});
+			
+			// Check if any existing user has the same phone number (encrypted comparison)
+			const existingPhoneUser = allUsers.find(user => 
+				encryptionService.secureCompare(user.phoneNumber, phoneNumber) ||
+				encryptionService.secureCompare(user.phoneNumber, originalPhoneNumber)
+			);
+			
+			if (existingPhoneUser) {
+				logger.warn('User with this phone number already exists:', { 
+					formatted: phoneNumber, 
+					original: originalPhoneNumber,
+					existingUserId: existingPhoneUser.id
+				});
+				res.status(409).json({
+					error: 'User with this phone number already exists',
+					code: 'PHONE_EXISTS',
 				});
 				return;
 			}
@@ -111,22 +138,41 @@ const userController = {
 			try {
 				user = await User.create(userCreationData);
 				logger.info('User created successfully:', user.id);
-			} catch (createError) {
+			} catch (createError: any) {
 				logger.error('Error creating user:', createError);
-				const err = createError as {
-					name?: string;
-					errors?: { path: string; value: unknown }[];
-				};
 				
-				if (err.name === 'SequelizeUniqueConstraintError' && err.errors) {
-					res.status(409).json({
-						error: 'Unique constraint violation',
-						details: err.errors.map(
-							(e: { path: string; value: unknown }) =>
-								`${e.path}: ${String(e.value)} is already taken`,
-						),
-						code: 'UNIQUE_CONSTRAINT_ERROR',
-					});
+				// Handle specific constraint violations
+				if (createError.name === 'SequelizeUniqueConstraintError') {
+					const constraintError = createError.errors?.[0];
+					if (constraintError) {
+						const field = constraintError.path;
+						const value = constraintError.value;
+						
+						if (field === 'email') {
+							logger.warn('Email constraint violation during user creation:', value);
+							res.status(409).json({
+								error: 'User with this email already exists',
+								code: 'USER_EXISTS',
+							});
+						} else if (field === 'phone_number') {
+							logger.warn('Phone number constraint violation during user creation:', value);
+							res.status(409).json({
+								error: 'User with this phone number already exists',
+								code: 'PHONE_EXISTS',
+							});
+						} else {
+							res.status(409).json({
+								error: 'Unique constraint violation',
+								details: `${field}: ${String(value)} is already taken`,
+								code: 'UNIQUE_CONSTRAINT_ERROR',
+							});
+						}
+					} else {
+						res.status(409).json({
+							error: 'A user with this information already exists',
+							code: 'UNIQUE_CONSTRAINT_ERROR',
+						});
+					}
 				} else {
 					res.status(500).json({
 						error: 'Error during user registration',

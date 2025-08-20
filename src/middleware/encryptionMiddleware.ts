@@ -15,7 +15,7 @@ type EncryptionConfig = Record<string, {
  */
 export const encryptionConfig: EncryptionConfig = {
     User: {
-        fields: ['phoneNumber', 'email'], // Encrypt PII
+        fields: ['phoneNumber'], // Encrypt PII - removed email for login compatibility
         enabled: true
     },
     Client: {
