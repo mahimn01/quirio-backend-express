@@ -4,6 +4,7 @@ import rivuletAI from '../lib/rivuletAI';
 import clientValidators from '../validators/clientValidators';
 import enhancedClientValidators from '../validators/enhancedClientValidators';
 import logger from '../lib/logger';
+import encryptionService from '../services/encryptionService';
 
 interface AuthenticatedRequest extends Request {
 	user?: {
@@ -77,7 +78,7 @@ const clientController = {
 
 			logger.info('Enhanced validation passed for client creation');
 
-			// Step 2: Check if client already exists
+			// Step 2: Check if client already exists (email and phone number)
 			const existingClient = await db.Client.findOne({
 				where: { email: validationResult.data.email },
 			});
@@ -89,6 +90,38 @@ const clientController = {
 					code: 'CLIENT_EXISTS',
 				});
 				return;
+			}
+
+			// Check for existing phone number if provided (handle encrypted phone numbers)
+			if (validationResult.data.phoneNumber) {
+				const originalPhoneNumber = req.body.phoneNumber; // Original unformatted version
+				const allClients = await db.Client.findAll({
+					attributes: ['id', 'phoneNumber', 'email'],
+				});
+				
+				// Check if any existing client has the same phone number (encrypted comparison)
+				const existingPhoneClient = allClients.find(client => {
+					const clientPhone = client.phoneNumber || null;
+					const validatedPhone = validationResult.data.phoneNumber || null;
+					const originalPhone = originalPhoneNumber || null;
+					
+					return encryptionService.secureCompare(clientPhone, validatedPhone) ||
+						   encryptionService.secureCompare(clientPhone, originalPhone);
+				});
+				
+				if (existingPhoneClient) {
+					logger.warn('Client with this phone number already exists:', { 
+						formatted: validationResult.data.phoneNumber, 
+						original: originalPhoneNumber,
+						existingClientId: existingPhoneClient.id
+					});
+					res.status(409).json({
+						error: 'A client with this phone number already exists',
+						field: 'phoneNumber',
+						code: 'CLIENT_PHONE_EXISTS',
+					});
+					return;
+				}
 			}
 
 			// Step 3: Auto-calculate isSellingCurrentHome if not explicitly provided
@@ -119,32 +152,53 @@ const clientController = {
 
 			logger.info('Client created successfully:', newClient.id);
 			res.status(201).json(response);
-		} catch (error: unknown) {
+		} catch (error: any) {
 			logger.error('Error creating client:', error);
-			const err = error as {
-				name?: string;
-				errors?: { path: string; value: unknown }[];
-			};
 			
-			if (err.name === 'SequelizeUniqueConstraintError' && err.errors) {
-				res.status(409).json({
-					error: 'Unique constraint violation',
-					details: err.errors.map(
-						(e: { path: string; value: unknown }) =>
-							`${e.path}: ${String(e.value)} is already taken`,
-					),
-					code: 'UNIQUE_CONSTRAINT_ERROR',
-				});
-			} else if (err.name === 'SequelizeValidationError' && err.errors) {
+			// Handle specific constraint violations
+			if (error.name === 'SequelizeUniqueConstraintError') {
+				const constraintError = error.errors?.[0];
+				if (constraintError) {
+					const field = constraintError.path;
+					const value = constraintError.value;
+					
+					if (field === 'email') {
+						logger.warn('Email constraint violation during client creation:', value);
+						res.status(409).json({
+							error: 'A client with this email already exists',
+							field: 'email',
+							code: 'CLIENT_EXISTS',
+						});
+					} else if (field === 'phone_number') {
+						logger.warn('Phone number constraint violation during client creation:', value);
+						res.status(409).json({
+							error: 'A client with this phone number already exists',
+							field: 'phoneNumber',
+							code: 'CLIENT_PHONE_EXISTS',
+						});
+					} else {
+						res.status(409).json({
+							error: 'Unique constraint violation',
+							details: `${field}: ${String(value)} is already taken`,
+							code: 'UNIQUE_CONSTRAINT_ERROR',
+						});
+					}
+				} else {
+					res.status(409).json({
+						error: 'A client with this information already exists',
+						code: 'UNIQUE_CONSTRAINT_ERROR',
+					});
+				}
+			} else if (error.name === 'SequelizeValidationError' && error.errors) {
 				res.status(400).json({
 					error: 'Database validation error',
-					details: err.errors.map(
+					details: error.errors.map(
 						(e: { path: string; value: unknown }) =>
 							`${e.path}: ${String(e.value)} is invalid`,
 					),
 					code: 'DATABASE_VALIDATION_ERROR',
 				});
-			} else if (err.name === 'SequelizeForeignKeyConstraintError') {
+			} else if (error.name === 'SequelizeForeignKeyConstraintError') {
 				res.status(400).json({
 					error: 'Invalid realtor ID',
 					details: 'The specified realtor does not exist',

@@ -38,10 +38,15 @@ export const beforeCreateHook = async (instance: any, options: any) => {
     try {
         for (const field of config.fields) {
             const value = instance.getDataValue(field);
-            if (value && !encryptionService.isEncrypted(value)) {
+            // Only encrypt non-empty, non-null values
+            if (value && value.trim() !== '' && !encryptionService.isEncrypted(value)) {
                 const encrypted = encryptionService.encrypt(value);
                 instance.setDataValue(field, encrypted);
                 logger.debug(`Encrypted field ${field} for ${modelName}`);
+            } else if (value === '' || value === undefined) {
+                // Set empty strings and undefined to null for proper database handling
+                instance.setDataValue(field, null);
+                logger.debug(`Set empty ${field} to null for ${modelName}`);
             }
         }
     } catch (error) {
@@ -65,10 +70,15 @@ export const beforeUpdateHook = async (instance: any, options: any) => {
         for (const field of config.fields) {
             if (instance.changed(field)) {
                 const value = instance.getDataValue(field);
-                if (value && !encryptionService.isEncrypted(value)) {
+                // Only encrypt non-empty, non-null values
+                if (value && value.trim() !== '' && !encryptionService.isEncrypted(value)) {
                     const encrypted = encryptionService.encrypt(value);
                     instance.setDataValue(field, encrypted);
                     logger.debug(`Encrypted field ${field} for ${modelName} update`);
+                } else if (value === '' || value === undefined) {
+                    // Set empty strings and undefined to null for proper database handling
+                    instance.setDataValue(field, null);
+                    logger.debug(`Set empty ${field} to null for ${modelName} update`);
                 }
             }
         }
