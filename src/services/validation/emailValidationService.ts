@@ -70,13 +70,17 @@ class EmailValidationService {
       };
     }
 
-    // If service is not available, return basic validation
+    // If service is not available, be more strict
     if (!this.isInitialized || !this.client) {
-      logger.warn(`Email validation service not available: ${this.initializationError}. Falling back to format validation.`);
+      logger.warn(`Email validation service not available: ${this.initializationError}. Using strict format validation only.`);
+      
+      // For production, we should be more conservative when external validation fails
+      const isBasicFormatValid = this.isValidEmailFormat(email);
+      
       return {
-        isValid: true,
-        status: 'unknown',
-        reason: 'Service unavailable - format validation only',
+        isValid: isBasicFormatValid,
+        status: isBasicFormatValid ? 'unknown' : 'undeliverable',
+        reason: isBasicFormatValid ? 'Service unavailable - basic format validation passed' : 'Service unavailable - invalid email format',
         isPossibleTypo: false,
         isDisposable: false,
         isCatchAll: false,
@@ -104,8 +108,10 @@ class EmailValidationService {
       const firstSuggestion = suggestions.length > 0 ? suggestions[0] : undefined;
 
       // Map Verifalia results to our format
+      // ENHANCED: Be more forgiving - consider deliverable, risky, and unknown as valid
+      // Only mark undeliverable emails as invalid
       const validationResult: EmailValidationResult = {
-        isValid: status === 'deliverable',
+        isValid: status !== 'undeliverable',
         status: this.mapVerifaliaStatus(status),
         reason: typeof entry.status === 'object' ? entry.status?.textDescription : entry.status,
         suggestion: firstSuggestion,
@@ -176,7 +182,7 @@ class EmailValidationService {
         const firstSuggestion = suggestions.length > 0 ? suggestions[0] : undefined;
         
         return {
-          isValid: status === 'deliverable',
+          isValid: status !== 'undeliverable',
           status: this.mapVerifaliaStatus(status),
           reason: typeof entry.status === 'object' ? entry.status?.textDescription : entry.status,
           suggestion: firstSuggestion,
@@ -231,7 +237,23 @@ class EmailValidationService {
     
     logger.warn(`Email validation error for ${email}: ${errorInfo.message}`);
 
-    // For recoverable errors, return unknown status
+    // CRITICAL FIX: Be more strict with authentication failures to prevent corruption
+    if (errorInfo.code === 'INVALID_CREDENTIALS') {
+      // If we can't authenticate with the service, be conservative
+      const isBasicFormatValid = this.isValidEmailFormat(email);
+      return {
+        isValid: isBasicFormatValid,
+        status: isBasicFormatValid ? 'unknown' : 'undeliverable',
+        reason: `Authentication failed with email service - ${isBasicFormatValid ? 'basic format validation passed' : 'invalid format'}`,
+        isPossibleTypo: false,
+        isDisposable: false,
+        isCatchAll: false,
+        isRole: false,
+        originalEmail: email,
+      };
+    }
+
+    // For other recoverable errors, return unknown status
     // For non-recoverable errors, fall back to format validation
     return {
       isValid: errorInfo.isRecoverable ? true : this.isValidEmailFormat(email),

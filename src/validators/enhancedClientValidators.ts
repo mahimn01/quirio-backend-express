@@ -35,71 +35,10 @@ class EnhancedClientValidators {
         return result;
       }
 
-      // Step 2: Enhanced email validation
+      // Step 2: Skip external email validation for clients
+      // Basic email format validation is already handled by Joi schema
       if (data.email) {
-        try {
-          const emailResult = await emailValidationService.validateEmail(data.email);
-          
-          if (!emailResult.isValid) {
-            result.isValid = false;
-            result.errors.push({
-              field: 'email',
-              message: emailResult.reason || 'Email address is not valid or deliverable',
-              code: 'EMAIL_INVALID',
-              isRecoverable: emailResult.status === 'unknown',
-            });
-          } else {
-            // Add warnings for risky emails
-            if (emailResult.status === 'risky') {
-              result.warnings.push({
-                field: 'email',
-                message: 'Email address may be risky - please verify with client',
-                code: 'EMAIL_RISKY',
-              });
-            }
-
-            if (emailResult.isDisposable) {
-              result.warnings.push({
-                field: 'email',
-                message: 'Client using disposable email address',
-                code: 'EMAIL_DISPOSABLE',
-              });
-            }
-
-            if (emailResult.isRole) {
-              result.warnings.push({
-                field: 'email',
-                message: 'Role-based email address (e.g., info@, admin@)',
-                code: 'EMAIL_ROLE',
-              });
-            }
-
-            if (emailResult.isCatchAll) {
-              result.warnings.push({
-                field: 'email',
-                message: 'Domain accepts all emails (catch-all)',
-                code: 'EMAIL_CATCHALL',
-              });
-            }
-
-            // Suggest corrections for typos
-            if (emailResult.isPossibleTypo && emailResult.suggestion) {
-              result.warnings.push({
-                field: 'email',
-                message: `Possible typo detected. Did you mean: ${emailResult.suggestion}?`,
-                code: 'EMAIL_TYPO_SUGGESTION',
-              });
-            }
-          }
-        } catch (emailError) {
-          logger.warn('Email validation failed during client creation:', emailError);
-          result.warnings.push({
-            field: 'email',
-            message: 'Email validation service temporarily unavailable',
-            code: 'EMAIL_SERVICE_UNAVAILABLE',
-            isRecoverable: true,
-          });
-        }
+        logger.info(`Email validation skipped for client creation: ${data.email}`);
       }
 
       // Step 3: Enhanced phone validation
@@ -179,14 +118,8 @@ class EnhancedClientValidators {
               };
             }
 
-            // Store carrier information for future reference
-            if (phoneResult.carrierName) {
-              result.data = {
-                ...result.data,
-                phoneCarrier: phoneResult.carrierName,
-                phoneLineType: phoneResult.lineType,
-              };
-            }
+            // Note: Carrier information is available in phoneResult but not stored
+            // since database schema doesn't include phoneCarrier/phoneLineType fields
           }
         } catch (phoneError) {
           logger.warn('Phone validation failed during client creation:', phoneError);
@@ -246,45 +179,10 @@ class EnhancedClientValidators {
         return result;
       }
 
-      // Step 2: Validate email if provided
+      // Step 2: Skip external email validation for client updates
+      // Basic email format validation is already handled by Joi schema
       if (data.email) {
-        try {
-          const emailResult = await emailValidationService.validateEmail(data.email);
-          
-          if (!emailResult.isValid) {
-            result.isValid = false;
-            result.errors.push({
-              field: 'email',
-              message: emailResult.reason || 'Email address is not valid',
-              code: 'EMAIL_INVALID',
-            });
-          } else {
-            // Add warnings
-            if (emailResult.status === 'risky') {
-              result.warnings.push({
-                field: 'email',
-                message: 'Email address may be risky',
-                code: 'EMAIL_RISKY',
-              });
-            }
-
-            if (emailResult.isPossibleTypo && emailResult.suggestion) {
-              result.warnings.push({
-                field: 'email',
-                message: `Possible typo. Did you mean: ${emailResult.suggestion}?`,
-                code: 'EMAIL_TYPO_SUGGESTION',
-              });
-            }
-          }
-        } catch (emailError) {
-          logger.warn('Email validation failed during client update:', emailError);
-          result.warnings.push({
-            field: 'email',
-            message: 'Email validation service temporarily unavailable',
-            code: 'EMAIL_SERVICE_UNAVAILABLE',
-            isRecoverable: true,
-          });
-        }
+        logger.info(`Email validation skipped for client update: ${data.email}`);
       }
 
       // Step 3: Validate phone if provided

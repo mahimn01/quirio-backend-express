@@ -623,26 +623,50 @@ const homeController = {
 				return;
 			}
 
-			// Validate all IDs
+			// Separate UUID database IDs from external API IDs
+			const uuidIds: string[] = [];
+			const apiIds: string[] = [];
+			
 			for (const homeId of homeIds) {
-				if (!uuidValidate(homeId)) {
-					res.status(400).json({ error: `Invalid home ID format: ${homeId}` });
-					return;
+				if (uuidValidate(homeId)) {
+					uuidIds.push(homeId);
+				} else if (typeof homeId === 'string' && homeId.length > 0) {
+					apiIds.push(homeId);
+					logger.info(`Will lookup external API ID: ${homeId}`);
 				}
 			}
+			
+			logger.info(`Batch request: ${uuidIds.length} UUID IDs, ${apiIds.length} API IDs`);
 
 			if (homeIds.length > 100) {
 				res.status(400).json({ error: 'Maximum 100 homes can be requested at once' });
 				return;
 			}
 
-			const homes = await homeSaveService.getHomesByIds(homeIds);
+			// Fetch homes by both UUID database IDs and external API IDs
+			const homes: any[] = [];
+			
+			// First, get homes by UUID database IDs
+			if (uuidIds.length > 0) {
+				const uuidHomes = await homeSaveService.getHomesByIds(uuidIds);
+				homes.push(...uuidHomes);
+				logger.info(`Found ${uuidHomes.length}/${uuidIds.length} homes by UUID`);
+			}
+			
+			// Then, get homes by external API IDs
+			if (apiIds.length > 0) {
+				const apiHomes = await homeSaveService.getHomesByApiIds(apiIds);
+				homes.push(...apiHomes);
+				logger.info(`Found ${apiHomes.length}/${apiIds.length} homes by API ID`);
+			}
 
 			res.json({
 				success: true,
 				data: {
 					homes,
 					requestedCount: homeIds.length,
+					uuidCount: uuidIds.length,
+					apiIdCount: apiIds.length,
 					foundCount: homes.length,
 				},
 			});

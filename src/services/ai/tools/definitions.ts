@@ -687,6 +687,15 @@ export const PROPERTY_DATA_TOOL = {
 					additionalProperties: true,
 				},
 
+				// Data intensity filtering parameter - NEW FEATURE
+				intensityLevel: {
+					type: 'number',
+					description: 'Data intensity level (1-10) controls how much property detail is returned to optimize token usage and performance. Level 1 (Basic Info): Essential identification only, 75 tokens/property, best for bulk searches (20+ homes). Level 2 (Essential Details): Basic + building fundamentals, 150 tokens/property, for large lists (10-15 homes). Level 3 (Buyer Essentials): DEFAULT RECOMMENDED, includes condition and financials, 300 tokens/property, for standard analysis (5-10 homes). Level 4 (Investment Basics): Investment fundamentals, 500 tokens/property, for investment analysis (3-5 homes). Level 5-10: Progressive detail increase up to complete dataset. Choose lower levels for bulk operations, higher levels for detailed analysis. Default: 3.',
+					minimum: 1,
+					maximum: 10,
+					default: 3,
+				},
+
 				// Search options and configurations
 				options: {
 					type: 'object',

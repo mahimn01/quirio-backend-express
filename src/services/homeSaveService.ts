@@ -542,6 +542,18 @@ export class HomeSaveService {
 	}
 
 	/**
+	 * Get homes by external API IDs with full details
+	 */
+	async getHomesByApiIds(apiIds: string[]): Promise<Home[]> {
+		return Home.findAll({
+			where: {
+				apiId: { [Op.in]: apiIds },
+			},
+			order: [['lastUpdated', 'DESC']],
+		});
+	}
+
+	/**
 	 * Get homes for a specific client (suggested + final pick)
 	 */
 	async getHomesForClient(clientId: string): Promise<{

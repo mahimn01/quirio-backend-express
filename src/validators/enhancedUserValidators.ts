@@ -42,20 +42,30 @@ class EnhancedUserValidators {
         return result;
       }
 
-      // Step 2: Enhanced email validation
+      // Step 2: Enhanced email validation with fallback
       if (data.email) {
         try {
           const emailResult = await emailValidationService.validateEmail(data.email);
           
-          if (!emailResult.isValid) {
+          // ENHANCED FALLBACK: Only block clearly undeliverable emails
+          // Allow unknown, risky, and service-unavailable emails to pass through
+          if (!emailResult.isValid && emailResult.status === 'undeliverable') {
             result.isValid = false;
             result.errors.push({
               field: 'email',
-              message: emailResult.reason || 'Email address is not valid or deliverable',
-              code: 'EMAIL_INVALID',
-              isRecoverable: emailResult.status === 'unknown',
+              message: emailResult.reason || 'Email address is not deliverable',
+              code: 'EMAIL_UNDELIVERABLE',
+              isRecoverable: false,
             });
           } else {
+            // For unknown/risky emails or service failures, add warnings but allow registration
+            if (!emailResult.isValid && emailResult.status !== 'deliverable') {
+              result.warnings.push({
+                field: 'email',
+                message: `Email validation warning: ${emailResult.reason || 'Email status uncertain'}`,
+                code: 'EMAIL_VALIDATION_WARNING',
+              });
+            }
             // Add warnings for risky emails
             if (emailResult.status === 'risky') {
               result.warnings.push({
@@ -110,19 +120,29 @@ class EnhancedUserValidators {
             defaultCountry: 'US',
           });
 
-          if (!phoneResult.isValid) {
+          // ENHANCED FALLBACK: Only block phones with invalid format
+          // Allow disconnected/risky phones to pass through with warnings
+          if (!phoneResult.isFormatValid) {
             result.isValid = false;
             const errorMessage = phoneResult.errors?.length 
               ? phoneResult.errors[0] 
-              : 'Phone number is not valid';
+              : 'Phone number format is invalid';
             
             result.errors.push({
               field: 'phoneNumber',
               message: errorMessage,
-              code: 'PHONE_INVALID',
-              isRecoverable: !phoneResult.isFormatValid,
+              code: 'PHONE_FORMAT_INVALID',
+              isRecoverable: false,
             });
           } else {
+            // Add warnings for issues but don't block registration
+            if (!phoneResult.isValid) {
+              result.warnings.push({
+                field: 'phoneNumber',
+                message: 'Phone number validation uncertain - please verify',
+                code: 'PHONE_VALIDATION_WARNING',
+              });
+            }
             // Add warnings for suspicious phones
             if (phoneResult.fraudScore && phoneResult.fraudScore > 50) {
               result.warnings.push({

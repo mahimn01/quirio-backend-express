@@ -9,6 +9,11 @@
 
 import logger from '../../../lib/logger';
 import propertySearchService from '../../property/propertySearchService';
+import { 
+	filterPropertiesByIntensity, 
+	validateIntensityLevel,
+	getIntensityLevelInfo 
+} from './dataIntensityFilter';
 
 const LOCATION_ERROR_MESSAGE = 'Could not determine location. Please provide location by: 1) Including city and state parameters (e.g., city: "Austin", state: "TX"), 2) Referencing a property attachment with attachmentIndex, or 3) Including location in your query text (e.g., "Austin, TX" or "in Austin Texas").';
 import type { MessageAttachment } from '../../../models/message.model';
@@ -1843,6 +1848,83 @@ async function handlePropertyDataToolCall(
 			}
 		} catch (e) {
 			logger.warn('[PropertyTool] Final normalization guard failed', e);
+		}
+
+		// --- ENHANCED: Apply Data Intensity Filtering ---
+		try {
+			const intensityLevel = args.intensityLevel || 3; // Default to level 3 (Buyer Essentials)
+			
+			// Validate intensity level and get recommendations
+			const validation = validateIntensityLevel(intensityLevel, properties.length);
+			if (!validation.isValid) {
+				logger.warn(`[PropertyTool] Intensity level validation warnings: ${validation.warnings.join(', ')}`);
+				// Log recommendations but don't block
+				logger.info(`[PropertyTool] Intensity level recommendation: ${validation.recommendation}`);
+			}
+			
+			// Only apply filtering for property list actions with actual properties
+			if (structuredPayload && 
+				structuredPayload.type === 'propertyList' && 
+				Array.isArray(structuredPayload.properties) && 
+				structuredPayload.properties.length > 0) {
+				
+				logger.info(`[PropertyTool] Applying intensity filtering - Level ${intensityLevel} to ${structuredPayload.properties.length} properties`);
+				
+				// Apply intensity filtering with real token counting
+				const filteringResult = await filterPropertiesByIntensity(
+					structuredPayload.properties, 
+					intensityLevel
+				);
+				
+				// Update the properties with filtered data
+				structuredPayload.properties = filteringResult.filteredProperties as PropertyDetail[];
+				
+				// Update payload if it contains properties
+				if (payload.properties) {
+					payload.properties = filteringResult.filteredProperties;
+				}
+				if (payload.comparableProperties) {
+					payload.comparableProperties = filteringResult.filteredProperties;
+				}
+				if (payload.recentlySold) {
+					payload.recentlySold = filteringResult.filteredProperties;
+				}
+				if (payload.activeListings) {
+					payload.activeListings = filteringResult.filteredProperties;
+				}
+				if (payload.recentListings) {
+					payload.recentListings = filteringResult.filteredProperties;
+				}
+				if (payload.vacantProperties) {
+					payload.vacantProperties = filteringResult.filteredProperties;
+				}
+				
+				// Add intensity filtering metadata to payload
+				payload.intensityFiltering = {
+					level: intensityLevel,
+					config: filteringResult.metadata.config,
+					tokenEstimate: filteringResult.metadata.tokenEstimate,
+					actualTokens: filteringResult.metadata.actualTokenCount,
+					fieldsIncluded: filteringResult.metadata.config.fields.length,
+					description: filteringResult.metadata.config.description
+				};
+				
+				logger.info(`[PropertyTool] Intensity filtering complete - Level ${intensityLevel} (${filteringResult.metadata.config.name})`);
+				if (filteringResult.metadata.actualTokenCount?.success) {
+					logger.info(`[PropertyTool] Actual token usage: ${filteringResult.metadata.actualTokenCount.filtered.totalTokens} tokens (${filteringResult.metadata.actualTokenCount.savings.percentage}% savings)`);
+				} else {
+					logger.info(`[PropertyTool] Estimated token usage: ${filteringResult.metadata.tokenEstimate.totalTokens} tokens`);
+				}
+			} else {
+				logger.debug(`[PropertyTool] Skipping intensity filtering - no properties to filter or non-property action`);
+			}
+		} catch (filterError) {
+			logger.error('[PropertyTool] Error applying intensity filtering:', filterError);
+			// Don't fail the entire request due to filtering errors - continue with unfiltered data
+			payload.intensityFilteringError = {
+				message: `Intensity filtering failed: ${filterError instanceof Error ? filterError.message : 'Unknown error'}`,
+				fallbackToUnfiltered: true
+			};
 		}
 		
 		// Log detailed data being sent to AI

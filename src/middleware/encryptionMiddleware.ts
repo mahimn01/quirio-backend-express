@@ -19,7 +19,7 @@ export const encryptionConfig: EncryptionConfig = {
         enabled: true
     },
     Client: {
-        fields: ['phoneNumber', 'email', 'fullName'], // Encrypt client PII
+        fields: ['phoneNumber', 'fullName'], // Encrypt PII - removed email only due to corruption issues
         enabled: true
     }
 };
@@ -106,18 +106,20 @@ export const afterFindHook = async (instances: any, options: any) => {
             continue;
         }
         
-        try {
-            for (const field of config.fields) {
+        for (const field of config.fields) {
+            try {
                 const value = instance.getDataValue(field);
                 if (value && encryptionService.isEncrypted(value)) {
                     const decrypted = encryptionService.decrypt(value);
                     instance.setDataValue(field, decrypted);
                     logger.debug(`Decrypted field ${field} for ${modelName}`);
                 }
+            } catch (error) {
+                logger.error(`Decryption failed for field ${field} in ${modelName}:`, error);
+                // CRITICAL: Never send encrypted data to frontend - use safe fallback
+                instance.setDataValue(field, '[DECRYPTION_ERROR]');
+                logger.warn(`Set ${field} to safe fallback value due to decryption failure`);
             }
-        } catch (error) {
-            logger.error(`Decryption failed in afterFind for ${modelName}:`, error);
-            // Don't throw error on read - log and continue with encrypted data
         }
     }
 };

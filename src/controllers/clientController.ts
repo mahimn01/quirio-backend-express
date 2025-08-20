@@ -44,6 +44,12 @@ function calculateIsSellingCurrentHome(
 }
 
 const clientController = {
+	/**
+	 * Helper method to detect encrypted values using the proper encryption service logic
+	 */
+	isEncryptedValue(value: string): boolean {
+		return encryptionService.isEncrypted(value);
+	},
 	// Create a new client with enhanced validation
 	async createClient(
 		req: AuthenticatedRequest,
@@ -57,6 +63,7 @@ const clientController = {
 
 			logger.info('Creating client with enhanced validation');
 			logger.info('Request body:', { ...req.body, email: '[PROTECTED]', phoneNumber: '[PROTECTED]' });
+
 
 			// Step 1: Enhanced validation with real-time email and phone verification
 			const validationResult = await enhancedClientValidators.validateCreateClient(req.body);
@@ -78,7 +85,10 @@ const clientController = {
 
 			logger.info('Enhanced validation passed for client creation');
 
-			// Step 2: Check if client already exists (email and phone number)
+			// Step 2: ENHANCED pre-creation validation - Check constraints BEFORE database operations
+			// This prevents partial record creation that causes the critical bug
+			
+			// Check if client already exists by email
 			const existingClient = await db.Client.findOne({
 				where: { email: validationResult.data.email },
 			});
@@ -88,6 +98,18 @@ const clientController = {
 					error: 'A client with this email already exists',
 					field: 'email',
 					code: 'CLIENT_EXISTS',
+				});
+				return;
+			}
+			
+			// Additional constraint validation - Check for realtor existence
+			const realtorExists = await db.User.findByPk(req.user.userId);
+			if (!realtorExists) {
+				logger.error('Realtor not found during client creation:', req.user.userId);
+				res.status(400).json({
+					error: 'Invalid realtor ID - realtor not found',
+					field: 'realtorId',
+					code: 'INVALID_REALTOR_ID',
 				});
 				return;
 			}
@@ -124,7 +146,7 @@ const clientController = {
 				}
 			}
 
-			// Step 3: Auto-calculate isSellingCurrentHome if not explicitly provided
+			// Step 3: Final data preparation and business logic validation
 			const clientData = {
 				...validationResult.data, // Use validated and formatted data
 				realtorId: req.user.userId,
@@ -134,15 +156,126 @@ const clientController = {
 					validationResult.data.isSellingCurrentHome
 				)
 			};
+			
+			// Step 3b: Final constraint checks - CRITICAL for preventing partial creation bug
+			// Validate client type enum value
+			const validClientTypes = ['Current Buyer', 'Current Seller', 'Unactive', 'Past Client'];
+			if (!validClientTypes.includes(clientData.clientType)) {
+				logger.error('Invalid client type provided:', clientData.clientType);
+				res.status(400).json({
+					error: 'Invalid client type',
+					field: 'clientType',
+					code: 'INVALID_CLIENT_TYPE',
+					validValues: validClientTypes
+				});
+				return;
+			}
+			
+			// Validate credit score range if provided
+			if (clientData.creditScore && (clientData.creditScore < 300 || clientData.creditScore > 850)) {
+				logger.error('Invalid credit score provided:', clientData.creditScore);
+				res.status(400).json({
+					error: 'Credit score must be between 300 and 850',
+					field: 'creditScore',
+					code: 'INVALID_CREDIT_SCORE'
+				});
+				return;
+			}
+			
+			// Validate budget range if both provided
+			if (clientData.budgetMin && clientData.budgetMax && clientData.budgetMin > clientData.budgetMax) {
+				logger.error('Invalid budget range - min greater than max:', { min: clientData.budgetMin, max: clientData.budgetMax });
+				res.status(400).json({
+					error: 'Minimum budget cannot be greater than maximum budget',
+					field: 'budget',
+					code: 'INVALID_BUDGET_RANGE'
+				});
+				return;
+			}
 
 			logger.info('Creating client with validated data');
 
-			// Step 4: Create client
-			const newClient = await db.Client.create(clientData);
+			// Step 4: FINAL validation check before database creation
+			// This catches any issues that might have been missed
+			if (!validationResult.data.email || !validationResult.data.fullName || !validationResult.data.clientType) {
+				logger.error('CRITICAL: Missing required fields after validation', {
+					email: !!validationResult.data.email,
+					fullName: !!validationResult.data.fullName,
+					clientType: !!validationResult.data.clientType
+				});
+				res.status(400).json({
+					error: 'Missing required fields - client creation blocked',
+					code: 'MISSING_REQUIRED_FIELDS'
+				});
+				return;
+			}
+
+			// Validate email format one more time before creation
+			const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+			if (!emailRegex.test(validationResult.data.email)) {
+				logger.error('CRITICAL: Invalid email format detected before database creation', {
+					email: validationResult.data.email?.substring(0, 10) + '...'
+				});
+				res.status(400).json({
+					error: 'Invalid email format - client creation blocked',
+					field: 'email',
+					code: 'INVALID_EMAIL_FORMAT'
+				});
+				return;
+			}
+
+			logger.info('Final validation passed - proceeding with database creation');
+
+			// Step 5: Create client with explicit transaction to prevent partial creation
+			let newClient;
+			const transaction = await db.sequelize.transaction();
+			
+			try {
+				logger.info('Starting client creation transaction');
+				
+				// Create client within transaction
+				newClient = await db.Client.create(clientData, { transaction });
+				
+				// Commit transaction only if everything succeeds
+				await transaction.commit();
+				logger.info('Client creation transaction committed successfully:', newClient.id);
+				
+			} catch (createError) {
+				// Rollback transaction on any error
+				await transaction.rollback();
+				logger.error('Client creation transaction rolled back due to error:', createError);
+				
+				// Re-throw the error to be handled by the outer catch block
+				throw createError;
+			}
 
 			// Step 5: Prepare response with validation warnings if any
+			const clientJson = newClient.toJSON();
+			
+			// CRITICAL: Manual decryption for creation response (afterFindHook doesn't run on create)
+			if (clientJson.fullName && clientController.isEncryptedValue(clientJson.fullName)) {
+				try {
+					const decrypted = encryptionService.decrypt(clientJson.fullName);
+					clientJson.fullName = decrypted || '[DECRYPTION_ERROR]';
+					logger.debug(`Manually decrypted fullName in creation response for client ${newClient.id}`);
+				} catch (error) {
+					logger.error(`Failed to decrypt fullName in creation response for client ${newClient.id}:`, error);
+					clientJson.fullName = '[DECRYPTION_ERROR]';
+				}
+			}
+			if (clientJson.phoneNumber && clientController.isEncryptedValue(clientJson.phoneNumber)) {
+				try {
+					const decrypted = encryptionService.decrypt(clientJson.phoneNumber);
+					clientJson.phoneNumber = decrypted || '[DECRYPTION_ERROR]';
+					logger.debug(`Manually decrypted phoneNumber in creation response for client ${newClient.id}`);
+				} catch (error) {
+					logger.error(`Failed to decrypt phoneNumber in creation response for client ${newClient.id}:`, error);
+					clientJson.phoneNumber = '[DECRYPTION_ERROR]';
+				}
+			}
+			
 			const response: any = {
-				...newClient.toJSON(),
+				...clientJson,
 			};
 
 			// Include warnings in response for realtor awareness
@@ -224,17 +357,90 @@ const clientController = {
 				return;
 			}
 
+			logger.info(`Fetching clients for realtor: ${req.user.userId}`);
+
 			const clients = await db.Client.findAll({
 				where: { realtorId: req.user.userId },
 				attributes: { exclude: ['realtorId'] },
 			});
 
-			res.json(clients);
-		} catch (error) {
-			console.error('Error fetching clients:', error);
-			res.status(500).json({
-				error: 'An error occurred while fetching clients',
+			logger.info(`Successfully fetched ${clients.length} clients for realtor: ${req.user.userId}`);
+			
+			// Enhanced: Convert to plain objects and ensure no encrypted data leaks
+			const clientsData = clients.map(client => {
+				try {
+					const clientJson = client.toJSON();
+					
+					// CRITICAL: Manual decryption fallback if afterFindHook failed
+					if (clientJson.fullName && clientController.isEncryptedValue(clientJson.fullName)) {
+						try {
+							const decrypted = encryptionService.decrypt(clientJson.fullName);
+							clientJson.fullName = decrypted || '[DECRYPTION_ERROR]';
+							logger.debug(`Manually decrypted fullName for client ${client.id} (afterFindHook failed)`);
+						} catch (error) {
+							logger.error(`Failed to decrypt fullName for client ${client.id}:`, error);
+							clientJson.fullName = '[DECRYPTION_ERROR]';
+						}
+					}
+					if (clientJson.phoneNumber && clientController.isEncryptedValue(clientJson.phoneNumber)) {
+						try {
+							const decrypted = encryptionService.decrypt(clientJson.phoneNumber);
+							clientJson.phoneNumber = decrypted || '[DECRYPTION_ERROR]';
+							logger.debug(`Manually decrypted phoneNumber for client ${client.id} (afterFindHook failed)`);
+						} catch (error) {
+							logger.error(`Failed to decrypt phoneNumber for client ${client.id}:`, error);
+							clientJson.phoneNumber = '[DECRYPTION_ERROR]';
+						}
+					}
+					
+					return clientJson;
+				} catch (error) {
+					logger.error(`Error serializing client ${client.id}:`, error);
+					// Return a safe version if serialization fails
+					return {
+						id: client.id,
+						email: client.email || '[ENCRYPTION_ERROR]',
+						fullName: client.fullName || '[ENCRYPTION_ERROR]',
+						clientType: client.clientType,
+						createdAt: client.createdAt
+					};
+				}
 			});
+			
+			res.json(clientsData);
+		} catch (error) {
+			logger.error('Error fetching clients:', error);
+			
+			// ENHANCED: Provide more specific error information
+			if (error instanceof Error) {
+				if (error.name === 'SequelizeConnectionError') {
+					res.status(503).json({
+						error: 'Database connection error - please try again',
+						code: 'DATABASE_CONNECTION_ERROR',
+					});
+				} else if (error.name === 'SequelizeTimeoutError') {
+					res.status(504).json({
+						error: 'Database query timeout - please try again',
+						code: 'DATABASE_TIMEOUT_ERROR',
+					});
+				} else if (error.name === 'SequelizeDatabaseError') {
+					logger.error('Database error during client fetch:', error.message);
+					res.status(500).json({
+						error: 'Database error occurred while fetching clients',
+						code: 'DATABASE_ERROR',
+					});
+				} else {
+					res.status(500).json({
+						error: 'An error occurred while fetching clients',
+						code: 'CLIENT_FETCH_FAILED',
+					});
+				}
+			} else {
+				res.status(500).json({
+					error: 'An unexpected error occurred while fetching clients',
+					code: 'UNKNOWN_ERROR',
+				});
+			}
 		}
 	},
 
@@ -351,7 +557,27 @@ const clientController = {
 				);
 			}
 
-			await client.update(updateData);
+			// Use transaction for client update to prevent partial updates
+			const transaction = await db.sequelize.transaction();
+			
+			try {
+				logger.info('Starting client update transaction');
+				
+				// Update client within transaction
+				await client.update(updateData, { transaction });
+				
+				// Commit transaction only if everything succeeds
+				await transaction.commit();
+				logger.info('Client update transaction committed successfully:', client.id);
+				
+			} catch (updateError) {
+				// Rollback transaction on any error
+				await transaction.rollback();
+				logger.error('Client update transaction rolled back due to error:', updateError);
+				
+				// Re-throw the error to be handled by the outer catch block
+				throw updateError;
+			}
 
 			// Fetch the updated client with all associations
 			const updatedClient = await db.Client.findOne({
