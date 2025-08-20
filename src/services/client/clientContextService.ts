@@ -10,6 +10,52 @@ import db from '../../models';
 import { Chat } from '../../models/chat.model';
 import { ClientDetails, ClientNote } from './types';
 import logger from '../../lib/logger';
+import encryptionService from '../encryptionService';
+
+/**
+ * Helper function to safely decrypt client data for AI processing
+ * Ensures no encrypted data is passed to AI tools
+ */
+function safeDecryptClientData(clientData: any): any {
+	// Decrypt client's encrypted fields
+	if (clientData.phoneNumber && encryptionService.isEncrypted(clientData.phoneNumber)) {
+		try {
+			const decrypted = encryptionService.decrypt(clientData.phoneNumber);
+			clientData.phoneNumber = decrypted || '[DECRYPTION_ERROR]';
+			logger.debug(`Decrypted client phoneNumber for AI processing`);
+		} catch (error) {
+			logger.error(`Failed to decrypt client phoneNumber for AI processing:`, error);
+			clientData.phoneNumber = '[DECRYPTION_ERROR]';
+		}
+	}
+	
+	if (clientData.fullName && encryptionService.isEncrypted(clientData.fullName)) {
+		try {
+			const decrypted = encryptionService.decrypt(clientData.fullName);
+			clientData.fullName = decrypted || '[DECRYPTION_ERROR]';
+			logger.debug(`Decrypted client fullName for AI processing`);
+		} catch (error) {
+			logger.error(`Failed to decrypt client fullName for AI processing:`, error);
+			clientData.fullName = '[DECRYPTION_ERROR]';
+		}
+	}
+	
+	// Decrypt realtor's encrypted fields if realtor exists
+	if (clientData.realtor) {
+		if (clientData.realtor.phoneNumber && encryptionService.isEncrypted(clientData.realtor.phoneNumber)) {
+			try {
+				const decrypted = encryptionService.decrypt(clientData.realtor.phoneNumber);
+				clientData.realtor.phoneNumber = decrypted || '[DECRYPTION_ERROR]';
+				logger.debug(`Decrypted realtor phoneNumber for AI processing`);
+			} catch (error) {
+				logger.error(`Failed to decrypt realtor phoneNumber for AI processing:`, error);
+				clientData.realtor.phoneNumber = '[DECRYPTION_ERROR]';
+			}
+		}
+	}
+	
+	return clientData;
+}
 
 /**
  * ClientContextService
@@ -101,10 +147,11 @@ class ClientContextService {
 				return null;
 			}
 
-			// Convert to plain object to manipulate
-			const clientData = client.toJSON() as ClientDetails;
+			// Convert to plain object and safely decrypt for AI processing
+			const rawClientData = client.toJSON() as ClientDetails;
+			const clientData = safeDecryptClientData(rawClientData);
 			logger.info(
-				`Successfully fetched client data for ${clientData.fullName} (${clientData.id})`,
+				`Successfully fetched and decrypted client data for ${clientData.fullName} (${clientData.id})`,
 			);
 
 			// Load additional relationships if not already loaded

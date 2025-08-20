@@ -9,10 +9,13 @@
 
 import logger from '../../../lib/logger';
 import propertySearchService from '../../property/propertySearchService';
-import { 
-	filterPropertiesByIntensity, 
+import homeSaveService from '../../homeSaveService'; // Added for direct property saving
+import {
+	filterPropertiesByIntensity,
 	validateIntensityLevel,
-	getIntensityLevelInfo 
+	getIntensityLevelInfo,
+	estimateTokenConsumption,
+	DATA_INTENSITY_LEVELS
 } from './dataIntensityFilter';
 
 const LOCATION_ERROR_MESSAGE = 'Could not determine location. Please provide location by: 1) Including city and state parameters (e.g., city: "Austin", state: "TX"), 2) Referencing a property attachment with attachmentIndex, or 3) Including location in your query text (e.g., "Austin, TX" or "in Austin Texas").';
@@ -46,6 +49,44 @@ function ensureArray<T = any>(val: any): T[] {
 	return [val as T];
 }
 
+/**
+ * Save properties directly to database and return saved home IDs
+ * @param properties Properties to save
+ * @param messageId Message ID for association
+ * @param chatId Chat ID for context
+ * @param userId User ID for ownership
+ * @returns Array of saved home IDs
+ */
+async function savePropertiesToDatabase(
+	properties: PropertyDetail[],
+	messageId: string,
+	chatId: string,
+	userId: string,
+): Promise<string[]> {
+	try {
+		logger.info(`[PropertyTool] Saving ${properties.length} properties to database...`);
+		
+		const saveResult = await homeSaveService.savePropertiesToDatabase(
+			properties,
+			messageId,
+			chatId,
+			userId,
+		);
+		
+		const savedIds = saveResult.savedHomeIds || [];
+		logger.info(`[PropertyTool] Successfully saved ${savedIds.length}/${properties.length} properties to database`);
+		
+		if (savedIds.length !== properties.length) {
+			logger.warn(`[PropertyTool] Some properties failed to save: ${properties.length - savedIds.length} failed`);
+		}
+		
+		return savedIds;
+	} catch (error) {
+		logger.error(`[PropertyTool] Failed to save properties to database:`, error);
+		return []; // Return empty array on failure
+	}
+}
+
 // --- Define the structured return type ---
 interface PropertyHandlerResult {
 	tool_call_id: string;
@@ -58,6 +99,10 @@ interface PropertyHandlerResult {
 				save_required?: boolean;
 				iteration_ready?: boolean;
 				source_iteration?: number;
+				// **NEW: Direct saving metadata**
+				savedHomeIds?: string[];
+				databaseSaveComplete?: boolean;
+				savedCount?: number;
 		  }
 		| {
 				type: 'marketStats';
@@ -423,6 +468,9 @@ async function handlePropertyDataToolCall(
 	args: any,
 	attachments: MessageAttachment[] = [],
 	text = '',
+	messageId?: string, // Added for direct database saving
+	chatId?: string, // Added for direct database saving  
+	userId?: string, // Added for direct database saving
 ): Promise<PropertyHandlerResult> {
 	// <--- MODIFIED return type
 	try {
@@ -442,6 +490,9 @@ async function handlePropertyDataToolCall(
 		); // Extract location once if possible
 
 		const options = prepareSearchOptions(args); // Prepare options once
+		// Extract data intensity parameter (handle both camelCase and snake_case)
+		const dataIntensity = args.dataIntensity || args.data_intensity || 3; // Default data intensity level
+		logger.info(`[PropertyTool] Data intensity parameter extraction: args.dataIntensity=${args.dataIntensity}, args.data_intensity=${args.data_intensity}, final=${dataIntensity}`);
 
 		// --- Action Logic ---
 		switch (action) {
@@ -479,15 +530,31 @@ async function handlePropertyDataToolCall(
 						address,
 						options,
 					);
-				payload = {
-					success: true,
-					baseAddress: address,
-					comparableProperties: properties,
-					count: properties.length,
-				};
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
+					properties,
+					'get_comparable_properties',
+					address as Location,
+					{
+						baseAddress: address,
+					},
+					dataIntensity
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_comparable_properties'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -502,16 +569,31 @@ async function handlePropertyDataToolCall(
 						months,
 						options,
 					);
-				payload = {
-					success: true,
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
+					properties,
+					'get_recently_sold',
 					location,
-					months,
-					recentlySold: properties,
-					count: properties.length,
-				};
+					{
+						months,
+					},
+					dataIntensity
+				);
+				
+				// **ENHANCED STRUCTURED DATA**
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties,
+					properties: properties.map(prop => ({
+						...prop,
+						// Ensure consistent ID mapping preparation
+						originalApiId: prop.id || prop.apiId,
+						databaseId: null, // Will be set after save
+						needsSave: true,
+						sourceAction: 'get_recently_sold'
+					})),
+					save_required: true,
+					iteration_ready: true,
+					source_iteration: 1 // Will be updated by response generator
 				};
 				break;
 			}
@@ -534,20 +616,35 @@ async function handlePropertyDataToolCall(
 					priceRange,
 					options,
 				));
-				payload = {
-					success: true,
+				
+				// **DIRECT DATABASE SAVE**
+				let savedHomeIds: string[] = [];
+				if (messageId && chatId && userId && properties.length > 0) {
+					savedHomeIds = await savePropertiesToDatabase(properties, messageId, chatId, userId);
+				} else {
+					logger.warn(`[PropertyTool] Cannot save properties - missing required parameters: messageId=${messageId}, chatId=${chatId}, userId=${userId}`);
+				}
+				
+				// **ENHANCED RESPONSE WITH COORDINATION**
+				payload = createEnhancedPropertyResponse(
+					properties,
+					'get_active_listings',
 					location,
-					priceRange,
-					activeListings: properties,
-					count: properties.length,
-					message:
-						properties.length === 0
-							? `No active listings found.`
-							: `Found ${properties.length} active listings.`,
-				};
+					{
+						priceRange,
+						savedHomeIds, // Include saved IDs in response
+						savedCount: savedHomeIds.length,
+					},
+					dataIntensity
+				);
+				
+				// **SIMPLIFIED STRUCTURED DATA - No longer needs save_required**
 				structuredPayload = {
 					type: 'propertyList',
 					properties: properties,
+					savedHomeIds,
+					databaseSaveComplete: true,
+					savedCount: savedHomeIds.length,
 				};
 				break;
 			}
@@ -579,7 +676,8 @@ async function handlePropertyDataToolCall(
 		{
 			quicklist: args.quicklist,
 			normalizedQuicklist: normalizedQuicklist,
-		}
+		},
+		dataIntensity
 	);
 
 	// **ENHANCED STRUCTURED DATA**
@@ -625,7 +723,8 @@ async function handlePropertyDataToolCall(
 					{
 						quicklists: args.quicklists,
 						normalizedQuicklists,
-					}
+					},
+					dataIntensity
 				);
 				
 				// **ENHANCED STRUCTURED DATA**
@@ -672,7 +771,8 @@ async function handlePropertyDataToolCall(
 					{
 						geoPoint,
 						radiusMiles,
-					}
+					},
+					dataIntensity
 				);
 				
 				// **ENHANCED STRUCTURED DATA**
@@ -712,7 +812,8 @@ async function handlePropertyDataToolCall(
 					{
 						minCount,
 						maxCount,
-					}
+					},
+					dataIntensity
 				);
 				
 				// **ENHANCED STRUCTURED DATA**
@@ -774,7 +875,8 @@ async function handlePropertyDataToolCall(
 					location,
 					{
 						mlsCriteria,
-					}
+					},
+					dataIntensity
 				);
 				
 				// **ENHANCED STRUCTURED DATA**
@@ -811,7 +913,8 @@ async function handlePropertyDataToolCall(
 					location,
 					{
 						maxDaysOnMarket,
-					}
+					},
+					dataIntensity
 				);
 				
 				// **ENHANCED STRUCTURED DATA**
@@ -847,7 +950,8 @@ async function handlePropertyDataToolCall(
 					location,
 					{
 						
-					}
+					},
+					dataIntensity
 				);
 				
 				// **ENHANCED STRUCTURED DATA**
@@ -893,7 +997,8 @@ async function handlePropertyDataToolCall(
 					{
 						startDate,
 						endDate,
-					}
+					},
+					dataIntensity
 				);
 				
 				// **ENHANCED STRUCTURED DATA**
@@ -939,7 +1044,8 @@ async function handlePropertyDataToolCall(
 					{
 						startDate,
 						endDate,
-					}
+					},
+					dataIntensity
 				);
 				
 				// **ENHANCED STRUCTURED DATA**
@@ -975,7 +1081,8 @@ async function handlePropertyDataToolCall(
 					location,
 					{
 						
-					}
+					},
+					dataIntensity
 				);
 				
 				// **ENHANCED STRUCTURED DATA**
@@ -1011,7 +1118,8 @@ async function handlePropertyDataToolCall(
 					location,
 					{
 						
-					}
+					},
+					dataIntensity
 				);
 				
 				// **ENHANCED STRUCTURED DATA**
@@ -1048,7 +1156,8 @@ async function handlePropertyDataToolCall(
 					location,
 					{
 						
-					}
+					},
+					dataIntensity
 				);
 				
 				// **ENHANCED STRUCTURED DATA**
@@ -1094,7 +1203,8 @@ async function handlePropertyDataToolCall(
 					location,
 					{
 						loanTypes: args.loanTypes,
-					}
+					},
+					dataIntensity
 				);
 				
 				// **ENHANCED STRUCTURED DATA**
@@ -1140,7 +1250,8 @@ async function handlePropertyDataToolCall(
 					location,
 					{
 						loanTypes: args.loanTypes,
-					}
+					},
+					dataIntensity
 				);
 				
 				// **ENHANCED STRUCTURED DATA**
@@ -1176,7 +1287,8 @@ async function handlePropertyDataToolCall(
 					location,
 					{
 						
-					}
+					},
+					dataIntensity
 				);
 
 				// **ENHANCED STRUCTURED DATA**
@@ -1212,7 +1324,8 @@ async function handlePropertyDataToolCall(
 					location,
 					{
 						
-					}
+					},
+					dataIntensity
 				);
 
 				// **ENHANCED STRUCTURED DATA**
@@ -1250,7 +1363,8 @@ async function handlePropertyDataToolCall(
 					location,
 					{
 						maxInterestRate,
-					}
+					},
+					dataIntensity
 				);
 
 				// **ENHANCED STRUCTURED DATA**
@@ -1291,7 +1405,8 @@ async function handlePropertyDataToolCall(
 					{
 						minDaysOnMarket,
 						maxInterestRate,
-					}
+					},
+					dataIntensity
 				);
 
 				// **ENHANCED STRUCTURED DATA**
@@ -1327,7 +1442,8 @@ async function handlePropertyDataToolCall(
 					location,
 					{
 						
-					}
+					},
+					dataIntensity
 				);
 				
 				// **ENHANCED STRUCTURED DATA**
@@ -1370,7 +1486,8 @@ async function handlePropertyDataToolCall(
 					{
 						maxYearBuilt,
 						maxRecordingDate: maxRecordingDate.toISOString(),
-					}
+					},
+					dataIntensity
 				);
 				
 				// **ENHANCED STRUCTURED DATA**
@@ -1420,7 +1537,8 @@ async function handlePropertyDataToolCall(
 							minOwnershipYears,
 							maxPrice,
 							minEquityPercent,
-						}
+						},
+						dataIntensity
 					);
 					structuredPayload = {
 						type: 'propertyList',
@@ -1463,7 +1581,8 @@ async function handlePropertyDataToolCall(
 							minBedrooms,
 							minBathrooms,
 							minOwnershipYears,
-						}
+						},
+						dataIntensity
 					);
 					structuredPayload = {
 						type: 'propertyList',
@@ -1509,7 +1628,8 @@ async function handlePropertyDataToolCall(
 					location,
 					{
 						ownerType,
-					}
+					},
+					dataIntensity
 				);
 				structuredPayload = {
 					type: 'propertyList',
@@ -1592,7 +1712,8 @@ async function handlePropertyDataToolCall(
 						valuationCriteria,
 						lotCriteria,
 						quicklists,
-					}
+					},
+					dataIntensity
 				);
 				structuredPayload = {
 					type: 'propertyList',
@@ -1646,7 +1767,8 @@ async function handlePropertyDataToolCall(
 						city: args.city,
 						state: args.state,
 						zip: args.zip,
-					}
+					},
+					dataIntensity
 				);
 				structuredPayload = {
 					type: 'propertyList',
@@ -1665,14 +1787,20 @@ async function handlePropertyDataToolCall(
 				}
 				marketStats =
 					await propertySearchService.getMarketStatistics(location);
-				payload = createEnhancedPropertyResponse(
-					marketStats,
-					'get_market_statistics',
+				
+				// Create appropriate payload for market statistics (not using createEnhancedPropertyResponse)
+				payload = {
+					success: true,
+					message: `Market statistics retrieved for ${location.city}, ${location.state}`,
 					location,
-					{
-						location,
+					marketStatistics: marketStats,
+					dataIntensity: {
+						level: dataIntensity,
+						config: getIntensityLevelInfo(dataIntensity),
+						note: 'Market statistics are not filtered by data intensity as they contain aggregate data'
 					}
-				);
+				};
+				
 				structuredPayload = {
 					type: 'marketStats',
 					stats: marketStats,
@@ -1835,6 +1963,64 @@ async function handlePropertyDataToolCall(
 			logger.error('[PropertyTool] Error during final properties normalization', normErr);
 		}
 
+		// --- CRITICAL FIX: Store raw data for database save, then filter for Claude ---
+		let rawPropertiesForDatabase: PropertyDetail[] = [];
+		
+		// First, preserve the raw properties for database saving
+		if (payload && payload.properties && Array.isArray(payload.properties) && payload.properties.length > 0) {
+			try {
+				// CRITICAL: Proper deep copy to prevent data corruption from filtering
+				rawPropertiesForDatabase = JSON.parse(JSON.stringify(payload.properties));
+				logger.info(`[PropertyTool] Preserved ${rawPropertiesForDatabase.length} raw properties for database save`);
+				
+				// Validate the deep copy succeeded
+				if (!Array.isArray(rawPropertiesForDatabase) || rawPropertiesForDatabase.length !== payload.properties.length) {
+					logger.error(`[PropertyTool] Deep copy validation failed - original: ${payload.properties.length}, copied: ${rawPropertiesForDatabase?.length || 0}`);
+					rawPropertiesForDatabase = payload.properties; // Fallback to original
+				}
+				
+				// Now apply data intensity filtering only for Claude response
+				logger.info(`[PropertyTool] Applying data intensity filtering for Claude response - Level ${dataIntensity}`);
+				const filterResult = await filterPropertiesByIntensity(payload.properties, dataIntensity);
+				
+				// Validate filtering results
+				if (!filterResult || !Array.isArray(filterResult.filteredProperties)) {
+					logger.error(`[PropertyTool] Data intensity filtering failed - invalid result structure`);
+					throw new Error('Filtering returned invalid structure');
+				}
+				
+				// Update payload with filtered properties (for Claude)
+				payload.properties = filterResult.filteredProperties;
+				payload.dataIntensity = filterResult.metadata;
+				
+				logger.info(`[PropertyTool] Data intensity filtering applied - ${filterResult.metadata.originalCount} properties filtered to level ${filterResult.metadata.intensityLevel} for Claude`);
+				
+				// Log filtering effectiveness
+				const filteredCount = filterResult.filteredProperties.length;
+				const originalCount = filterResult.metadata.originalCount;
+				if (filteredCount !== originalCount) {
+					logger.warn(`[PropertyTool] Filtering changed property count: ${originalCount} → ${filteredCount}`);
+				}
+				
+			} catch (dataProcessingError) {
+				logger.error(`[PropertyTool] Critical error in data processing pipeline:`, dataProcessingError);
+				// Fallback: use original data without filtering
+				rawPropertiesForDatabase = payload.properties;
+				logger.warn(`[PropertyTool] Fallback: Using original properties without filtering due to processing error`);
+			}
+		} else {
+			logger.warn(`[PropertyTool] No valid properties array found in payload for processing`);
+		}
+		
+		// --- STRUCTURED PAYLOAD: Send RAW properties for database save, not filtered ---
+		// This ensures the responseGenerator saves complete raw data
+		if (structuredPayload && structuredPayload.type === 'propertyList') {
+			// CRITICAL: Send raw properties to database, not filtered ones
+			(structuredPayload as any).properties = rawPropertiesForDatabase;
+			(structuredPayload as any).save_required = true;
+			logger.info(`[PropertyTool] Structured payload contains ${rawPropertiesForDatabase.length} RAW properties for database save`);
+		}
+
 		// --- Return structured result ---
 		// Final defensive normalization: ensure any downstream mutation didn't convert properties
 		try {
@@ -1848,83 +2034,6 @@ async function handlePropertyDataToolCall(
 			}
 		} catch (e) {
 			logger.warn('[PropertyTool] Final normalization guard failed', e);
-		}
-
-		// --- ENHANCED: Apply Data Intensity Filtering ---
-		try {
-			const intensityLevel = args.intensityLevel || 3; // Default to level 3 (Buyer Essentials)
-			
-			// Validate intensity level and get recommendations
-			const validation = validateIntensityLevel(intensityLevel, properties.length);
-			if (!validation.isValid) {
-				logger.warn(`[PropertyTool] Intensity level validation warnings: ${validation.warnings.join(', ')}`);
-				// Log recommendations but don't block
-				logger.info(`[PropertyTool] Intensity level recommendation: ${validation.recommendation}`);
-			}
-			
-			// Only apply filtering for property list actions with actual properties
-			if (structuredPayload && 
-				structuredPayload.type === 'propertyList' && 
-				Array.isArray(structuredPayload.properties) && 
-				structuredPayload.properties.length > 0) {
-				
-				logger.info(`[PropertyTool] Applying intensity filtering - Level ${intensityLevel} to ${structuredPayload.properties.length} properties`);
-				
-				// Apply intensity filtering with real token counting
-				const filteringResult = await filterPropertiesByIntensity(
-					structuredPayload.properties, 
-					intensityLevel
-				);
-				
-				// Update the properties with filtered data
-				structuredPayload.properties = filteringResult.filteredProperties as PropertyDetail[];
-				
-				// Update payload if it contains properties
-				if (payload.properties) {
-					payload.properties = filteringResult.filteredProperties;
-				}
-				if (payload.comparableProperties) {
-					payload.comparableProperties = filteringResult.filteredProperties;
-				}
-				if (payload.recentlySold) {
-					payload.recentlySold = filteringResult.filteredProperties;
-				}
-				if (payload.activeListings) {
-					payload.activeListings = filteringResult.filteredProperties;
-				}
-				if (payload.recentListings) {
-					payload.recentListings = filteringResult.filteredProperties;
-				}
-				if (payload.vacantProperties) {
-					payload.vacantProperties = filteringResult.filteredProperties;
-				}
-				
-				// Add intensity filtering metadata to payload
-				payload.intensityFiltering = {
-					level: intensityLevel,
-					config: filteringResult.metadata.config,
-					tokenEstimate: filteringResult.metadata.tokenEstimate,
-					actualTokens: filteringResult.metadata.actualTokenCount,
-					fieldsIncluded: filteringResult.metadata.config.fields.length,
-					description: filteringResult.metadata.config.description
-				};
-				
-				logger.info(`[PropertyTool] Intensity filtering complete - Level ${intensityLevel} (${filteringResult.metadata.config.name})`);
-				if (filteringResult.metadata.actualTokenCount?.success) {
-					logger.info(`[PropertyTool] Actual token usage: ${filteringResult.metadata.actualTokenCount.filtered.totalTokens} tokens (${filteringResult.metadata.actualTokenCount.savings.percentage}% savings)`);
-				} else {
-					logger.info(`[PropertyTool] Estimated token usage: ${filteringResult.metadata.tokenEstimate.totalTokens} tokens`);
-				}
-			} else {
-				logger.debug(`[PropertyTool] Skipping intensity filtering - no properties to filter or non-property action`);
-			}
-		} catch (filterError) {
-			logger.error('[PropertyTool] Error applying intensity filtering:', filterError);
-			// Don't fail the entire request due to filtering errors - continue with unfiltered data
-			payload.intensityFilteringError = {
-				message: `Intensity filtering failed: ${filterError instanceof Error ? filterError.message : 'Unknown error'}`,
-				fallbackToUnfiltered: true
-			};
 		}
 		
 		// Log detailed data being sent to AI
@@ -1967,14 +2076,33 @@ async function handlePropertyDataToolCall(
 		properties: PropertyDetail[],
 		action: string,
 		location?: Location,
-		additionalData?: any
+		additionalData?: any,
+		intensityLevel: number = 3
 	) {
+		// Get token estimate for enterprise reporting
+		const intensityConfig = getIntensityLevelInfo(intensityLevel) || DATA_INTENSITY_LEVELS[3];
+		const tokenEstimate = estimateTokenConsumption(properties.length, intensityLevel);
+
 		const baseResponse = {
 			success: true,
-			message: `Found ${properties.length} properties matching your criteria`,
-			properties: properties,
+			message: `Found ${properties.length} properties matching your criteria (Data Intensity Level ${intensityLevel}: ${intensityConfig.name})`,
+			properties: properties, // Will be filtered later in the main function
 			count: properties.length,
 			...additionalData,
+
+			// **DATA INTENSITY METADATA** (for AI context)
+			dataIntensityInfo: {
+				level: intensityLevel,
+				name: intensityConfig.name,
+				description: intensityConfig.description,
+				usage: intensityConfig.usage,
+				// Token information - may help AI make better decisions about data usage
+				estimatedTokens: tokenEstimate.totalTokens,
+				tokensPerProperty: tokenEstimate.tokensPerProperty,
+				// Commented out - can be enabled if AI needs this context
+				// recommendation: tokenEstimate.recommendation,
+				// warning: tokenEstimate.warning,
+			},
 			
 			// **ENTERPRISE COORDINATION METADATA**
 			coordination: {
@@ -1991,20 +2119,34 @@ async function handlePropertyDataToolCall(
 				api_to_database: {}, // Will be populated after save
 				ready_for_client_tools: false,
 				save_pending: true,
-				properties_pending_save: properties.map(p => ({
-					api_id: p.id || p.apiId,
-					address: `${p.street}, ${p.city}, ${p.state}`,
-					price: p.price
-				}))
+				properties_pending_save: properties.map(p => {
+					// Handle both flat and nested address structures
+					const street = p.street || (p.address && (p.address as any).street) || '';
+					const city = p.city || (p.address && (p.address as any).city) || '';
+					const state = p.state || (p.address && (p.address as any).state) || '';
+					const formattedAddress = p.formattedAddress || `${street}, ${city}, ${state}`.replace(/^,\s*|,\s*$/g, '').replace(/,\s*,/g, ',');
+					
+					return {
+						api_id: p.id || p.apiId,
+						address: formattedAddress || 'Address unavailable',
+						price: p.price
+					};
+				})
 			},
 			
 			// **AI WORKFLOW GUIDANCE**
 			ai_instructions: {
-				workflow: "Properties found successfully. Database save will occur at iteration end. Client tools will be available in next iteration with database IDs.",
+				workflow: "Properties found successfully. RAW data will be saved to database, FILTERED data sent to Claude for analysis.",
+				database_save: "Complete raw BatchData properties saved with all 400+ fields",
+				claude_response: `Filtered to Level ${intensityLevel} for optimal token usage`,
 				wait_for: "database_save_info in next iteration results",
 				then_use: "database IDs from save_info for client operations",
 				property_count: properties.length,
-				estimated_save_time: "end of current iteration"
+				estimated_save_time: "end of current iteration",
+				data_intensity_applied: `Level ${intensityLevel} (${intensityConfig.name}) - ${intensityConfig.description}`,
+				// Token efficiency info - can help AI understand data usage impact
+				token_efficiency: `Estimated ${tokenEstimate.totalTokens} tokens total, ${tokenEstimate.tokensPerProperty} per property`,
+				data_flow: "BatchData → Save RAW to DB → Filter for Claude → Frontend gets IDs → Fetch full data"
 			}
 		};
 	

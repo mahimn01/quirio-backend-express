@@ -168,19 +168,33 @@ const homeController = {
 	async getHome(req: Request, res: Response): Promise<void> {
 		try {
 			const homeId = req.params.homeId;
+			logger.info(`[HomeController] Looking up home with ID: ${homeId}`);
 
-			if (!uuidValidate(homeId)) {
-				res.status(400).json({ error: 'Invalid home ID format' });
+			// Try both UUID (primary key) and apiId (API hash) lookups
+			let home = null;
+			
+			if (uuidValidate(homeId)) {
+				// First try: UUID primary key lookup
+				logger.info(`[HomeController] Attempting UUID primary key lookup for: ${homeId}`);
+				home = await Home.findByPk(homeId);
+			} else if (/^[a-f0-9]{32}$/i.test(homeId)) {
+				// Second try: API ID lookup (32-char hex string)
+				logger.info(`[HomeController] Attempting apiId lookup for: ${homeId}`);
+				home = await Home.findOne({
+					where: { apiId: homeId }
+				});
+			} else {
+				res.status(400).json({ error: 'Invalid home ID format. Must be UUID or 32-character hex string.' });
 				return;
 			}
 
-			const home = await Home.findByPk(homeId);
-
 			if (!home) {
+				logger.warn(`[HomeController] Home not found for ID: ${homeId}`);
 				res.status(404).json({ error: 'Home not found' });
 				return;
 			}
 
+			logger.info(`[HomeController] Home found successfully: ${home.id} (apiId: ${home.apiId})`);
 			res.json({
 				success: true,
 				data: home,
@@ -611,63 +625,71 @@ const homeController = {
 	},
 
 	/**
-	 * Get multiple homes by IDs
+	 * Get multiple homes by IDs (supports both UUIDs and apiIds)
 	 * POST /api/v1/homes/batch
 	 */
 	async getHomesByIds(req: Request, res: Response): Promise<void> {
 		try {
 			const { homeIds } = req.body;
+			logger.info(`[HomeController] Batch request for ${homeIds?.length} homes:`, homeIds);
 
 			if (!Array.isArray(homeIds) || homeIds.length === 0) {
 				res.status(400).json({ error: 'homeIds must be a non-empty array' });
 				return;
 			}
 
-			// Separate UUID database IDs from external API IDs
-			const uuidIds: string[] = [];
-			const apiIds: string[] = [];
-			
-			for (const homeId of homeIds) {
-				if (uuidValidate(homeId)) {
-					uuidIds.push(homeId);
-				} else if (typeof homeId === 'string' && homeId.length > 0) {
-					apiIds.push(homeId);
-					logger.info(`Will lookup external API ID: ${homeId}`);
-				}
-			}
-			
-			logger.info(`Batch request: ${uuidIds.length} UUID IDs, ${apiIds.length} API IDs`);
-
 			if (homeIds.length > 100) {
 				res.status(400).json({ error: 'Maximum 100 homes can be requested at once' });
 				return;
 			}
 
-			// Fetch homes by both UUID database IDs and external API IDs
-			const homes: any[] = [];
-			
-			// First, get homes by UUID database IDs
-			if (uuidIds.length > 0) {
-				const uuidHomes = await homeSaveService.getHomesByIds(uuidIds);
-				homes.push(...uuidHomes);
-				logger.info(`Found ${uuidHomes.length}/${uuidIds.length} homes by UUID`);
+			// Separate UUIDs from apiIds
+			const uuidIds: string[] = [];
+			const apiIds: string[] = [];
+			const invalidIds: string[] = [];
+
+			for (const homeId of homeIds) {
+				if (uuidValidate(homeId)) {
+					uuidIds.push(homeId);
+				} else if (/^[a-f0-9]{32}$/i.test(homeId)) {
+					apiIds.push(homeId);
+				} else {
+					invalidIds.push(homeId);
+				}
 			}
-			
-			// Then, get homes by external API IDs
-			if (apiIds.length > 0) {
-				const apiHomes = await homeSaveService.getHomesByApiIds(apiIds);
-				homes.push(...apiHomes);
-				logger.info(`Found ${apiHomes.length}/${apiIds.length} homes by API ID`);
+
+			if (invalidIds.length > 0) {
+				res.status(400).json({ 
+					error: `Invalid home ID formats: ${invalidIds.join(', ')}. Must be UUIDs or 32-character hex strings.` 
+				});
+				return;
 			}
+
+			logger.info(`[HomeController] Batch lookup: ${uuidIds.length} UUIDs, ${apiIds.length} apiIds`);
+
+			// Fetch homes by both methods
+			const homesByUuid = uuidIds.length > 0 ? await Home.findAll({
+				where: { id: uuidIds }
+			}) : [];
+
+			const homesByApiId = apiIds.length > 0 ? await Home.findAll({
+				where: { apiId: apiIds }
+			}) : [];
+
+			const allHomes = [...homesByUuid, ...homesByApiId];
+
+			logger.info(`[HomeController] Batch result: Found ${allHomes.length}/${homeIds.length} homes`);
 
 			res.json({
 				success: true,
 				data: {
-					homes,
+					homes: allHomes,
 					requestedCount: homeIds.length,
-					uuidCount: uuidIds.length,
-					apiIdCount: apiIds.length,
-					foundCount: homes.length,
+					foundCount: allHomes.length,
+					breakdown: {
+						foundByUuid: homesByUuid.length,
+						foundByApiId: homesByApiId.length,
+					}
 				},
 			});
 

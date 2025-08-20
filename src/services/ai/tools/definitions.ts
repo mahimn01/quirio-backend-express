@@ -687,13 +687,13 @@ export const PROPERTY_DATA_TOOL = {
 					additionalProperties: true,
 				},
 
-				// Data intensity filtering parameter - NEW FEATURE
-				intensityLevel: {
-					type: 'number',
-					description: 'Data intensity level (1-10) controls how much property detail is returned to optimize token usage and performance. Level 1 (Basic Info): Essential identification only, 75 tokens/property, best for bulk searches (20+ homes). Level 2 (Essential Details): Basic + building fundamentals, 150 tokens/property, for large lists (10-15 homes). Level 3 (Buyer Essentials): DEFAULT RECOMMENDED, includes condition and financials, 300 tokens/property, for standard analysis (5-10 homes). Level 4 (Investment Basics): Investment fundamentals, 500 tokens/property, for investment analysis (3-5 homes). Level 5-10: Progressive detail increase up to complete dataset. Choose lower levels for bulk operations, higher levels for detailed analysis. Default: 3.',
+				// Data Intensity Control - Enterprise Token Management System
+				data_intensity: {
+					type: 'integer',
 					minimum: 1,
 					maximum: 10,
 					default: 3,
+					description: 'ENTERPRISE DATA INTENSITY CONTROL: Controls response size and detail level to manage token consumption and context limits. CRITICAL for preventing "Context limit hit" errors when processing multiple properties. TOKEN ESTIMATES: Level 1 (~50 tokens/property): Basic address, price, beds/baths only. Level 2 (~100 tokens): + building details, listing status. Level 3 (~200 tokens): + condition, taxes, schools - RECOMMENDED DEFAULT. Level 4 (~400 tokens): + investment basics, ownership flags. Level 5 (~500 tokens): + market analysis, equity data. Level 6 (~750 tokens): + demographics, features. Level 7 (~1000 tokens): + due diligence data, legal details. Level 8 (~1500 tokens): + professional analysis, foreclosure data. Level 9 (~2000 tokens): + comprehensive historical data. Level 10 (~2500+ tokens): Complete dataset with all 400+ fields. USAGE: Use Level 1-3 for bulk property searches (10+ homes), Level 4-6 for detailed analysis (3-5 homes), Level 7-10 for individual property deep dives. Higher levels include ALL data from lower levels plus additional fields.'
 				},
 
 				// Search options and configurations

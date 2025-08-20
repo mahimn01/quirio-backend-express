@@ -41,20 +41,21 @@ export const DATA_INTENSITY_LEVELS: Record<number, DataIntensityConfig> = {
 		fields: [
 			// Essential ID fields (MUST be preserved for frontend functionality)
 			'id', 'apiId', '_id', 'ids',
-			// Basic address info (flat structure - choose flat over address object to avoid conflicts)
-			'street', 'city', 'state', 'zipCode', 'formattedAddress',
-			// Essential coordinates for map display
-			'latitude', 'longitude',
-			// Core property data for display
-			'price', 'estimatedValue', 'bedrooms', 'bathrooms', 'propertyType', 'squareFootage',
+			// FIXED: Address info from raw API nested structure
+			'address.street', 'address.city', 'address.state', 'address.zip', 'address.zipPlus4',
+			'address.latitude', 'address.longitude', 'address.county',
+			// Core property data from multiple possible locations in raw API
+			'mls.price', 'listing.price', 'valuation.estimatedValue',
+			'mls.bedroomCount', 'building.bedroomCount', 
+			'mls.bathroomCount', 'building.bathroomCount',
+			'mls.propertyType', 'building.style',
+			'mls.livingArea', 'building.livingAreaSquareFeet',
 			// Essential building data (specific nested fields only)
-			'building.livingAreaSquareFeet', 'building.yearBuilt', 'building.bedrooms', 'building.bathroomCount',
+			'building.yearBuilt', 'mls.yearBuilt',
 			// Essential general data (specific nested fields only)
 			'general.propertyTypeCategory', 'general.propertyTypeDetail',
-			// Essential valuation data (specific nested fields only)
-			'valuation.estimatedValue',
-			// Essential listing data
-			'isActiveListing', 'listingDate', 'daysOnMarket', 'mlsStatus',
+			// Essential listing data from MLS
+			'mls.status', 'mls.daysOnMarket', 'mls.originalListingDate',
 			// Data source tracking (essential for debugging)
 			'dataSource', 'lastUpdated', 'confidenceScore'
 		],
@@ -67,10 +68,12 @@ export const DATA_INTENSITY_LEVELS: Record<number, DataIntensityConfig> = {
 		estimatedTokens: 150,
 		fields: [
 			// Level 2 NEW fields only (level 1 inherited automatically via cumulative function)
-			'yearBuilt', 'lotSizeSquareFeet', 'lotSizeAcres',
-			'originalListingDate', 'county', 'zipPlus4',
-			'priceRangeMin', 'priceRangeMax', 'fullBathrooms', 'partialBathrooms',
-			'propertySubtype', 'effectiveYearBuilt', 'stories', 'roomCount'
+			'lot.lotSizeSquareFeet', 'lot.lotSizeAcres', 'mls.lotSizeSquareFeet',
+			'mls.fullBathroomCount', 'mls.halfBathroomCount',
+			'building.effectiveYearBuilt', 'building.storyCount',
+			'mls.maxListPrice', 'mls.minListPrice',
+			'valuation.priceRangeMin', 'valuation.priceRangeMax',
+			'mls.soldPrice', 'mls.soldDate'
 		],
 		usage: 'Large property lists (10-15 homes), quick comparisons'
 	},

@@ -25,6 +25,12 @@ const accessTokenOptions: SignOptions = {
 };
 
 const userController = {
+	/**
+	 * Helper method to detect encrypted values using the proper encryption service logic
+	 */
+	isEncryptedValue(value: string): boolean {
+		return encryptionService.isEncrypted(value);
+	},
 	// Register a new user with enhanced validation
 	async register(
 		req: Request,
@@ -205,14 +211,28 @@ const userController = {
 				// Note: We're not failing the registration if email fails
 			}
 
-			// Step 7: Prepare response with validation warnings if any
+			// Step 7: Prepare response with validation warnings if any - ENSURE NO ENCRYPTED DATA
+			const userJson = user.toJSON();
+			
+			// CRITICAL: Manual decryption for registration response (afterFindHook doesn't run on create)
+			if (userJson.phoneNumber && userController.isEncryptedValue(userJson.phoneNumber)) {
+				try {
+					const decrypted = encryptionService.decrypt(userJson.phoneNumber);
+					userJson.phoneNumber = decrypted || '[DECRYPTION_ERROR]';
+					logger.debug(`Manually decrypted phoneNumber in registration response for user ${user.id}`);
+				} catch (error) {
+					logger.error(`Failed to decrypt phoneNumber in registration response for user ${user.id}:`, error);
+					userJson.phoneNumber = '[DECRYPTION_ERROR]';
+				}
+			}
+			
 			const response: any = {
 				message: 'User registered successfully',
 				user: {
-					id: user.id,
-					fullName: user.fullName,
-					email: user.email,
-					phoneNumber: user.phoneNumber, // Formatted phone number
+					id: userJson.id,
+					fullName: userJson.fullName,
+					email: userJson.email,
+					phoneNumber: userJson.phoneNumber, // Decrypted phone number
 				},
 				token,
 			};
@@ -449,7 +469,23 @@ const userController = {
 				res.status(404).json({ error: 'User not found' });
 				return;
 			}
-			res.json(user);
+			
+			// CRITICAL: Ensure no encrypted data is sent back to frontend
+			const userJson = user.toJSON();
+			
+			// Manual decryption fallback if afterFindHook failed
+			if (userJson.phoneNumber && userController.isEncryptedValue(userJson.phoneNumber)) {
+				try {
+					const decrypted = encryptionService.decrypt(userJson.phoneNumber);
+					userJson.phoneNumber = decrypted || '[DECRYPTION_ERROR]';
+					logger.debug(`Manually decrypted phoneNumber in getProfile for user ${user.id}`);
+				} catch (error) {
+					logger.error(`Failed to decrypt phoneNumber in getProfile for user ${user.id}:`, error);
+					userJson.phoneNumber = '[DECRYPTION_ERROR]';
+				}
+			}
+			
+			res.json(userJson);
 		} catch (error) {
 			next(error);
 		}
@@ -501,16 +537,31 @@ const userController = {
 				agencyAffiliation,
 			});
 
-			// Prepare response with warnings if any
+			// CRITICAL: Ensure no encrypted data is sent back to frontend
+			const userJson = user.toJSON();
+			
+			// Manual decryption for update response (afterFindHook might not work consistently on updates)
+			if (userJson.phoneNumber && userController.isEncryptedValue(userJson.phoneNumber)) {
+				try {
+					const decrypted = encryptionService.decrypt(userJson.phoneNumber);
+					userJson.phoneNumber = decrypted || '[DECRYPTION_ERROR]';
+					logger.debug(`Manually decrypted phoneNumber in update response for user ${user.id}`);
+				} catch (error) {
+					logger.error(`Failed to decrypt phoneNumber in update response for user ${user.id}:`, error);
+					userJson.phoneNumber = '[DECRYPTION_ERROR]';
+				}
+			}
+
+			// Prepare response with warnings if any - using decrypted data
 			const response: any = {
 				message: 'Profile updated successfully',
 				user: {
-					id: user.id,
-					fullName: user.fullName,
-					email: user.email,
-					phoneNumber: user.phoneNumber,
-					licenseNumber: user.licenseNumber,
-					agencyAffiliation: user.agencyAffiliation,
+					id: userJson.id,
+					fullName: userJson.fullName,
+					email: userJson.email,
+					phoneNumber: userJson.phoneNumber, // Now guaranteed to be decrypted
+					licenseNumber: userJson.licenseNumber,
+					agencyAffiliation: userJson.agencyAffiliation,
 				},
 			};
 

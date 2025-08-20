@@ -8,6 +8,40 @@ import { Op } from 'sequelize';
 import logger from '../../../lib/logger';
 import db from '../../../models';
 import { ToolResult } from '../types';
+import encryptionService from '../../encryptionService';
+
+/**
+ * Helper function to safely decrypt client data for AI processing
+ * Ensures no encrypted data is passed to AI tools
+ */
+function safeDecryptClientData(client: any): any {
+	const clientData = client.toJSON();
+	
+	// Decrypt encrypted fields for AI processing
+	if (clientData.phoneNumber && encryptionService.isEncrypted(clientData.phoneNumber)) {
+		try {
+			const decrypted = encryptionService.decrypt(clientData.phoneNumber);
+			clientData.phoneNumber = decrypted || '[DECRYPTION_ERROR]';
+			logger.debug(`Decrypted phoneNumber for AI processing for client ${client.id}`);
+		} catch (error) {
+			logger.error(`Failed to decrypt phoneNumber for AI processing for client ${client.id}:`, error);
+			clientData.phoneNumber = '[DECRYPTION_ERROR]';
+		}
+	}
+	
+	if (clientData.fullName && encryptionService.isEncrypted(clientData.fullName)) {
+		try {
+			const decrypted = encryptionService.decrypt(clientData.fullName);
+			clientData.fullName = decrypted || '[DECRYPTION_ERROR]';
+			logger.debug(`Decrypted fullName for AI processing for client ${client.id}`);
+		} catch (error) {
+			logger.error(`Failed to decrypt fullName for AI processing for client ${client.id}:`, error);
+			clientData.fullName = '[DECRYPTION_ERROR]';
+		}
+	}
+	
+	return clientData;
+}
 
 /**
  * Process client information tool calls with batch operation support
@@ -236,8 +270,9 @@ async function getClientDetails(
 			],
 		});
 
-		const clientData = client.toJSON();
-		logger.info(`Retrieved client details for client ${client.id}`);
+		// CRITICAL: Use safe decryption for AI processing
+		const clientData = safeDecryptClientData(client);
+		logger.info(`Retrieved client details for client ${client.id} (data decrypted for AI)`);
 
 		return {
 			tool_call_id: toolCallId,

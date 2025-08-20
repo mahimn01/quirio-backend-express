@@ -144,7 +144,7 @@ export class responseGeneratorService {
 		threadId = '',
 		intentData?: IntentClassification,
 		clientDetails?: ClientDetails | null,
-		messageId?: string,
+		messageId?: string, // CRITICAL: Must be provided for property saves to work
 		knowledgeResult?: KnowledgeResult,
 		homeResult?: HomeResult,
 		requestId?: string, // Accept requestId parameter for stream tracking
@@ -152,8 +152,13 @@ export class responseGeneratorService {
 	): Promise<ThreadResponse> {
 		const finalRequestId = requestId || uuidv4().substring(0, 8); // Use provided requestId or generate new one
 		const startTime = Date.now();
+		
+		// DEBUG: Log messageId parameter to trace the issue
 		logger.info(
 			`[${finalRequestId}] Generating enhanced Claude response with extended thinking - ${new Date().toISOString()}`,
+		);
+		logger.info(
+			`[${finalRequestId}] DEBUG: messageId parameter: ${messageId} (type: ${typeof messageId})`,
 		);
 
 		// CANCELLATION SUPPORT: Track this request
@@ -719,6 +724,8 @@ Note: ${attachments.length} file(s) attached to this message. Use attached files
 						userQuery,
 						streamingCallbacks, // Pass base callbacks for potential tool-specific streaming
 						userId, // Pass userId for tool authentication
+						messageId, // Pass messageId for property saving
+						chatId, // Pass chatId for property saving
 					);
 
 					// Accumulate results
@@ -745,104 +752,40 @@ Note: ${attachments.length} file(s) attached to this message. Use attached files
 							logger.warn(`[${requestId}] Tool feedback collection failed`, toolFeedbackErr);
 						}
 
-					// **ENTERPRISE FIX: ITERATION-LEVEL PROPERTY PERSISTENCE**
-					// Save properties immediately after each iteration that produces them
-					// **ENTERPRISE: ITERATION-LEVEL PROPERTY PERSISTENCE WITH TOOL RESULT ENHANCEMENT**
+					// **PROPERTIES NOW SAVED DIRECTLY IN TOOL HANDLER**
 					let savedHomeIdsThisIteration: string[] = [];
 
 					if (
 						structuredResults?.properties &&
 						structuredResults.properties.length > 0
 					) {
-						try {
+						logger.info(
+							`[${requestId}] Iteration ${toolChainIteration}: Found ${structuredResults.properties.length} properties`,
+						);
+
+						// Properties are now saved directly in the tool handler
+						// Extract saved IDs from structured results
+						if (structuredResults.savedHomeIds && Array.isArray(structuredResults.savedHomeIds)) {
+							savedHomeIdsThisIteration = structuredResults.savedHomeIds;
 							logger.info(
-								`[${requestId}] Iteration ${toolChainIteration}: Saving ${structuredResults.properties.length} properties to database...`,
+								`[${requestId}] Iteration ${toolChainIteration}: Tool handler saved ${savedHomeIdsThisIteration.length} properties to database`,
 							);
-
-							const saveResult =
-								await homeSaveService.savePropertiesToDatabase(
-									structuredResults.properties,
-									messageId!,
-									chatId,
-									(streamingCallbacks as any)?.userId ||
-										messageId!.split('-')[0],
-								);
-
-							savedHomeIdsThisIteration = saveResult.savedHomeIds;
-							// **MISSING: Accumulate IDs during iterations**
-							allSavedHomeIds.push(...savedHomeIdsThisIteration);
-							allSavedHomeIds = [...new Set(allSavedHomeIds)]; // Remove duplicates
-
-							logger.info(
-								`[${requestId}] Iteration ${toolChainIteration}: Successfully saved ${savedHomeIdsThisIteration.length} properties`,
+						} else {
+							// Fallback: track API IDs if no saved IDs provided
+							savedHomeIdsThisIteration = structuredResults.properties
+								.map(prop => prop.id || prop.apiId || prop._id)
+								.filter(Boolean);
+							logger.warn(
+								`[${requestId}] Iteration ${toolChainIteration}: No savedHomeIds from tool handler, using API IDs: ${savedHomeIdsThisIteration.length}`,
 							);
-
-							// **CRITICAL: Get saved homes with database UUIDs**
-							const savedHomes =
-								await homeSaveService.getHomesByIds(
-									savedHomeIdsThisIteration,
-								);
-
-							// **ENTERPRISE ENHANCEMENT: Update tool results with save information**
-							if (
-								savedHomeIdsThisIteration.length > 0 &&
-								toolResults.length > 0
-							) {
-								const enhancedResults =
-									this.enhancePropertyToolResultsWithSaveInfo(
-										toolResults,
-										savedHomeIdsThisIteration,
-										savedHomes,
-										toolChainIteration,
-									);
-
-								// Replace the original tool results with enhanced versions
-								// This ensures the next iteration gets the correct database IDs
-								allToolResults.splice(
-									-toolResults.length,
-									toolResults.length,
-									...enhancedResults,
-								);
-
-								logger.info(
-									`[${requestId}] Enhanced ${enhancedResults.length} tool results with database save info`,
-								);
-							}
-
-							// **Update aggregated properties with database UUIDs**
-							for (const savedHome of savedHomes) {
-								const originalIndex =
-									aggregatedProperties.findIndex(
-										(prop) =>
-											prop.id === savedHome.apiId ||
-											prop.apiId === savedHome.apiId ||
-											(prop.street === savedHome.street &&
-												prop.city === savedHome.city),
-									);
-								if (originalIndex >= 0) {
-									// Replace with the saved version that has the database UUID
-									aggregatedProperties[originalIndex] = {
-										...savedHome.toJSON(),
-										id: savedHome.id, // Ensure we use the database UUID
-									} as unknown as PropertyDetail;
-								} else {
-									// Add if not found (shouldn't happen, but defensive)
-									aggregatedProperties.push(
-										savedHome.toJSON() as unknown as PropertyDetail,
-									);
-								}
-							}
-
-							logger.debug(
-								`[${requestId}] Iteration ${toolChainIteration}: Updated aggregated properties with ${savedHomes.length} database UUIDs`,
-							);
-						} catch (saveError) {
-							logger.error(
-								`[${requestId}] Iteration ${toolChainIteration}: Failed to save properties:`,
-								saveError,
-							);
-							// Don't fail the entire chain, but log the error
 						}
+						
+						// Add to accumulated IDs and remove duplicates
+						allSavedHomeIds.push(...savedHomeIdsThisIteration);
+						allSavedHomeIds = [...new Set(allSavedHomeIds)];
+
+						// Add properties to aggregation for response context
+						aggregatedProperties.push(...structuredResults.properties);
 					}
 
 					// Aggregate other structured data
@@ -1338,13 +1281,14 @@ Note: ${attachments.length} file(s) attached to this message. Use attached files
 	): Promise<string | undefined> {
 		try {
 			// Try getting from streamingService first (memory cache)
-			const signature = streamingService.getThinkingSignature(messageId!);
+			const signature = streamingService.getThinkingSignature(messageId);
 			if (signature) {
 				return signature;
 			}
 
 			// Fallback to database
-			const message = await MessageModel.findByPk(messageId!, {
+			if (!messageId) return undefined;
+			const message = await MessageModel.findByPk(messageId, {
 				attributes: ['thinkingSignature'],
 			});
 			return message?.thinkingSignature;

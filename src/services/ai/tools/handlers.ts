@@ -102,6 +102,9 @@ interface StructuredResults {
 	properties?: PropertyDetail[];
 	webSearches?: WebSearchBatchResult[];
 	marketStats?: { location: Location; stats: any }[];
+	savedHomeIds?: string[]; // Added for direct property saving
+	databaseSaveComplete?: boolean; // Added to track save status
+	savedCount?: number; // Added to track number of saved properties
 	// Add other structured types here if needed in the future
 }
 
@@ -243,6 +246,8 @@ async function handleToolCalls(
 	text: string,
 	streamingCallbacks: StreamingOptions = {},
 	userId?: string,
+	messageId?: string, // Added for property saving
+	chatId?: string, // Added for property saving
 ): Promise<{
 	toolResults: ToolResult[];
 	uiControlCommands: any[] | null;
@@ -402,6 +407,9 @@ async function handleToolCalls(
 							input,
 							attachments,
 							text,
+							messageId, // Pass messageId for database saving
+							chatId, // Pass chatId for database saving
+							userId, // Pass userId for database saving
 						);
 						break;
 					case DOCUMENT_TOOL.function.name:
