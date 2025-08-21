@@ -441,7 +441,13 @@ class ClientContextService {
 			client.budgetMax ||
 			client.preferredLocations ||
 			client.desiredBedrooms ||
-			client.desiredBathrooms;
+			client.desiredBathrooms ||
+			client.desiredGarageSpaces ||
+			client.desiredStories ||
+			client.desiredLivingAreaMin ||
+			client.desiredLivingAreaMax ||
+			client.desiredLotSizeMin ||
+			client.desiredLotSizeMax;
 
 		if (hasPreferences) {
 			context += `\n## Housing Preferences\n`;
@@ -487,6 +493,32 @@ class ClientContextService {
 
 			if (client.desiredBathrooms) {
 				context += `- **Desired Bathrooms**: ${client.desiredBathrooms}\n`;
+			}
+
+			if (client.desiredGarageSpaces) {
+				context += `- **Desired Garage Spaces**: ${client.desiredGarageSpaces}\n`;
+			}
+
+			if (client.desiredStories) {
+				context += `- **Desired Stories**: ${client.desiredStories}\n`;
+			}
+
+			// Living Area Range
+			if (client.desiredLivingAreaMin && client.desiredLivingAreaMax) {
+				context += `- **Desired Living Area**: ${client.desiredLivingAreaMin.toLocaleString()} - ${client.desiredLivingAreaMax.toLocaleString()} sq ft\n`;
+			} else if (client.desiredLivingAreaMin) {
+				context += `- **Minimum Living Area**: ${client.desiredLivingAreaMin.toLocaleString()} sq ft\n`;
+			} else if (client.desiredLivingAreaMax) {
+				context += `- **Maximum Living Area**: ${client.desiredLivingAreaMax.toLocaleString()} sq ft\n`;
+			}
+
+			// Lot Size Range
+			if (client.desiredLotSizeMin && client.desiredLotSizeMax) {
+				context += `- **Desired Lot Size**: ${client.desiredLotSizeMin.toLocaleString()} - ${client.desiredLotSizeMax.toLocaleString()} sq ft\n`;
+			} else if (client.desiredLotSizeMin) {
+				context += `- **Minimum Lot Size**: ${client.desiredLotSizeMin.toLocaleString()} sq ft\n`;
+			} else if (client.desiredLotSizeMax) {
+				context += `- **Maximum Lot Size**: ${client.desiredLotSizeMax.toLocaleString()} sq ft\n`;
 			}
 		}
 

@@ -52,6 +52,12 @@ export interface ClientDetails {
 	preferredLocations?: string[];
 	desiredBedrooms?: number;
 	desiredBathrooms?: number;
+	desiredGarageSpaces?: number;
+	desiredStories?: number;
+	desiredLivingAreaMin?: number;
+	desiredLivingAreaMax?: number;
+	desiredLotSizeMin?: number;
+	desiredLotSizeMax?: number;
 	otherPreferences?: Record<string, any>;
 	buyerPreferences?: Record<string, any>;
 

@@ -518,6 +518,14 @@ class HomeGatheringService {
 			context += `Desired Bathrooms: ${clientDetails.desiredBathrooms}\n`;
 		if (clientDetails.desiredPropertyType)
 			context += `Desired Property Type: ${clientDetails.desiredPropertyType}\n`;
+		if (clientDetails.desiredGarageSpaces)
+			context += `Desired Garage Spaces: ${clientDetails.desiredGarageSpaces}\n`;
+		if (clientDetails.desiredStories)
+			context += `Desired Stories: ${clientDetails.desiredStories}\n`;
+		if (clientDetails.desiredLivingAreaMin || clientDetails.desiredLivingAreaMax)
+			context += `Desired Living Area: ${clientDetails.desiredLivingAreaMin?.toLocaleString() ?? 'Any'} - ${clientDetails.desiredLivingAreaMax?.toLocaleString() ?? 'Any'} sq ft\n`;
+		if (clientDetails.desiredLotSizeMin || clientDetails.desiredLotSizeMax)
+			context += `Desired Lot Size: ${clientDetails.desiredLotSizeMin?.toLocaleString() ?? 'Any'} - ${clientDetails.desiredLotSizeMax?.toLocaleString() ?? 'Any'} sq ft\n`;
 		// Add other relevant fields concisely
 		return context.trim();
 	}
