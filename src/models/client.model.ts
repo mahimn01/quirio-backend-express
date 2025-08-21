@@ -33,6 +33,12 @@ interface ClientAttributes {
 	preferredLocations?: string[];
 	desiredBedrooms?: number;
 	desiredBathrooms?: number;
+	desiredGarageSpaces?: number;
+	desiredStories?: number;
+	desiredLivingAreaMin?: number;
+	desiredLivingAreaMax?: number;
+	desiredLotSizeMin?: number;
+	desiredLotSizeMax?: number;
 	otherPreferences?: object;
 	currentStage?: string;
 	clientType: 'Current Buyer' | 'Current Seller' | 'Unactive' | 'Past Client';
@@ -212,6 +218,64 @@ export class Client extends Model<ClientAttributes> {
 		field: 'desired_bathrooms',
 	})
 	desiredBathrooms?: number;
+
+	@Column({
+		type: DataType.DOUBLE,
+		allowNull: true,
+		field: 'desired_garage_spaces',
+	})
+	desiredGarageSpaces?: number;
+
+	@Column({
+		type: DataType.DOUBLE,
+		allowNull: true,
+		field: 'desired_stories',
+	})
+	desiredStories?: number;
+
+	@Column({
+		type: DataType.DECIMAL(10, 2),
+		allowNull: true,
+		get() {
+			const value = this.getDataValue('desiredLivingAreaMin');
+			return value ? parseFloat(value.toString()) : null;
+		},
+		field: 'desired_living_area_min',
+	})
+	desiredLivingAreaMin?: number;
+
+	@Column({
+		type: DataType.DECIMAL(10, 2),
+		allowNull: true,
+		get() {
+			const value = this.getDataValue('desiredLivingAreaMax');
+			return value ? parseFloat(value.toString()) : null;
+		},
+		field: 'desired_living_area_max',
+	})
+	desiredLivingAreaMax?: number;
+
+	@Column({
+		type: DataType.DECIMAL(12, 2),
+		allowNull: true,
+		get() {
+			const value = this.getDataValue('desiredLotSizeMin');
+			return value ? parseFloat(value.toString()) : null;
+		},
+		field: 'desired_lot_size_min',
+	})
+	desiredLotSizeMin?: number;
+
+	@Column({
+		type: DataType.DECIMAL(12, 2),
+		allowNull: true,
+		get() {
+			const value = this.getDataValue('desiredLotSizeMax');
+			return value ? parseFloat(value.toString()) : null;
+		},
+		field: 'desired_lot_size_max',
+	})
+	desiredLotSizeMax?: number;
 
 	@Column({
 		type: DataType.JSONB,

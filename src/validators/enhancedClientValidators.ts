@@ -270,6 +270,59 @@ class EnhancedClientValidators {
       });
     }
 
+    // Living area range validation
+    if (data.desiredLivingAreaMin && data.desiredLivingAreaMax && data.desiredLivingAreaMin > data.desiredLivingAreaMax) {
+      result.isValid = false;
+      result.errors.push({
+        field: 'livingArea',
+        message: 'Minimum living area cannot be greater than maximum living area',
+        code: 'LIVING_AREA_INVALID_RANGE',
+      });
+    }
+
+    // Lot size range validation
+    if (data.desiredLotSizeMin && data.desiredLotSizeMax && data.desiredLotSizeMin > data.desiredLotSizeMax) {
+      result.isValid = false;
+      result.errors.push({
+        field: 'lotSize',
+        message: 'Minimum lot size cannot be greater than maximum lot size',
+        code: 'LOT_SIZE_INVALID_RANGE',
+      });
+    }
+
+    // Reasonable range warnings
+    if (data.desiredLivingAreaMax && data.desiredLivingAreaMax > 10000) {
+      result.warnings.push({
+        field: 'desiredLivingAreaMax',
+        message: 'Very large living area requirement - please verify',
+        code: 'LIVING_AREA_VERY_LARGE',
+      });
+    }
+
+    if (data.desiredLotSizeMax && data.desiredLotSizeMax > 10) {
+      result.warnings.push({
+        field: 'desiredLotSizeMax',
+        message: 'Very large lot size requirement (>10 acres) - please verify',
+        code: 'LOT_SIZE_VERY_LARGE',
+      });
+    }
+
+    if (data.desiredGarageSpaces && data.desiredGarageSpaces > 6) {
+      result.warnings.push({
+        field: 'desiredGarageSpaces',
+        message: 'Unusually high garage space requirement',
+        code: 'GARAGE_SPACES_HIGH',
+      });
+    }
+
+    if (data.desiredStories && data.desiredStories > 4) {
+      result.warnings.push({
+        field: 'desiredStories',
+        message: 'Unusually high story requirement',
+        code: 'STORIES_HIGH',
+      });
+    }
+
     // Unrealistic budget warnings
     if (data.budgetMax && data.budgetMax < 50000) {
       result.warnings.push({
