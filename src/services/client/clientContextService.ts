@@ -495,29 +495,31 @@ class ClientContextService {
 				context += `- **Desired Bathrooms**: ${client.desiredBathrooms}\n`;
 			}
 
-			if (client.desiredGarageSpaces) {
+			if (client.desiredGarageSpaces !== null && client.desiredGarageSpaces !== undefined) {
 				context += `- **Desired Garage Spaces**: ${client.desiredGarageSpaces}\n`;
 			}
 
-			if (client.desiredStories) {
+			if (client.desiredStories !== null && client.desiredStories !== undefined) {
 				context += `- **Desired Stories**: ${client.desiredStories}\n`;
 			}
 
 			// Living Area Range
-			if (client.desiredLivingAreaMin && client.desiredLivingAreaMax) {
+			if ((client.desiredLivingAreaMin !== null && client.desiredLivingAreaMin !== undefined) && 
+				(client.desiredLivingAreaMax !== null && client.desiredLivingAreaMax !== undefined)) {
 				context += `- **Desired Living Area**: ${client.desiredLivingAreaMin.toLocaleString()} - ${client.desiredLivingAreaMax.toLocaleString()} sq ft\n`;
-			} else if (client.desiredLivingAreaMin) {
+			} else if (client.desiredLivingAreaMin !== null && client.desiredLivingAreaMin !== undefined) {
 				context += `- **Minimum Living Area**: ${client.desiredLivingAreaMin.toLocaleString()} sq ft\n`;
-			} else if (client.desiredLivingAreaMax) {
+			} else if (client.desiredLivingAreaMax !== null && client.desiredLivingAreaMax !== undefined) {
 				context += `- **Maximum Living Area**: ${client.desiredLivingAreaMax.toLocaleString()} sq ft\n`;
 			}
 
 			// Lot Size Range
-			if (client.desiredLotSizeMin && client.desiredLotSizeMax) {
+			if ((client.desiredLotSizeMin !== null && client.desiredLotSizeMin !== undefined) && 
+				(client.desiredLotSizeMax !== null && client.desiredLotSizeMax !== undefined)) {
 				context += `- **Desired Lot Size**: ${client.desiredLotSizeMin.toLocaleString()} - ${client.desiredLotSizeMax.toLocaleString()} sq ft\n`;
-			} else if (client.desiredLotSizeMin) {
+			} else if (client.desiredLotSizeMin !== null && client.desiredLotSizeMin !== undefined) {
 				context += `- **Minimum Lot Size**: ${client.desiredLotSizeMin.toLocaleString()} sq ft\n`;
-			} else if (client.desiredLotSizeMax) {
+			} else if (client.desiredLotSizeMax !== null && client.desiredLotSizeMax !== undefined) {
 				context += `- **Maximum Lot Size**: ${client.desiredLotSizeMax.toLocaleString()} sq ft\n`;
 			}
 		}
@@ -706,6 +708,7 @@ class ClientContextService {
 		logger.debug(
 			`Generated client context for ${client.fullName} (${client.id})`,
 		);
+		
 		return context;
 	}
 
