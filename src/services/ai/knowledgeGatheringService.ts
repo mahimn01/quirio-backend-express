@@ -730,12 +730,43 @@ Note: ${attachments.length} file(s) attached. Focus knowledge gathering on exter
 		if (!clientDetails) {
 			return 'No specific client information available.';
 		}
+		
 		// Using a more structured format might be better than JSON stringify
 		let context = `Client Name: ${clientDetails.fullName || 'N/A'}\n`;
 		context += `Client Type: ${clientDetails.clientType || 'N/A'}\n`;
+		
+		// Financial information
 		if (clientDetails.annualIncome) context += `Annual Income: $${clientDetails.annualIncome.toLocaleString()}\n`;
 		if (clientDetails.creditScore) context += `Credit Score: ${clientDetails.creditScore}\n`;
 		if (clientDetails.employmentStatus) context += `Employment: ${clientDetails.employmentStatus}\n`;
+		
+		// Home ownership/selling status for sellers
+		const isSellerType = clientDetails.clientType?.toLowerCase().includes('seller');
+		if (isSellerType || clientDetails.currentHome || clientDetails.homeBeingSold) {
+			context += `\n--- Home Ownership & Selling Status ---\n`;
+			if (clientDetails.currentHome)
+				context += `Current Home: ${clientDetails.currentHome}\n`;
+			if (clientDetails.homeBeingSold) {
+				context += `Home Being Sold: ${clientDetails.homeBeingSold}\n`;
+				if (clientDetails.currentHome && clientDetails.homeBeingSold) {
+					const isSame = clientDetails.currentHome.toLowerCase().trim() === clientDetails.homeBeingSold.toLowerCase().trim();
+					context += `Same Property: ${isSame ? 'Yes' : 'No'}\n`;
+				}
+			}
+			if (clientDetails.isSellingCurrentHome !== null && clientDetails.isSellingCurrentHome !== undefined)
+				context += `Selling Current Home: ${clientDetails.isSellingCurrentHome ? 'Yes' : 'No'}\n`;
+		}
+		
+		// Contextual buyer preferences based on client type
+		const clientTypeLower = clientDetails.clientType?.toLowerCase() || '';
+		if (clientTypeLower.includes('seller')) {
+			context += `\n--- Previous Buyer Preferences (from when client was buying) ---\n`;
+		} else if (clientTypeLower.includes('inactive') || clientTypeLower.includes('past')) {
+			context += `\n--- Previous Buyer Preferences (client currently inactive) ---\n`;
+		} else {
+			context += `\n--- Current Buyer Preferences ---\n`;
+		}
+		
 		if (clientDetails.desiredPropertyType) context += `Desired Property Type: ${clientDetails.desiredPropertyType}\n`;
 		if (clientDetails.budgetMin || clientDetails.budgetMax) context += `Budget: $${clientDetails.budgetMin?.toLocaleString() ?? 'Any'} - $${clientDetails.budgetMax?.toLocaleString() ?? 'Any'}\n`;
 		if (clientDetails.preferredLocations?.length) context += `Preferred Locations: ${clientDetails.preferredLocations.join(', ')}\n`;
@@ -749,7 +780,7 @@ Note: ${attachments.length} file(s) attached. Focus knowledge gathering on exter
 		if ((clientDetails.desiredLotSizeMin !== null && clientDetails.desiredLotSizeMin !== undefined) || 
 			(clientDetails.desiredLotSizeMax !== null && clientDetails.desiredLotSizeMax !== undefined))
 			context += `Lot Size: ${clientDetails.desiredLotSizeMin?.toLocaleString() ?? 'Any'} - ${clientDetails.desiredLotSizeMax?.toLocaleString() ?? 'Any'} sq ft\n`;
-		// Add other relevant fields...
+		
 		return context.trim();
 	}
 

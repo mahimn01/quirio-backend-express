@@ -388,9 +388,11 @@ class ClientContextService {
 
 		context += `- **Client Since**: ${new Date(client.createdAt).toLocaleDateString()}\n`;
 
-		// Add home selling information
+		// Add client type-specific home information
 		const hasHomeInfo = client.homeBeingSold || client.currentHome || client.isSellingCurrentHome !== null;
-		if (hasHomeInfo) {
+		const isSellerType = client.clientType?.toLowerCase().includes('seller');
+		
+		if (hasHomeInfo || isSellerType) {
 			context += `\n### Home Ownership & Selling Status\n`;
 			
 			if (client.currentHome) {
@@ -399,11 +401,22 @@ class ClientContextService {
 			
 			if (client.homeBeingSold) {
 				context += `- **Home Being Sold**: ${client.homeBeingSold}\n`;
+				
+				// Check if current home and home being sold are the same
+				if (client.currentHome && client.homeBeingSold) {
+					const isSameProperty = client.currentHome.toLowerCase().trim() === client.homeBeingSold.toLowerCase().trim();
+					context += `- **Same Property as Current Home**: ${isSameProperty ? 'Yes' : 'No'}\n`;
+				}
 			}
 			
 			if (client.isSellingCurrentHome !== null && client.isSellingCurrentHome !== undefined) {
 				const sellingStatus = client.isSellingCurrentHome ? 'Yes' : 'No';
 				context += `- **Is Selling Current Home**: ${sellingStatus}\n`;
+			}
+			
+			// Add selling timeline or additional context for sellers
+			if (isSellerType) {
+				context += `- **Client Type**: ${client.clientType} (Currently in selling process)\n`;
 			}
 		}
 
@@ -434,7 +447,7 @@ class ClientContextService {
 			}
 		}
 
-		// Housing Preferences Section
+		// Housing Preferences Section - Contextual based on client type
 		const hasPreferences =
 			client.desiredPropertyType ||
 			client.budgetMin ||
@@ -450,7 +463,29 @@ class ClientContextService {
 			client.desiredLotSizeMax;
 
 		if (hasPreferences) {
-			context += `\n## Housing Preferences\n`;
+			// Determine contextual header based on client type
+			const clientTypeLower = client.clientType?.toLowerCase() || '';
+			let preferencesHeader = '';
+			let preferencesNote = '';
+			
+			if (clientTypeLower.includes('buyer')) {
+				preferencesHeader = 'Current Buyer Preferences';
+				preferencesNote = '';
+			} else if (clientTypeLower.includes('seller')) {
+				preferencesHeader = 'Previous Buyer Preferences';
+				preferencesNote = '*Note: These preferences were set when the client was looking to buy. They may now be outdated as the client is currently selling.*\n\n';
+			} else if (clientTypeLower.includes('inactive') || clientTypeLower.includes('past')) {
+				preferencesHeader = 'Previous Buyer Preferences';
+				preferencesNote = `*Note: Client is currently ${client.clientType}. These buyer preferences may be from when they were actively looking to purchase.*\n\n`;
+			} else {
+				preferencesHeader = 'Buyer Preferences';
+				preferencesNote = `*Note: Client type is ${client.clientType}. These preferences may be current or historical.*\n\n`;
+			}
+			
+			context += `\n## ${preferencesHeader}\n`;
+			if (preferencesNote) {
+				context += preferencesNote;
+			}
 
 			if (client.desiredPropertyType) {
 				context += `- **Desired Property Type**: ${client.desiredPropertyType}\n`;

@@ -250,6 +250,23 @@ export function formatClientContext(clientDetails: ClientDetails): string {
 	context += `Client: ${clientDetails.fullName || 'Unknown'}\n`;
 	if (clientDetails.clientType)
 		context += `Type: ${clientDetails.clientType}\n`;
+	
+	// Home ownership/selling status for sellers
+	const isSellerType = clientDetails.clientType?.toLowerCase().includes('seller');
+	if (isSellerType || clientDetails.currentHome || clientDetails.homeBeingSold) {
+		context += '\nHome Ownership & Selling:\n';
+		if (clientDetails.currentHome)
+			context += `Current Home: ${clientDetails.currentHome}\n`;
+		if (clientDetails.homeBeingSold) {
+			context += `Home Being Sold: ${clientDetails.homeBeingSold}\n`;
+			if (clientDetails.currentHome && clientDetails.homeBeingSold) {
+				const isSame = clientDetails.currentHome.toLowerCase().trim() === clientDetails.homeBeingSold.toLowerCase().trim();
+				context += `Same Property: ${isSame ? 'Yes' : 'No'}\n`;
+			}
+		}
+		if (clientDetails.isSellingCurrentHome !== null && clientDetails.isSellingCurrentHome !== undefined)
+			context += `Selling Current Home: ${clientDetails.isSellingCurrentHome ? 'Yes' : 'No'}\n`;
+	}
 
 	// Financial information
 	if (clientDetails.annualIncome) {
@@ -269,8 +286,16 @@ export function formatClientContext(clientDetails: ClientDetails): string {
 	if (clientDetails.employmentStatus)
 		context += `Employment: ${clientDetails.employmentStatus}\n`;
 
-	// Property preferences
-	context += '\nPreferences:\n';
+	// Property preferences - contextual based on client type
+	const clientTypeLower = clientDetails.clientType?.toLowerCase() || '';
+	if (clientTypeLower.includes('seller')) {
+		context += '\nPrevious Buyer Preferences (when client was looking to buy):\n';
+	} else if (clientTypeLower.includes('inactive') || clientTypeLower.includes('past')) {
+		context += '\nPrevious Buyer Preferences (client currently inactive):\n';
+	} else {
+		context += '\nCurrent Buyer Preferences:\n';
+	}
+	
 	if (clientDetails.desiredPropertyType)
 		context += `Property Type: ${clientDetails.desiredPropertyType}\n`;
 

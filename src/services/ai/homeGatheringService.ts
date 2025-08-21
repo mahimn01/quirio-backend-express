@@ -507,7 +507,36 @@ class HomeGatheringService {
 	/** Formats client details into a readable string for prompts. */
 	private formatClientContext(clientDetails?: ClientDetails | null): string {
 		if (!clientDetails) return 'No specific client information available.';
+		
 		let context = `Client Name: ${clientDetails.fullName || 'N/A'}\n`;
+		context += `Client Type: ${clientDetails.clientType || 'N/A'}\n`;
+		
+		// Add home ownership/selling status for sellers
+		const isSellerType = clientDetails.clientType?.toLowerCase().includes('seller');
+		if (isSellerType || clientDetails.currentHome || clientDetails.homeBeingSold) {
+			if (clientDetails.currentHome)
+				context += `Current Home: ${clientDetails.currentHome}\n`;
+			if (clientDetails.homeBeingSold) {
+				context += `Home Being Sold: ${clientDetails.homeBeingSold}\n`;
+				if (clientDetails.currentHome && clientDetails.homeBeingSold) {
+					const isSame = clientDetails.currentHome.toLowerCase().trim() === clientDetails.homeBeingSold.toLowerCase().trim();
+					context += `Same Property: ${isSame ? 'Yes' : 'No'}\n`;
+				}
+			}
+			if (clientDetails.isSellingCurrentHome !== null && clientDetails.isSellingCurrentHome !== undefined)
+				context += `Selling Current Home: ${clientDetails.isSellingCurrentHome ? 'Yes' : 'No'}\n`;
+		}
+		
+		// Contextual buyer preferences based on client type
+		const clientTypeLower = clientDetails.clientType?.toLowerCase() || '';
+		if (clientTypeLower.includes('seller')) {
+			context += `\n--- Previous Buyer Preferences (when client was looking to buy) ---\n`;
+		} else if (clientTypeLower.includes('inactive')) {
+			context += `\n--- Previous Buyer Preferences (client currently inactive) ---\n`;
+		} else {
+			context += `\n--- Current Buyer Preferences ---\n`;
+		}
+		
 		if (clientDetails.budgetMin || clientDetails.budgetMax)
 			context += `Budget: $${clientDetails.budgetMin?.toLocaleString() ?? 'Any'} - $${clientDetails.budgetMax?.toLocaleString() ?? 'Any'}\n`;
 		if (clientDetails.preferredLocations?.length)
@@ -528,7 +557,7 @@ class HomeGatheringService {
 		if ((clientDetails.desiredLotSizeMin !== null && clientDetails.desiredLotSizeMin !== undefined) || 
 			(clientDetails.desiredLotSizeMax !== null && clientDetails.desiredLotSizeMax !== undefined))
 			context += `Desired Lot Size: ${clientDetails.desiredLotSizeMin?.toLocaleString() ?? 'Any'} - ${clientDetails.desiredLotSizeMax?.toLocaleString() ?? 'Any'} sq ft\n`;
-		// Add other relevant fields concisely
+		
 		return context.trim();
 	}
 
