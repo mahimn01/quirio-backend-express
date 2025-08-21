@@ -37,7 +37,7 @@ export const createFeedback = async (req: Request, res: Response) => {
       <p><b>Contact Phone:</b> ${contactPhone || '-'}</p>
       <pre style="background:#f6f8fa;padding:12px;border-radius:6px;">${metadata ? JSON.stringify(metadata, null, 2) : '{}'}</pre>
     `;
-    await emailService.sendEmail('mahimn.patel.k@gmail.com', emailSubject, text, html);
+    await emailService.sendEmail('support@quirio.io', emailSubject, text, html);
 
     return res.json({ message: 'Feedback submitted', id: (record as any).id });
   } catch (error) {
@@ -81,7 +81,7 @@ export const createSupportRequest = async (req: Request, res: Response) => {
       <p><b>Contact Phone:</b> ${contactPhone || '-'}</p>
       <pre style="background:#f6f8fa;padding:12px;border-radius:6px;">${metadata ? JSON.stringify(metadata, null, 2) : '{}'}</pre>
     `;
-    await emailService.sendEmail('mahimn.patel.k@gmail.com', emailSubject, text, html);
+    await emailService.sendEmail('support@quirio.io', emailSubject, text, html);
 
     return res.json({ message: 'Support request submitted', id: (record as any).id });
   } catch (error) {

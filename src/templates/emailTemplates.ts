@@ -239,7 +239,7 @@ export class EmailTemplates {
                     
                     <div style="background: #ffffff; border-left: 4px solid #2385C4; padding: 18px; text-align: left;">
                         <ul style="margin: 0; padding-left: 18px; color: #555555; font-size: 14px; line-height: 1.7; font-family: ${fontFamily};">
-                            <li style="margin-bottom: 10px;">Log into your dashboard at <a href="${environment.APP_URL}/dashboard/chat/new" style="color: #2385C4; text-decoration: none;">${environment.APP_URL}/dashboard/chat/new</a></li>
+                            <li style="margin-bottom: 10px;">Log into your dashboard at <a href="https://quirio.io/dashboard/chat/new" style="color: #2385C4; text-decoration: none;">https://quirio.io/dashboard/chat/new</a></li>
                             <li style="margin-bottom: 10px;">Complete your profile setup (5 minutes)</li>
                             <li style="margin-bottom: 10px;">Try your first property search using natural language</li>
                             <li style="margin-bottom: 0;">Connect your email for seamless client communication</li>
@@ -253,10 +253,10 @@ export class EmailTemplates {
                     
                     <div style="text-align: center;">
                         <span style="color: #555555; font-size: 14px; margin-right: 12px; font-family: ${fontFamily};">Send an Email:</span>
-                        <a href="mailto:support@quirio.com" style="color: #2385C4; text-decoration: none; font-family: ${fontFamily}; font-size: 14px; margin-right: 12px;">support@quirio.com</a>
+                        <a href="mailto:support@quirio.io" style="color: #2385C4; text-decoration: none; font-family: ${fontFamily}; font-size: 14px; margin-right: 12px;">support@quirio.io</a>
                         <span style="color: #555555; font-size: 14px; margin-right: 12px; font-family: ${fontFamily};">or</span>
                         <span style="color: #555555; font-size: 14px; margin-right: 5px; font-family: ${fontFamily};">Call Us:</span>
-                        <a href="tel:+1-555-QUIRIO" style="color: #2385C4; text-decoration: none; font-family: ${fontFamily}; font-size: 14px;">+1 (555) QUIRIO</a>
+                        <span style="color: #555555; font-size: 14px; font-family: ${fontFamily};">Call Us: <a href="tel:+14374387554" style="color: #2385C4; text-decoration: none; font-family: ${fontFamily}; font-size: 14px;">+1 437-438-7554</a> or <a href="tel:+14374214123" style="color: #2385C4; text-decoration: none; font-family: ${fontFamily}; font-size: 14px;">+1 437-421-4123</a></span>
                     </div>
                 </div>
                 
