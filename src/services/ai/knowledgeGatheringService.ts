@@ -741,6 +741,14 @@ Note: ${attachments.length} file(s) attached. Focus knowledge gathering on exter
 		if (clientDetails.preferredLocations?.length) context += `Preferred Locations: ${clientDetails.preferredLocations.join(', ')}\n`;
 		if (clientDetails.desiredBedrooms) context += `Bedrooms: ${clientDetails.desiredBedrooms}\n`;
 		if (clientDetails.desiredBathrooms) context += `Bathrooms: ${clientDetails.desiredBathrooms}\n`;
+		if (clientDetails.desiredGarageSpaces !== null && clientDetails.desiredGarageSpaces !== undefined) context += `Garage Spaces: ${clientDetails.desiredGarageSpaces}\n`;
+		if (clientDetails.desiredStories !== null && clientDetails.desiredStories !== undefined) context += `Stories: ${clientDetails.desiredStories}\n`;
+		if ((clientDetails.desiredLivingAreaMin !== null && clientDetails.desiredLivingAreaMin !== undefined) || 
+			(clientDetails.desiredLivingAreaMax !== null && clientDetails.desiredLivingAreaMax !== undefined))
+			context += `Living Area: ${clientDetails.desiredLivingAreaMin?.toLocaleString() ?? 'Any'} - ${clientDetails.desiredLivingAreaMax?.toLocaleString() ?? 'Any'} sq ft\n`;
+		if ((clientDetails.desiredLotSizeMin !== null && clientDetails.desiredLotSizeMin !== undefined) || 
+			(clientDetails.desiredLotSizeMax !== null && clientDetails.desiredLotSizeMax !== undefined))
+			context += `Lot Size: ${clientDetails.desiredLotSizeMin?.toLocaleString() ?? 'Any'} - ${clientDetails.desiredLotSizeMax?.toLocaleString() ?? 'Any'} sq ft\n`;
 		// Add other relevant fields...
 		return context.trim();
 	}

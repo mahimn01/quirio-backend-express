@@ -310,6 +310,22 @@ export function formatClientContext(clientDetails: ClientDetails): string {
 		context += `Bedrooms: ${clientDetails.desiredBedrooms}\n`;
 	if (clientDetails.desiredBathrooms)
 		context += `Bathrooms: ${clientDetails.desiredBathrooms}\n`;
+	if (clientDetails.desiredGarageSpaces !== null && clientDetails.desiredGarageSpaces !== undefined)
+		context += `Garage Spaces: ${clientDetails.desiredGarageSpaces}\n`;
+	if (clientDetails.desiredStories !== null && clientDetails.desiredStories !== undefined)
+		context += `Stories: ${clientDetails.desiredStories}\n`;
+	if ((clientDetails.desiredLivingAreaMin !== null && clientDetails.desiredLivingAreaMin !== undefined) || 
+		(clientDetails.desiredLivingAreaMax !== null && clientDetails.desiredLivingAreaMax !== undefined)) {
+		const minArea = clientDetails.desiredLivingAreaMin?.toLocaleString() || 'Any';
+		const maxArea = clientDetails.desiredLivingAreaMax?.toLocaleString() || 'Any';
+		context += `Living Area: ${minArea} - ${maxArea} sq ft\n`;
+	}
+	if ((clientDetails.desiredLotSizeMin !== null && clientDetails.desiredLotSizeMin !== undefined) || 
+		(clientDetails.desiredLotSizeMax !== null && clientDetails.desiredLotSizeMax !== undefined)) {
+		const minLot = clientDetails.desiredLotSizeMin?.toLocaleString() || 'Any';
+		const maxLot = clientDetails.desiredLotSizeMax?.toLocaleString() || 'Any';
+		context += `Lot Size: ${minLot} - ${maxLot} sq ft\n`;
+	}
 
 	// Transaction stage
 	if (clientDetails.currentStage) {
