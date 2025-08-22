@@ -19,6 +19,198 @@ export interface IntentClassification {
 
 import { RealEstateIntent, TransactionStage } from './types';
 
+// ---------------- FAST LOCAL CLASSIFIER (Primary path) ----------------
+
+interface LocalClassificationResult {
+	classification: IntentClassification;
+	confidence: number; // 0..1
+	reason?: string;
+}
+
+// Very small in-memory cache to avoid recomputing on rapid repeat inputs
+const LOCAL_CLASSIFIER_CACHE_LIMIT = 500;
+const localClassifierCache = new Map<string, LocalClassificationResult>();
+
+function getFromCache(key: string): LocalClassificationResult | undefined {
+	const hit = localClassifierCache.get(key);
+	if (hit) {
+		// simple LRU move: delete and set again
+		localClassifierCache.delete(key);
+		localClassifierCache.set(key, hit);
+	}
+	return hit;
+}
+
+function setCache(key: string, value: LocalClassificationResult): void {
+	if (localClassifierCache.size >= LOCAL_CLASSIFIER_CACHE_LIMIT) {
+		// delete first inserted (poor-man's LRU)
+		const firstKey = localClassifierCache.keys().next().value as string | undefined;
+		if (firstKey) localClassifierCache.delete(firstKey);
+	}
+	localClassifierCache.set(key, value);
+}
+
+function normalize(str: string): string {
+	return (str || '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function hasAny(text: string, patterns: (string | RegExp)[]): boolean {
+	for (const p of patterns) {
+		if (typeof p === 'string') {
+			if (text.includes(p)) return true;
+		} else {
+			if (p.test(text)) return true;
+		}
+	}
+	return false;
+}
+
+function countHits(text: string, patterns: (string | RegExp)[]): number {
+	let c = 0;
+	for (const p of patterns) {
+		if (typeof p === 'string') {
+			if (text.includes(p)) c++;
+		} else {
+			if (p.test(text)) c++;
+		}
+	}
+	return c;
+}
+
+// Keyword/regex banks for each intent
+const BANK = {
+	property_search: [
+		'find homes', 'find houses', 'show listings', 'browse listings', 'search listings', 'search homes', 'look for properties',
+		/\bmls\b/i, /\blisting\b/i, /\blistings\b/i, /\bcomps?\b/i, /\bopen house\b/i,
+		'bed', 'bdr', 'bedroom', 'bath', 'sq ft', 'square feet', 'price range', 'budget', 'zip', 'neighborhood'
+	],
+	property_evaluation: [
+		'property value', 'what is it worth', 'valuation', 'cma', 'comparable', 'appraisal', 'estimate price', 'evaluate property',
+		/\bcap rate\b/i, /\bnoi\b/i
+	],
+	investment_analysis: [
+		'investment', 'rental yield', 'cash flow', 'cap rate', 'irr', 'roi', 'rent', 'vacancy', 'expense ratio', 'dscr'
+	],
+	transaction_guidance: [
+		'offer', 'make an offer', 'negotiate', 'counteroffer', 'earnest money', 'option period', 'closing costs', 'closing', 'title', 'escrow', 'contract terms', 'contingency'
+	],
+	market_analysis: [
+		'market', 'trends', 'median price', 'average price', 'inventory', 'days on market', 'months of supply', 'absorption rate', 'comparative market', 'market data'
+	],
+	financing_advice: [
+		'mortgage', 'loan', 'interest rate', 'apr', 'points', 'down payment', 'lender', 'preapproval', 'pre-approval', 'closing costs', 'pmi'
+	],
+	legal_compliance: [
+		'legal', 'compliance', 'trec', 'disclosure', 'regulation', 'statute', 'law', 'addendum', 'agreement', 'contract language', 'clause', 'form 20-14', /\b\d{2}-\d{2}\b/ , 'texas real estate commission'
+	],
+	renovation_assessment: [
+		'renovation', 'remodel', 'upgrade', 'repair', 'contractor', 'scope of work', 'permit', 'zoning', 'roi on improvements'
+	],
+	client_communication: [
+		'email client', 'text the client', 'follow up', 'draft message', 'write an email', 'script', 'outreach', 'communication'
+	]
+} as Record<Exclude<RealEstateIntent, 'general'>, (string | RegExp)[]>;
+
+const STAGE_BANK: Record<TransactionStage, (string | RegExp)[]> = {
+	early_search: ['starting to look', 'just looking', 'exploring options', 'early stage', 'browsing'],
+	active_search: ['tour', 'open house', 'actively', 'shortlist', 'schedule showing', 'schedule a showing'],
+	pre_offer: ['write an offer', 'prepare offer', 'pre-offer', 'submit offer', 'offer price'],
+	negotiation: ['negotiate', 'counteroffer', 'counter offer', 'negotiation'],
+	under_contract: ['under contract', 'pending', 'in escrow'],
+	inspection_period: ['inspection', 'inspector', 'repair request', 'option period'],
+	closing_preparation: ['closing', 'clear to close', 'final walk-through', 'final walkthrough', 'title company'],
+	post_closing: ['post closing', 'after closing', 'moved in', 'move-in'],
+	not_applicable: []
+};
+
+function inferStage(text: string): TransactionStage {
+	const t = normalize(text);
+	for (const [stage, pats] of Object.entries(STAGE_BANK) as [TransactionStage, (string | RegExp)[]][]) {
+		if (stage === 'not_applicable') continue;
+		if (hasAny(t, pats)) return stage;
+	}
+	return 'not_applicable';
+}
+
+function localClassify(text: string, attachments: MessageAttachment[] = [], history: ChatCompletionMessageParam[] = []): LocalClassificationResult {
+	const normalized = normalize(text);
+	const cacheKey = `${normalized}|a:${attachments?.length || 0}|h:${history?.length || 0}`;
+	const cached = getFromCache(cacheKey);
+	if (cached) return cached;
+
+	const scores: Record<RealEstateIntent, number> = {
+		property_search: 0,
+		property_evaluation: 0,
+		investment_analysis: 0,
+		transaction_guidance: 0,
+		market_analysis: 0,
+		financing_advice: 0,
+		legal_compliance: 0,
+		renovation_assessment: 0,
+		client_communication: 0,
+		general: 0,
+	};
+
+	// score based on keyword hits per bucket
+	for (const key of Object.keys(BANK) as Exclude<RealEstateIntent, 'general'>[]) {
+		scores[key] += countHits(normalized, BANK[key]);
+	}
+
+	// attachments heuristic
+	const hasListingAttachment = (attachments || []).some((a) => (a as any)?.type === 'listing');
+	if (hasListingAttachment) scores.property_search += 2;
+
+	// stage inference from message text and last few history lines
+	let stage = inferStage(normalized);
+	if (stage === 'not_applicable' && history?.length) {
+		const lastTexts = history.slice(-4).map((m) => (typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.filter((c: any) => c?.type === 'text').map((c: any) => c.text).join(' ') : '')).join(' ');
+		stage = inferStage(lastTexts || '');
+	}
+
+	// choose intent
+	const sorted = Object.entries(scores).sort((a, b) => b[1] - a[1]);
+	let primary: RealEstateIntent = (sorted[0]?.[0] as RealEstateIntent) || 'general';
+	const top = sorted[0]?.[1] || 0;
+	const second = sorted[1]?.[1] || 0;
+
+	// If no strong signal, fallback to general
+	if (top === 0) primary = 'general';
+
+	// compute confidence: sigmoidish on top hits + margin to second
+	const margin = top - second;
+	let confidence = 0.5;
+	if (top >= 4) confidence = 0.92;
+	else if (top === 3) confidence = 0.82;
+	else if (top === 2) confidence = 0.7;
+	else if (top === 1) confidence = 0.58;
+	if (margin >= 2) confidence += 0.08;
+	else if (margin === 1) confidence += 0.02;
+	confidence = Math.max(0.05, Math.min(0.99, confidence));
+
+	// Determine gathering needs
+	const needsHomeGathering = primary === 'property_search' || hasAny(normalized, ['find homes', 'find houses', 'mls', 'listings', 'comps']) || hasListingAttachment;
+	const needsKnowledgeGathering = hasAny(normalized, [
+		// complex knowledge domains
+		...BANK.market_analysis,
+		...BANK.investment_analysis,
+		...BANK.legal_compliance,
+		...BANK.financing_advice,
+		'permit', 'zoning', 'hoa', 'tax', 'assessment', 'trend', 'regulation'
+	]);
+
+	const classification: IntentClassification = {
+		primaryIntent: primary,
+		transactionStage: stage,
+		confidenceScore: Number(confidence.toFixed(2)),
+		needsKnowledgeGathering: needsKnowledgeGathering,
+		needsHomeGathering: needsHomeGathering,
+	};
+
+	const result = { classification, confidence, reason: `top=${top}, margin=${margin}, stage=${stage}` };
+	setCache(cacheKey, result);
+	return result;
+}
+
 /**
  * Classify the real estate intent of a user message
  * @param text User message text
@@ -32,6 +224,25 @@ export async function classifyIntent(
 	conversationHistory: ChatCompletionMessageParam[],
 ): Promise<IntentClassification> {
 	try {
+		// 1) Local fast classifier first (primary path)
+		const mode = (process.env.INTENT_CLASSIFIER_MODE || 'hybrid').toLowerCase(); // 'local' | 'hybrid' | 'llm'
+		const local = localClassify(text, attachments, conversationHistory);
+		logger.info(`Local intent guess: ${local.classification.primaryIntent} (conf=${local.classification.confidenceScore}) stage=${local.classification.transactionStage} kg=${local.classification.needsKnowledgeGathering} hg=${local.classification.needsHomeGathering}`);
+
+		if (mode === 'local') {
+			return local.classification;
+		}
+
+		if (mode === 'hybrid') {
+			// If high confidence or simple scenarios, return immediately; otherwise fall back to LLM
+			const highConfidence = (local.confidence >= 0.7);
+			const simpleScenario = local.classification.primaryIntent === 'property_search' || local.classification.primaryIntent === 'client_communication' || local.classification.primaryIntent === 'general';
+			if (highConfidence || simpleScenario) {
+				return local.classification;
+			}
+			// Otherwise do a fast LLM validation/fallback below
+		}
+
 		// Format context from attachments
 		const attachmentContext = formatAttachmentContext(attachments);
 
@@ -128,6 +339,11 @@ export async function classifyIntent(
 		logger.info(
 			`Intent classified as: ${intentData.primaryIntent}, Stage: ${intentData.transactionStage}, Needs KG: ${intentData.needsKnowledgeGathering}, Needs HG: ${intentData.needsHomeGathering}`,
 		);
+
+		// If LLM result contradicts local but is still close, prefer high-confidence local for latency consistency
+		if (mode === 'hybrid' && local.confidence >= 0.8) {
+			return local.classification;
+		}
 
 		return intentData;
 	} catch (error) {

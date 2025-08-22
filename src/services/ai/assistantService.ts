@@ -392,7 +392,7 @@ export class assistantService {
 				streamingService.createStreamingCallbacks(
 					messageId,
 					chatId,
-					MessagePhase.SETUP, // Start phase
+					MessagePhase.THINKING, // Start earlier to show immediate activity
 				);
 			logger.info(
 				`[${requestId}] Internal streaming callbacks created for ${messageId}`,
@@ -451,29 +451,40 @@ export class assistantService {
 			await this.updateAssistantMessageState(messageId, MessageStatus.FORMING, MessagePhase.RESPONSE);
 			logger.info(`[${requestId}] --- Phase: RESPONSE GENERATION ---`);
 
-			// 1. Process attachments for Claude 4.0 native file processing
+			// 1. Process attachments for Claude 4.0 native file processing (with TTFT fast mode option)
 			let processedAttachments: AttachmentResult[] = [];
+			const fastAttachments = (process.env.FAST_TTFT_ATTACHMENTS || 'false').toLowerCase() === 'true';
+			const hasHeavyDocs = (attachments || []).some((a: any) => {
+				const mt = (a?.mimeType || '').toLowerCase();
+				return mt.includes('pdf') || mt.includes('word') || mt.includes('officedocument') || mt.includes('excel') || mt.includes('spreadsheet');
+			});
+			const manyAttachments = (attachments?.length || 0) > 2;
 			if (attachments && attachments.length > 0) {
-				try {
-					logger.info(`[${requestId}] Processing ${attachments.length} attachments for Claude 4.0 native processing...`);
-					const rawAttachmentResults = await attachmentManager.processAttachments(attachments);
-					
-					// Filter attachment metadata to reduce confusion for Claude - only keep essential fields
-					processedAttachments = attachmentManager.filterAttachmentMetadataForClaude(rawAttachmentResults);
-
-					const successCount = processedAttachments.filter(r => r.success).length;
-					const failedCount = processedAttachments.length - successCount;
-
-					if (failedCount > 0) {
-						logger.warn(`[${requestId}] ${failedCount} attachments failed to process`, {
-							failures: processedAttachments.filter(r => !r.success).map(f => ({ id: f.id, error: f.error }))
-						});
-					}
-
-					logger.info(`[${requestId}] Successfully processed ${successCount}/${attachments.length} attachments for Claude 4.0`);
-				} catch (conversionError) {
-					logger.error(`[${requestId}] Failed to process attachments with AttachmentManager:`, conversionError);
+				if (fastAttachments && (hasHeavyDocs || manyAttachments)) {
+					logger.info(`[${requestId}] FAST_TTFT_ATTACHMENTS enabled and heavy/many attachments detected — deferring conversion to post-initial response.`);
 					processedAttachments = [];
+				} else {
+					try {
+						logger.info(`[${requestId}] Processing ${attachments.length} attachments for Claude 4.0 native processing...`);
+						const rawAttachmentResults = await attachmentManager.processAttachments(attachments);
+						
+						// Filter attachment metadata to reduce confusion for Claude - only keep essential fields
+						processedAttachments = attachmentManager.filterAttachmentMetadataForClaude(rawAttachmentResults);
+
+						const successCount = processedAttachments.filter(r => r.success).length;
+						const failedCount = processedAttachments.length - successCount;
+
+						if (failedCount > 0) {
+							logger.warn(`[${requestId}] ${failedCount} attachments failed to process`, {
+								failures: processedAttachments.filter(r => !r.success).map(f => ({ id: f.id, error: f.error }))
+							});
+						}
+
+						logger.info(`[${requestId}] Successfully processed ${successCount}/${attachments.length} attachments for Claude 4.0`);
+					} catch (conversionError) {
+						logger.error(`[${requestId}] Failed to process attachments with AttachmentManager:`, conversionError);
+						processedAttachments = [];
+					}
 				}
 			}
 

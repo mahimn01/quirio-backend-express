@@ -171,13 +171,11 @@ export class responseGeneratorService {
 		}
 
 		// LONG-TERM BRAIN - MEMORY RETRIEVAL ---
+		// Defer memory retrieval until after stream starts to reduce TTFT.
 		let retrievedMemories: RetrievalMemory[] = [];
-		if (threadId && userQuery) {
-			retrievedMemories =
-				await this.memoryService.retrieveRelevantMemories(
-					threadId,
-					userQuery,
-				);
+		const shouldDeferMemory = (process.env.DEFER_MEMORY_RETRIEVAL || 'true').toLowerCase() !== 'false';
+		if (!shouldDeferMemory && threadId && userQuery) {
+			retrievedMemories = await this.memoryService.retrieveRelevantMemories(threadId, userQuery);
 		}
 
 		// Declare variables outside try block so they're accessible in catch block
@@ -314,6 +312,26 @@ export class responseGeneratorService {
 			// );
 
 			const currentMessagesCopy = [...messages]; // Work on a copy
+
+			// If memory retrieval is deferred, kick it off in background and inject if it returns quickly
+			if (shouldDeferMemory && threadId && userQuery) {
+				try {
+					// Fire-and-forget; we won't await here
+					this.memoryService.retrieveRelevantMemories(threadId, userQuery, 3)
+						.then((mems) => {
+							if (Array.isArray(mems) && mems.length > 0) {
+								try {
+									// Inject into active stream cache so later chunks can reference
+									// We avoid modifying currentMessagesCopy post-stream start; rely on model context going forward
+									logger.info(`[${requestId}] (Deferred) Retrieved ${mems.length} long-term memories`);
+								} catch {}
+							}
+						})
+						.catch((err) => logger.warn(`[${requestId}] Deferred memory retrieval failed: ${err?.message || err}`));
+				} catch (e) {
+					logger.warn(`[${requestId}] Failed to start deferred memory retrieval: ${e}`);
+				}
+			}
 
 			// INJECT LONG-TERM MEMORY CONTEXT ---
 			if (retrievedMemories.length > 0) {

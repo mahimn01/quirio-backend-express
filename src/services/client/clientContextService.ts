@@ -64,6 +64,7 @@ function safeDecryptClientData(clientData: any): any {
  * with rich data fetching and structured formatting.
  */
 class ClientContextService {
+	private tableDiscoveryCache: { checked: boolean; clientSuggestedHomesTable?: string; joinCols?: { homeFkQuoted: string; clientFkQuoted: string } } = { checked: false };
 	/**
 	 * Get client details associated with a chat
 	 * @param chatId ID of the chat
@@ -161,19 +162,24 @@ class ClientContextService {
 						`Fetching suggested homes for client ${client.id}`,
 					);
 
-					// Try to fetch through the association table if available
-					const clientSuggestedHomesTable = await db.sequelize
-						.getQueryInterface()
-						.showAllTables()
-						.then((tables: string[]) =>
-							tables.find(
-								(t: string) =>
-									t.toLowerCase() ===
-									'clientsuggestedhomes' ||
-									t.toLowerCase() ===
-									'client_suggested_homes',
-							),
-						);
+					// Try to fetch through the association table if available (cached discovery)
+					let clientSuggestedHomesTable = this.tableDiscoveryCache.clientSuggestedHomesTable;
+					if (!this.tableDiscoveryCache.checked) {
+						clientSuggestedHomesTable = await db.sequelize
+							.getQueryInterface()
+							.showAllTables()
+							.then((tables: string[]) =>
+										tables.find(
+											(t: string) =>
+												t.toLowerCase() ===
+													'clientsuggestedhomes' ||
+												t.toLowerCase() ===
+													'client_suggested_homes',
+											),
+								);
+						this.tableDiscoveryCache.clientSuggestedHomesTable = clientSuggestedHomesTable;
+						this.tableDiscoveryCache.checked = true;
+					}
 
 					if (clientSuggestedHomesTable) {
 							// Use raw query to fetch suggested homes with correct table and FK names
@@ -189,17 +195,23 @@ class ClientContextService {
 							const quotedHomeTable = quoteTable(homeTableName);
 							const quotedJoinTable = quoteTable(clientSuggestedHomesTable);
 
-							// Detect correct FK column names in join table
+							// Detect correct FK column names in join table (cached)
 							let homeFkQuoted = '"homeId"';
 							let clientFkQuoted = '"clientId"';
 							try {
-								const joinCols: any = await qi.describeTable(
-									clientSuggestedHomesTable,
-								);
-								if (joinCols?.homeId) homeFkQuoted = '"homeId"';
-								else if (joinCols?.home_id) homeFkQuoted = '"home_id"';
-								if (joinCols?.clientId) clientFkQuoted = '"clientId"';
-								else if (joinCols?.client_id) clientFkQuoted = '"client_id"';
+								let cachedCols = this.tableDiscoveryCache.joinCols;
+								if (!cachedCols) {
+									const described: any = await qi.describeTable(
+										clientSuggestedHomesTable,
+									);
+									cachedCols = {
+										homeFkQuoted: described?.homeId ? '"homeId"' : '"home_id"',
+										clientFkQuoted: described?.clientId ? '"clientId"' : '"client_id"',
+									};
+									this.tableDiscoveryCache.joinCols = cachedCols;
+								}
+								homeFkQuoted = cachedCols.homeFkQuoted;
+								clientFkQuoted = cachedCols.clientFkQuoted;
 							} catch (e) {
 								// If describeTable fails, keep defaults and proceed
 								logger.debug(
