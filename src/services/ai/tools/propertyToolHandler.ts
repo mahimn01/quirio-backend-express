@@ -482,6 +482,7 @@ async function handlePropertyDataToolCall(
 			| PropertyHandlerResult['structuredData']
 			| undefined = undefined;
 		let properties: PropertyDetail[] = [];
+		let savedHomeIdsGlobal: string[] = [];
 		let marketStats: any = null;
 		let location: Location | undefined = extractLocation(
 			args,
@@ -563,12 +564,13 @@ async function handlePropertyDataToolCall(
 					throw new Error(LOCATION_ERROR_MESSAGE);
 				}
 				const months = args.options?.recentMonths || 6;
-				properties =
+				properties = ensureArray(
 					await propertySearchService.getRecentlySoldProperties(
 						location,
 						months,
 						options,
-					);
+					)
+				);
 				// **ENHANCED RESPONSE WITH COORDINATION**
 				payload = createEnhancedPropertyResponse(
 					properties,
@@ -580,20 +582,10 @@ async function handlePropertyDataToolCall(
 					dataIntensity
 				);
 				
-				// **ENHANCED STRUCTURED DATA**
+				// **ENHANCED STRUCTURED DATA** (will be finalized post-save)
 				structuredPayload = {
 					type: 'propertyList',
-					properties: properties.map(prop => ({
-						...prop,
-						// Ensure consistent ID mapping preparation
-						originalApiId: prop.id || prop.apiId,
-						databaseId: null, // Will be set after save
-						needsSave: true,
-						sourceAction: 'get_recently_sold'
-					})),
-					save_required: true,
-					iteration_ready: true,
-					source_iteration: 1 // Will be updated by response generator
+					properties: properties,
 				};
 				break;
 			}
@@ -2012,13 +2004,48 @@ async function handlePropertyDataToolCall(
 			logger.warn(`[PropertyTool] No valid properties array found in payload for processing`);
 		}
 		
-		// --- STRUCTURED PAYLOAD: Send RAW properties for database save, not filtered ---
-		// This ensures the responseGenerator saves complete raw data
+		// --- DIRECT DATABASE SAVE (Unified) ---------------------------------------
+		// Save RAW properties for ANY action that returned a property list.
+		if (
+			Array.isArray(rawPropertiesForDatabase) &&
+			rawPropertiesForDatabase.length > 0 &&
+			messageId && chatId && userId
+		) {
+			try {
+				logger.info(
+					`[PropertyTool] (Unified) Attempting to save ${rawPropertiesForDatabase.length} properties with messageId=${messageId}, chatId=${chatId}, userId=${userId}`,
+				);
+				savedHomeIdsGlobal = await savePropertiesToDatabase(
+					rawPropertiesForDatabase,
+					messageId,
+					chatId,
+					userId,
+				);
+				logger.info(
+					`[PropertyTool] (Unified) Saved ${savedHomeIdsGlobal.length}/${rawPropertiesForDatabase.length} properties to database`,
+				);
+			} catch (unifiedSaveErr) {
+				logger.error(
+					`[PropertyTool] (Unified) Failed saving properties for action ${args?.action}:`,
+					unifiedSaveErr,
+				);
+			}
+		} else {
+			logger.warn(
+				`[PropertyTool] (Unified) Skipped saving: props=${rawPropertiesForDatabase?.length || 0}, messageId=${messageId}, chatId=${chatId}, userId=${userId}`,
+			);
+		}
+
+		// Finalize structured payload metadata consistently
 		if (structuredPayload && structuredPayload.type === 'propertyList') {
-			// CRITICAL: Send raw properties to database, not filtered ones
-			(structuredPayload as any).properties = rawPropertiesForDatabase;
-			(structuredPayload as any).save_required = true;
-			logger.info(`[PropertyTool] Structured payload contains ${rawPropertiesForDatabase.length} RAW properties for database save`);
+			(structuredPayload as any).properties = rawPropertiesForDatabase || [];
+			(structuredPayload as any).savedHomeIds = savedHomeIdsGlobal || [];
+			(structuredPayload as any).databaseSaveComplete = Array.isArray(savedHomeIdsGlobal);
+			(structuredPayload as any).savedCount = savedHomeIdsGlobal?.length || 0;
+			(structuredPayload as any).save_required = false;
+			logger.info(
+				`[PropertyTool] Structured payload finalized: raw=${rawPropertiesForDatabase?.length || 0}, saved=${savedHomeIdsGlobal?.length || 0}`,
+			);
 		}
 
 		// --- Return structured result ---
