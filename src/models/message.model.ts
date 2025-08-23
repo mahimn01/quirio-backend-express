@@ -558,6 +558,15 @@ export function initMessageModel(sequelize: Sequelize): void {
 				set: getJsonSetter('uiControls'),
 				field: 'ui_controls',
 			},
+			// Persisted reasoning episodes (enterprise-grade traceability)
+			thinkingEpisodes: {
+				type: DataTypes.JSONB,
+				allowNull: true,
+				defaultValue: [],
+				get: getJsonGetter('thinkingEpisodes'),
+				set: getJsonSetter('thinkingEpisodes'),
+				field: 'thinking_episodes',
+			},
 			// New fields for enhanced knowledge gathering
 			gatheredKnowledge: {
 				type: DataTypes.TEXT,

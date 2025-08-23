@@ -424,6 +424,19 @@ export class AttachmentManager {
         if (result.fileBlock) {
           // Handle files with fileBlock (PDFs and images)
           if (result.fileBlock.type === 'document' && result.metadata.mimeType === 'application/pdf') {
+            // If we extracted text via LlamaParse, include it in combinedTextContent
+            if (result.metadata.base64Data) {
+              try {
+                const decoded = Buffer.from(result.metadata.base64Data, 'base64').toString('utf8');
+                const fileHeader = `\n\n--- ${result.metadata.fileName} (PDF Extracted Text) ---\n`;
+                const conversionNote = result.metadata.conversionApplied ? `(Converted: ${result.metadata.conversionApplied})\n` : '';
+                combinedTextContent += `${fileHeader}${conversionNote}${decoded}\n`;
+                logger.info(`Added extracted PDF text to message content`, { fileName: result.metadata.fileName, length: decoded.length });
+              } catch (e) {
+                logger.warn(`Failed decoding extracted PDF text for ${result.metadata.fileName}`);
+              }
+            }
+            // Always keep the document block as well (Claude path)
             documentBlocks.push(result.fileBlock);
           } else if (result.fileBlock.type === 'image') {
             imageBlocks.push(result.fileBlock);
@@ -715,6 +728,28 @@ export class AttachmentManager {
         }
       }
 
+      // For PDFs, attempt LlamaParse text extraction while retaining the original PDF as a fileBlock
+      // This allows Claude to receive the PDF block and OpenAI to read extracted text
+      let pdfExtractedTextBase64: string | undefined;
+      if (mimeType === 'application/pdf') {
+        try {
+          const convertedFromPdf = await this.convertPdfFile(filePath, fileName, requestId);
+          if (convertedFromPdf && convertedFromPdf.filePath) {
+            const txt = await fs.promises.readFile(convertedFromPdf.filePath, 'utf8');
+            pdfExtractedTextBase64 = Buffer.from(txt, 'utf8').toString('base64');
+            if (convertedFromPdf.extractedImages && convertedFromPdf.extractedImages.length > 0) {
+              (attachment as any)._extractedImages = convertedFromPdf.extractedImages;
+            }
+            conversionApplied = conversionApplied
+              ? `${conversionApplied}, ${convertedFromPdf.conversionApplied || 'PDF text extraction'}`
+              : (convertedFromPdf.conversionApplied || 'PDF text extraction');
+            logger.info(`[${requestId}] Added extracted PDF text to message (length=${txt.length})`);
+          }
+        } catch (e: any) {
+          logger.warn(`[${requestId}] PDF text extraction skipped due to error: ${e?.message || e}`);
+        }
+      }
+
       // Handle image compression if needed
       if (mimeType.startsWith('image/') && this.config.imageCompressionEnabled && sharp) {
         const compressedImage = await this.compressImageIfNeeded(filePath, requestId);
@@ -791,7 +826,8 @@ export class AttachmentManager {
           conversionApplied,
           originalFormat,
           compressionRatio: compressionRatio !== 1 ? compressionRatio : undefined,
-          base64Data: shouldCreateFileBlock ? undefined : base64Data, // Store base64 for text files
+          // Include extracted PDF text if available; otherwise include base64 only for non-fileBlock types
+          base64Data: pdfExtractedTextBase64 ?? (shouldCreateFileBlock ? undefined : base64Data),
           imageAnalysis
         }
       };
@@ -817,6 +853,11 @@ export class AttachmentManager {
     try {
       const ext = path.extname(fileName).toLowerCase();
       
+      // Handle PDF files via LlamaParse (text + images)
+      if (mimeType === 'application/pdf' || ext === '.pdf') {
+        return await this.convertPdfFile(filePath, fileName, requestId);
+      }
+
       // Handle DOCX files
       if (mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || ext === '.docx') {
         return await this.convertDocxFile(filePath, fileName, requestId);
@@ -837,6 +878,81 @@ export class AttachmentManager {
       return null;
     } catch (error: any) {
       logger.error(`[${requestId}] File conversion failed for ${fileName}:`, error);
+      return null;
+    }
+  }
+
+  private async convertPdfFile(
+    filePath: string,
+    fileName: string,
+    requestId: string
+  ): Promise<ResolvedFileDetails | null> {
+    const baseName = path.basename(fileName, path.extname(fileName));
+    try {
+      // Try LlamaParse for superior PDF parsing with OCR and image extraction
+      const mockAttachment = {
+        id: crypto.randomUUID(),
+        type: 'file' as any,
+        name: fileName,
+        mimeType: 'application/pdf',
+        fileReference: path.basename(filePath),
+        filePath: filePath,
+      };
+
+      const llamaParser = new LlamaAttachmentParsing({
+        resultType: this.conversionConfig.documentConversion.llamaParseResultType as any,
+        extractImages: true,
+        enableOcr: true,
+      });
+
+      const results = await llamaParser.processAttachmentsWithLlamaParse([mockAttachment], {
+        preferLibreOffice: false,
+        optimizeForClaude: true,
+      });
+
+      if (results.length > 0) {
+        const textResult = results.find((r) => r.type === 'text' && r.content);
+        const extractedImages = results.filter((r) => r.isExtractedImage);
+
+        if (textResult && textResult.content) {
+          const resultType = this.conversionConfig.documentConversion.llamaParseResultType || 'markdown';
+          const ext = resultType === 'markdown' ? '.md' : '.txt';
+          const outMime = resultType === 'markdown' ? 'text/markdown' : 'text/plain';
+          const convertedPath = path.join(path.dirname(filePath), `${baseName}_llamaparse${ext}`);
+
+          await fs.promises.writeFile(convertedPath, textResult.content, 'utf8');
+          const stats = await fs.promises.stat(convertedPath);
+
+          logger.info(
+            `[${requestId}] LlamaParse PDF conversion successful: ${textResult.content.length} characters extracted, ${extractedImages.length} images found`
+          );
+
+          // Track LlamaParse usage
+          this.metrics.conversionsApplied.llamaParse++;
+
+          // Expose extracted images for subsequent processing into image blocks
+          if (extractedImages.length > 0) {
+            (mockAttachment as any)._extractedImages = extractedImages;
+          }
+
+          return {
+            filePath: convertedPath,
+            fileName: `${baseName}.md`,
+            fileSize: stats.size,
+            mimeType: outMime,
+            conversionApplied: `PDF to ${resultType.toUpperCase()} (LlamaParse)${
+              extractedImages.length > 0 ? ` + ${extractedImages.length} images` : ''
+            }`,
+            extractedImages,
+          };
+        }
+      }
+
+      // If LlamaParse did not return text, fallback to returning null so original PDF remains as fileBlock
+      logger.warn(`[${requestId}] LlamaParse returned no text for PDF ${fileName}; keeping as file block only`);
+      return null;
+    } catch (error: any) {
+      logger.warn(`[${requestId}] LlamaParse PDF conversion failed for ${fileName}, keeping as file block:`, error.message);
       return null;
     }
   }
@@ -2334,9 +2450,12 @@ export class AttachmentManager {
 
         // Attempt conversion for DOCX/XLSX/HTML before base64 encoding so Claude gets readable text
         let conversionApplied = '';
+        // For PDFs, try LlamaParse OCR to produce text while retaining the PDF block for Claude
+        let pdfExtractedTextBase64: string | undefined;
         try {
           const ext = (path.extname(fileName) || '').toLowerCase();
           const convertible = this.config.conversionMimeTypes.has(mimeType) || ['.docx', '.doc', '.xlsx', '.xls', '.html', '.htm'].includes(ext);
+          const isPdf = mimeType === 'application/pdf' || ext === '.pdf';
           if (convertible) {
             // Ensure tmp directory exists
             const tmpDir = path.join(process.cwd(), 'tmp');
@@ -2373,6 +2492,28 @@ export class AttachmentManager {
               mimeType = 'text/plain';
               conversionApplied = 'Fallback note (conversion unavailable)';
               logger.warn(`[${requestId}] Conversion unavailable; substituting readable note for ${documentId}`);
+            }
+          } else if (isPdf) {
+            // Ensure tmp directory exists
+            const tmpDir = path.join(process.cwd(), 'tmp');
+            try { await fs.promises.mkdir(tmpDir, { recursive: true }); } catch (e) { /* ignore */ }
+            const originalTempPath = path.join(tmpDir, `${document.id}_${Date.now()}${ext || ''}`);
+            await fs.promises.writeFile(originalTempPath, fileContent);
+            this.tempFiles.add(originalTempPath);
+
+            // Run LlamaParse OCR/text extraction for PDF
+            const convertedFromPdf = await this.convertPdfFile(originalTempPath, fileName, requestId);
+            if (convertedFromPdf && convertedFromPdf.filePath) {
+              const txt = await fs.promises.readFile(convertedFromPdf.filePath, 'utf8');
+              pdfExtractedTextBase64 = Buffer.from(txt, 'utf8').toString('base64');
+              conversionApplied = convertedFromPdf.conversionApplied || conversionApplied;
+              this.tempFiles.add(convertedFromPdf.filePath);
+              if (convertedFromPdf.extractedImages && convertedFromPdf.extractedImages.length > 0) {
+                (attachment as any)._extractedImages = convertedFromPdf.extractedImages;
+              }
+              logger.info(`[${requestId}] LlamaParse PDF extraction successful (user-docs): ${txt.length} chars, images=${(convertedFromPdf.extractedImages||[]).length}`);
+            } else {
+              logger.warn(`[${requestId}] LlamaParse PDF extraction returned no text (user-docs): ${fileName}`);
             }
           }
         } catch (convErr: any) {
@@ -2420,7 +2561,8 @@ export class AttachmentManager {
             mimeType,
             fileSize,
             processedAt: new Date(),
-            base64Data: shouldCreateFileBlock ? undefined : base64Data, // For text conversion
+            // Include extracted PDF text if available; otherwise include base64 only for non-fileBlock types
+            base64Data: pdfExtractedTextBase64 ?? (shouldCreateFileBlock ? undefined : base64Data),
             documentId: document.id,
             conversionApplied: conversionApplied || undefined
           }

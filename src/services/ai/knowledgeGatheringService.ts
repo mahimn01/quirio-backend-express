@@ -17,6 +17,7 @@ import websocketService from '../websocketService';
 // Removed import for streamingService as it's not directly used here;
 // DB/WS updates are handled directly or via claudeService internal mechanisms if applicable.
 import { claudeService } from './claudeService'; // Use the provided claudeService
+import { openaiService } from './openai/OpenAIService';
 import { ClientDetails } from '../client/types';
 import { IntentClassification } from './intentClassificationService';
 import handleToolCalls from './tools/handlers'; // Central tool handler
@@ -289,7 +290,7 @@ Note: ${attachments.length} file(s) attached. Focus knowledge gathering on exter
 					currentStatus,
 				);
 
-				// --- Call Claude for this iteration ---
+				// --- Call Provider for this iteration ---
 				let currentIterationToolCalls: ClaudeToolCall[] = [];
 				let currentIterationText = ''; // To capture any (unwanted) text from LLM
 				let claudeIterationResponse: ClaudeResponse | null = null;
@@ -316,15 +317,30 @@ Note: ${attachments.length} file(s) attached. Focus knowledge gathering on exter
 						},
 					};
 
-					claudeIterationResponse = await claudeService.streamMessage(
-						{
-							...baseApiParams,
+					const provider = (process.env.AI_PROVIDER || 'openai').toLowerCase();
+					if (provider === 'openai') {
+						const openaiParams: any = {
+							model: process.env.OPENAI_MODEL || 'gpt-5',
+							max_tokens: 4000,
 							messages: currentMessagesForLoop,
-							model: process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219',
-							max_tokens: Number(process.env.CLAUDE_MAX_TOKENS) || 50000,
-						},
-						iterationStreamingOptions,
-					);
+							system: `You are an iterative knowledge gathering assistant. Use the available tools to collect necessary information only. Output tool calls or stay empty.`,
+							tools: this.knowledgeTools,
+						};
+						claudeIterationResponse = await openaiService.streamMessage(
+							openaiParams,
+							iterationStreamingOptions,
+						);
+					} else {
+						claudeIterationResponse = await claudeService.streamMessage(
+							{
+								...baseApiParams,
+								messages: currentMessagesForLoop,
+								model: process.env.CLAUDE_MODEL || 'claude-3-7-sonnet-20250219',
+								max_tokens: Number(process.env.CLAUDE_MAX_TOKENS) || 50000,
+							},
+							iterationStreamingOptions,
+						);
+					}
 
 					if (claudeIterationResponse) {
 						currentIterationToolCalls = claudeService.extractToolCalls(

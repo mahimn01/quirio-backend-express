@@ -388,11 +388,16 @@ export class assistantService {
 			}
 
 			// 3. Create Internal Streaming Callbacks *now* that messageId is confirmed
+			const provider = (process.env.AI_PROVIDER || 'openai').toLowerCase();
+			const initialPhase = provider === 'openai' ? MessagePhase.RESPONSE : MessagePhase.THINKING;
 			const internalStreamingCallbacks =
 				streamingService.createStreamingCallbacks(
 					messageId,
 					chatId,
-					MessagePhase.THINKING, // Start earlier to show immediate activity
+					initialPhase,
+					initialPhase,
+					requestId,
+					true,
 				);
 			logger.info(
 				`[${requestId}] Internal streaming callbacks created for ${messageId}`,
@@ -459,12 +464,19 @@ export class assistantService {
 				return mt.includes('pdf') || mt.includes('word') || mt.includes('officedocument') || mt.includes('excel') || mt.includes('spreadsheet');
 			});
 			const manyAttachments = (attachments?.length || 0) > 2;
-			if (attachments && attachments.length > 0) {
-				if (fastAttachments && (hasHeavyDocs || manyAttachments)) {
+            if (attachments && attachments.length > 0) {
+                if (fastAttachments && (hasHeavyDocs || manyAttachments)) {
 					logger.info(`[${requestId}] FAST_TTFT_ATTACHMENTS enabled and heavy/many attachments detected — deferring conversion to post-initial response.`);
 					processedAttachments = [];
 				} else {
 					try {
+                        // Emit WS: reading attachments started (for precise ActivityFooter state)
+                        try {
+                            if (messageId) {
+                                logger.info(`[${requestId}] WS: readingAttachments=true for message ${messageId}`);
+                                websocketService.emitMessageUpdate(chatId, messageId, { readingAttachments: true });
+                            }
+                        } catch { /* noop */ }
 						logger.info(`[${requestId}] Processing ${attachments.length} attachments for Claude 4.0 native processing...`);
 						const rawAttachmentResults = await attachmentManager.processAttachments(attachments);
 						
@@ -481,9 +493,17 @@ export class assistantService {
 						}
 
 						logger.info(`[${requestId}] Successfully processed ${successCount}/${attachments.length} attachments for Claude 4.0`);
-					} catch (conversionError) {
+                    } catch (conversionError) {
 						logger.error(`[${requestId}] Failed to process attachments with AttachmentManager:`, conversionError);
 						processedAttachments = [];
+                    } finally {
+                        // Emit WS: reading attachments finished
+                        try {
+                            if (messageId) {
+                                logger.info(`[${requestId}] WS: readingAttachments=false for message ${messageId}`);
+                                websocketService.emitMessageUpdate(chatId, messageId, { readingAttachments: false });
+                            }
+                        } catch { /* noop */ }
 					}
 				}
 			}
@@ -500,6 +520,18 @@ export class assistantService {
 					content: currentUserMessageContent
 				} as ChatCompletionMessageParam
 			];
+
+			// Provider-specific sanitation: remove PDF/document blocks for OpenAI path
+			if ((process.env.AI_PROVIDER || 'openai').toLowerCase() === 'openai') {
+				try {
+					for (let i = 0; i < messagesForGenerator.length; i++) {
+						const m: any = messagesForGenerator[i];
+						if (Array.isArray(m?.content)) {
+							m.content = m.content.filter((b: any) => b && b.type !== 'document');
+						}
+					}
+				} catch { /* noop */ }
+			}
 
 			// 4. Log processing results and message structure
 			logger.debug(`[${requestId}] Prepared ${messagesForGenerator.length} messages for Response Generator (using Claude 4.0 attachment format).`);

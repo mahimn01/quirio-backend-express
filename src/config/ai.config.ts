@@ -4,10 +4,11 @@
  * AI configuration settings
  */
 export const AI_CONFIG = {
+	provider: (process.env.AI_PROVIDER || 'openai').toLowerCase(),
 	// OpenAI API configuration
 	openai: {
 		// Default model to use for direct completions
-		defaultModel: process.env.OPENAI_MODEL || 'gpt-4-turbo-preview',
+		defaultModel: process.env.OPENAI_MODEL || 'gpt-5',
 
 		// Model to use for intent classification (should be faster)
 		intentClassificationModel: process.env.INTENT_CLASSIFICATION_MODEL || 'gpt-3.5',

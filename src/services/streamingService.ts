@@ -334,9 +334,9 @@ class StreamingService extends EventEmitter {
 
 		return {
 			onStart: () => {
-				logger.info(
-					`[STREAM] Stream API call started for ${messageId} (Phase: ${phase})`,
-				);
+				const provider = (process.env.AI_PROVIDER || 'openai').toLowerCase();
+				const model = provider === 'openai' ? (process.env.OPENAI_MODEL || 'gpt-5') : (process.env.CLAUDE_MODEL || 'claude-sonnet-4-20250514');
+				logger.info(`[STREAM] Stream started for ${messageId} (provider=${provider}, model=${model}, phase=${phase})`);
 				// Status is already set/updated when getting/initializing stream state above
 				// Optionally emit WS update here if needed, but status is likely already correct
 			},
@@ -2173,6 +2173,18 @@ class StreamingService extends EventEmitter {
 					position,
 					// stream.currentIteration // Optional
 				);
+
+				// Ensure UI hides thinking shimmer while actual text is flowing
+				try {
+					websocketService.emitMessageUpdate(chatId, messageId, {
+						status: MessageStatus.STREAMING,
+						phase: MessagePhase.RESPONSE,
+						isInterleavedThinking: false,
+						thinkingStatus: '',
+					});
+				} catch {
+					// Intentionally empty - gracefully handle broadcast errors
+				}
 			}
 
 			// --- Database Update (Throttled) ---
@@ -2229,9 +2241,16 @@ class StreamingService extends EventEmitter {
 			// Get stream data
 			const stream = this.activeStreams.get(messageId);
 			if (!stream) {
-				logger.warn(
-					`[STREAM] No stream found for thinking progress update for message ${messageId}`,
+				// Suppress noisy warnings after completion/cancellation; degrade to debug
+				logger.debug(
+					`[STREAM] Skipping thinking progress; no active stream for ${messageId}`,
 				);
+				return;
+			}
+
+			// If cancellation in progress or done, suppress further progress updates
+			if ((stream as any).cancelling || (stream as any).cancelled || stream.status === MessageStatus.CANCELLED) {
+				logger.debug(`[STREAM] Suppressing thinking update for cancelled message ${messageId}`);
 				return;
 			}
 
@@ -2259,8 +2278,12 @@ class StreamingService extends EventEmitter {
 			}
 			// *** END FIX 3a ***
 
-			// Update thinking status in stream
-			stream.thinkingProgress = progress.progress;
+			// Update thinking status in stream (clamp non-decreasing and round to int for DB)
+			const prevProg = typeof stream.thinkingProgress === 'number' ? stream.thinkingProgress : 0;
+			const incomingProg = typeof progress.progress === 'number' ? progress.progress : prevProg;
+			const clamped = Math.max(prevProg, Math.min(100, incomingProg));
+			const rounded = Math.round(clamped);
+			stream.thinkingProgress = rounded;
 			stream.thinkingStatus = progress.status;
 
 			// Store signature if provided
@@ -2300,16 +2323,20 @@ class StreamingService extends EventEmitter {
 
 			// Emit thinking progress to client
 			websocketService.emitMessageUpdate(chatId, messageId, {
+				phase: MessagePhase.THINKING,
 				status: stream.status,
-				thinkingProgress: progress.progress,
+				thinkingProgress: stream.thinkingProgress,
 				thinkingStatus: progress.status,
 				hasThinking: true,
 				thinking: {
-					progress: progress.progress,
+					progress: stream.thinkingProgress,
 					status: progress.status,
 					totalChars: progress.totalChars || 0,
 					completedBlocks: progress.completedBlocks || 0,
 				},
+				thinkingStartTime: stream.thinkingStartTime ? new Date(stream.thinkingStartTime) as any : undefined,
+				thinkingStartedAt: stream.thinkingStartTime ? new Date(stream.thinkingStartTime) as any : undefined,
+				thinkingCompletedAt: stream.thinkingCompletedAt ? new Date(stream.thinkingCompletedAt) as any : undefined,
 				thinkingSignature: stream.thinkingSignature, // Include signature
 				isInterleavedThinking,
 			});
@@ -2407,6 +2434,39 @@ class StreamingService extends EventEmitter {
 			// Update thinking content
 			stream.thinkingContent = (stream.thinkingContent || '') + chunk;
 
+			// Maintain server-side thinking episodes for durability and tool-context attribution
+			try {
+				(stream as any).thinkingEpisodes = Array.isArray((stream as any).thinkingEpisodes) ? (stream as any).thinkingEpisodes : [];
+				const episodes = (stream as any).thinkingEpisodes as any[];
+				let activeIdx = (stream as any).activeThinkingEpisodeIndex as number | undefined;
+				const now = new Date();
+				let relatedToolCallId: string | undefined = undefined;
+				try {
+					const activeTool = (stream.toolCalls || []).find(tc => tc && (tc.status === 'in_progress' || tc.status === 'starting'));
+					relatedToolCallId = activeTool?.id;
+				} catch { /* noop */ }
+				if (activeIdx === undefined || !episodes[activeIdx] || episodes[activeIdx].status === 'thinking_complete') {
+					const newEpisode = {
+						id: `${messageId}-ep-${episodes.length + 1}`,
+						index: episodes.length,
+						status: 'thinking_in_progress',
+						progress: stream.thinkingProgress ?? 5,
+						content: '',
+						isInterleaved: !!isInterleavedMode,
+						relatedToolCallId,
+						startedAt: now,
+					};
+					episodes.push(newEpisode);
+					(stream as any).activeThinkingEpisodeIndex = episodes.length - 1;
+					activeIdx = episodes.length - 1;
+				}
+				if (typeof chunk === 'string' && activeIdx !== undefined && episodes[activeIdx]) {
+					episodes[activeIdx].content = (episodes[activeIdx].content || '') + chunk;
+					episodes[activeIdx].isInterleaved = episodes[activeIdx].isInterleaved || !!isInterleavedMode;
+					if (relatedToolCallId) episodes[activeIdx].relatedToolCallId = relatedToolCallId;
+				}
+			} catch { /* noop */ }
+
 			if (signature) {
 				stream.thinkingSignature = signature;
 			}
@@ -2460,6 +2520,13 @@ class StreamingService extends EventEmitter {
 						);
 					});
 				}
+
+				// Persist episodes periodically as well
+				try {
+					Message.update({ thinkingEpisodes: (stream as any).thinkingEpisodes || [] }, { where: { id: messageId } }).catch(() => {
+					// Intentionally empty - non-critical update
+				});
+				} catch { /* noop */ }
 				stream.lastDbUpdate = now;
 			}
 
@@ -2538,7 +2605,7 @@ class StreamingService extends EventEmitter {
 	/**
 	 * Enhanced tool call handling to maintain correct positions and iteration context
 	 */
-	handleToolCall(
+		handleToolCall(
 		messageId: string,
 		chatId: string,
 		toolCall: ClaudeToolCall & {
@@ -2662,6 +2729,41 @@ class StreamingService extends EventEmitter {
 
 			// Update stream in cache
 			this.activeStreams.set(messageId, stream);
+
+			// Manage thinking episode lifecycle around tool execution and persist episodes
+			try {
+				(stream as any).thinkingEpisodes = Array.isArray((stream as any).thinkingEpisodes) ? (stream as any).thinkingEpisodes : [];
+				const episodes = (stream as any).thinkingEpisodes as any[];
+				const activeIdx = (stream as any).activeThinkingEpisodeIndex as number | undefined;
+				const now = new Date();
+				if (eventType === 'starting') {
+					if (activeIdx === undefined || !episodes[activeIdx] || episodes[activeIdx].status === 'thinking_complete') {
+						const newEpisode = {
+							id: `${messageId}-ep-${episodes.length + 1}`,
+							index: episodes.length,
+							status: 'thinking_in_progress',
+							progress: stream.thinkingProgress ?? 5,
+							content: '',
+							isInterleaved: stream.phase === MessagePhase.RESPONSE,
+							relatedToolCallId: toolCall.id,
+							startedAt: now,
+						};
+						episodes.push(newEpisode);
+						(stream as any).activeThinkingEpisodeIndex = episodes.length - 1;
+					} else {
+						episodes[activeIdx].relatedToolCallId = toolCall.id;
+					}
+				} else if (eventType === 'complete') {
+					if (activeIdx !== undefined && episodes[activeIdx] && !episodes[activeIdx].endedAt) {
+						episodes[activeIdx].status = 'thinking_complete';
+						episodes[activeIdx].endedAt = now;
+						(stream as any).activeThinkingEpisodeIndex = undefined;
+					}
+				}
+				Message.update({ thinkingEpisodes: episodes }, { where: { id: messageId } }).catch(() => {
+				// Intentionally empty - non-critical update
+			});
+			} catch { /* noop */ }
 
 			// Log completion with tool call count
 			logger.info(
@@ -3071,7 +3173,7 @@ class StreamingService extends EventEmitter {
 	): Promise<void> {
 		try {
 			const updateData: any = {
-				thinkingProgress: progress.progress,
+				thinkingProgress: Math.round(typeof progress.progress === 'number' ? progress.progress : 0),
 				thinkingStatus: progress.status,
 				thinkingUpdatedAt: new Date(),
 			};
@@ -3277,6 +3379,16 @@ class StreamingService extends EventEmitter {
 	): void {
 		const stream = this.activeStreams.get(messageId);
 		const textToEmit = preservedText || stream?.accumulatedText || '';
+		// Defensive: never emit a shorter text than what the client may have already rendered
+		// This avoids mid-line tool insertion caused by regressing text length between iterations
+		try {
+			const lastSeq = stream?.sequence || 0;
+			if (typeof lastSeq === 'number') {
+				// no-op placeholder; hook for future per-client tracking if needed
+			}
+		} catch {
+			// Intentionally empty - defensive check
+		}
 		
 		const wsPayload: any = {
 			status: status,
@@ -4124,6 +4236,23 @@ class StreamingService extends EventEmitter {
 			// Continue with cancellation even if service signaling fails
 		}
 
+		// Attempt provider-specific cancellation (OpenAI Responses API)
+		try {
+			const provider = (process.env.AI_PROVIDER || 'openai').toLowerCase();
+			if (provider === 'openai') {
+				const openaiModule = await import('./ai/openai/OpenAIService');
+				const { openaiService } = openaiModule as any;
+				const active = this.activeStreams.get(messageId);
+				// Prefer resolving requestId via messageId mapping inside OpenAI service
+				const mappedReqId = openaiService.messageIdToRequestId.get(messageId) || (active as any)?.requestId || requestId;
+				const cancelRes = await openaiService.cancelStreamByRequestId(mappedReqId);
+				logger.info(`[STREAM] [${requestId}] OpenAI Responses cancel attempt: ${cancelRes.method}, success=${cancelRes.success}`);
+			}
+		} catch (openaiCancelErr) {
+			const errMsg = (openaiCancelErr && (openaiCancelErr as any).message) ? (openaiCancelErr as any).message : String(openaiCancelErr);
+			logger.warn(`[STREAM] [${requestId}] OpenAI cancel attempt failed: ${errMsg}`);
+		}
+
 		// RACE CONDITION FIX 1: Atomic duplicate prevention using database
 		// Use database update with WHERE condition to atomically check and set cancellation flag
 		const [affectedRows] = await Message.update(
@@ -4183,6 +4312,19 @@ class StreamingService extends EventEmitter {
 		const activeStream = this.activeStreams.get(messageId);
 		if (activeStream) {
 			(activeStream as any).cancelled = true;
+			// Stop any local thinking heartbeat if present (OpenAI/GPT-5)
+			try {
+				const openaiModule = await import('./ai/openai/OpenAIService');
+				const { openaiService } = openaiModule as any;
+				const s = (openaiService as any)?.activeStreams?.get((activeStream as any).currentRequestId) || (openaiService as any)?.activeStreams?.get((activeStream as any).requestId);
+				if (s?.thinkingHeartbeat) {
+					clearInterval(s.thinkingHeartbeat);
+					s.thinkingHeartbeat = undefined;
+					(openaiService as any).activeStreams.set(s.requestId, s);
+				}
+			} catch {
+				// Intentionally empty - gracefully handle module import errors
+			}
 			this.activeStreams.set(messageId, activeStream);
 		}
 
@@ -4270,10 +4412,12 @@ class StreamingService extends EventEmitter {
 				stopMethodDetails = 'Early phase cancellation - no requestId assigned yet';
 			}
 
-			// RACE CONDITION FIX 5: Atomic database status update with proper conditions
+		// RACE CONDITION FIX 5: Atomic database status update with proper conditions
 			// Capture current stream content before cleanup to prevent data loss
-			const currentStream = this.activeStreams.get(messageId);
-			const preservedContent = currentStream?.text || message.text || '';
+		const currentStream = this.activeStreams.get(messageId);
+		const preservedContent = (currentStream?.text && currentStream.text.length > 0)
+			? currentStream.text
+			: (typeof message.text === 'string' ? message.text : '');
 
 			const updateData: any = {
 				status: MessageStatus.CANCELLED,

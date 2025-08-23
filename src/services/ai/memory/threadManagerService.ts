@@ -14,6 +14,7 @@ import {
 import { Op } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
 import Anthropic from '@anthropic-ai/sdk'; // Import Anthropic for MessageParam types
+import { Message as MessageModel } from '../../../models/message.model';
 import { sequelize } from '../../../config/database';
 
 // Configuration (ensure these are defined or imported)
@@ -194,6 +195,17 @@ class ThreadManagerService {
 						});
 					}
 					// ** FIX END **
+
+					// Inject redacted thinking marker if encrypted thinking exists (for GPT-5 continuity)
+					try {
+						if ((dbMessage as any).hasEncryptedThinking && (dbMessage as any).thinkingSignature) {
+							assistantContentBlocks.push({
+								type: 'redacted_thinking',
+								redacted_thinking: '[Encrypted reasoning]',
+								signature: (dbMessage as any).thinkingSignature,
+							} as any);
+						}
+					} catch {}
 
 					let parsedDbToolCalls: ClaudeToolCall[] = []; // Renamed to avoid confusion with API type
 					if (

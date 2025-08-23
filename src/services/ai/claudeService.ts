@@ -2720,9 +2720,8 @@ export class ClaudeService {
 				// Track the stream with requestId and AbortController
 				this.trackStream(requestId, abortController);
 
-				logger.info(
-					`Starting Claude API stream for request ${requestId}`,
-				);
+				const provider = 'anthropic';
+				logger.info(`Starting AI stream (provider=${provider}, model=${(streamParams as any)?.model || this.model}, requestId=${requestId})`);
 
 				// Initialize the stream with appropriate timeout, headers, and abort signal
 				const stream = (await this.circuitBreaker.execute(async () => {
@@ -2744,7 +2743,7 @@ export class ClaudeService {
 				const connectionCheckInterval = setInterval(() => {
 					const timeSinceLastEvent = Date.now() - lastEventTime;
 					if (timeSinceLastEvent > 30000) { // 30 seconds without events
-						logger.warn(`[${requestId}] No events received for ${timeSinceLastEvent}ms, connection may be stale`);
+						logger.warn(`[${requestId}] No stream events for ${timeSinceLastEvent}ms (provider=anthropic, model=${(streamParams as any)?.model || this.model})`);
 					}
 
 					// Check for too many processing errors

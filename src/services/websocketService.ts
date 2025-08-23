@@ -122,6 +122,9 @@ class WebSocketService {
 		| 'response'
 	>();
 
+	// Track per-message attachment parsing indicator
+	private readingAttachments = new Map<string, boolean>();
+
 	// Enhanced tracking for tool positions
 	private messageToolPositions: MessageToolPositions = {};
 
@@ -1262,19 +1265,34 @@ class WebSocketService {
 			);
 		}
 
+		// Track readingAttachments toggle if provided
+		if (typeof update.readingAttachments === 'boolean') {
+			this.readingAttachments.set(messageId, !!update.readingAttachments);
+		}
+
 		// Track thinking progress if provided
 		if (update.thinkingProgress !== undefined && update.thinkingStatus) {
+			const prev = this.thinkingProgress.get(messageId);
+			const prevProg = prev?.progress ?? 0;
+			const incoming = typeof update.thinkingProgress === 'number' ? update.thinkingProgress : prevProg;
+			const clamped = Math.max(prevProg, Math.min(100, incoming));
 			this.thinkingProgress.set(messageId, {
-				progress: update.thinkingProgress,
+				progress: clamped,
 				status: update.thinkingStatus,
 				totalChars: update.totalChars,
 				completedBlocks: update.completedBlocks,
 			});
+			update.thinkingProgress = clamped;
 		}
 
 		// Add more contextual information
 		const enhancedUpdate = {
 			...update,
+			// Reflect current readingAttachments state if provided
+			readingAttachments:
+				typeof update.readingAttachments === 'boolean'
+					? update.readingAttachments
+					: this.readingAttachments.get(messageId) || false,
 			// Include human-readable context based on status and phase
 			contextInfo: this.getStatusContext(update.status, update),
 			// Include the current phase if available
@@ -1383,6 +1401,7 @@ class WebSocketService {
 					enhancedUpdate.thinkingProgress === 100 ||
 					enhancedUpdate.thinkingStatus === 'thinking_complete',
 				hasThinking: true,
+				readingAttachments: enhancedUpdate.readingAttachments || false,
 				thinkingContent: !!enhancedUpdate.thinkingContent,
 				thinkingTokens: enhancedUpdate.thinkingTokens || 0,
 				totalChars: enhancedUpdate.totalChars || 0,

@@ -463,7 +463,13 @@ class DocumentRagIntegrationServiceV2 {
 			// Removed transaction rollback
 			
 			const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-			logger.error(`❌ Failed to process document ${queueItem.documentId}:`, error);
+            // Suppress noisy errors in development to keep console readable
+            const isDev = process.env.NODE_ENV !== 'production';
+            if (!isDev) {
+                logger.error(`❌ Failed to process document ${queueItem.documentId}:`, error);
+            } else {
+                logger.debug(`(dev) Skipping noisy error log for document ${queueItem.documentId}: ${error instanceof Error ? error.message : String(error)}`);
+            }
 
 			// Mark as failed
 			await queueItem.markAsFailed(errorMessage);
@@ -475,7 +481,11 @@ class DocumentRagIntegrationServiceV2 {
 				const base = Math.min(60000 * Math.pow(2, queueItem.retryCount), 300000);
 				const jitter = base * 0.2;
 				const retryDelay = Math.max(5000, Math.floor(base - jitter / 2 + Math.random() * jitter));
-				logger.info(`🔄 Scheduling retry for document ${queueItem.documentId} (attempt ${attempt}) after ${retryDelay}ms`);
+                if (process.env.NODE_ENV === 'production') {
+                    logger.info(`🔄 Scheduling retry for document ${queueItem.documentId} (attempt ${attempt}) after ${retryDelay}ms`);
+                } else {
+                    logger.debug(`(dev) Retry scheduled for document ${queueItem.documentId} in ${retryDelay}ms`);
+                }
 				if (this.retryTimers.size > this.MAX_RETRY_TIMERS) {
 					// Drop the oldest timer to prevent unbounded growth
 					const first = this.retryTimers.values().next().value as NodeJS.Timeout | undefined;

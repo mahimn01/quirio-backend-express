@@ -15,6 +15,7 @@ import {
 import { Chat } from '../../models/chat.model';
 import { getActionTools, getAllTools } from './tools/definitions';
 import { claudeService } from './claudeService';
+import { openaiService } from './openai/OpenAIService';
 import { ClientDetails } from '../client/types';
 import { IntentClassification } from './intentClassificationService';
 import websocketService from '../websocketService';
@@ -78,6 +79,13 @@ export class responseGeneratorService {
 		cancelled: boolean;
 		startTime: number;
 	}>();
+
+	// Helper: Check and throw on cancellation to unwind quickly
+	private assertNotCancelled(requestId: string) {
+		if (this.isRequestCancelled(requestId)) {
+			throw new Error('REQUEST_CANCELLED');
+		}
+	}
 
 	constructor() {
 		logger.info('Enhanced Response Generator Service initialized');
@@ -152,11 +160,13 @@ export class responseGeneratorService {
 	): Promise<ThreadResponse> {
 		const finalRequestId = requestId || uuidv4().substring(0, 8); // Use provided requestId or generate new one
 		const startTime = Date.now();
+		const provider = (process.env.AI_PROVIDER || 'openai').toLowerCase();
+		const selectedModel = provider === 'openai'
+			? (process.env.OPENAI_MODEL || 'gpt-5')
+			: (process.env.CLAUDE_MODEL || 'claude-sonnet-4-20250514');
 		
-		// DEBUG: Log messageId parameter to trace the issue
-		logger.info(
-			`[${finalRequestId}] Generating enhanced Claude response with extended thinking - ${new Date().toISOString()}`,
-		);
+		// Log provider/model being used for this response generation
+		logger.info(`[${finalRequestId}] Generating AI response (provider=${provider}, model=${selectedModel}) at ${new Date().toISOString()}`);
 		logger.info(
 			`[${finalRequestId}] DEBUG: messageId parameter: ${messageId} (type: ${typeof messageId})`,
 		);
@@ -278,12 +288,19 @@ export class responseGeneratorService {
 						`[${requestId}] Could not find stream cache for ${messageId} to set initial phase.`,
 					);
 				}
+
+				// Do not emit synthetic thinking bumps; rely on official reasoning events only
 			}
 
-			let thinkingContentBuffer = ''; // Initialize buffer
+            let thinkingContentBuffer = ''; // Initialize buffer
 			let thinkingSignatureBuffer: string | null = null; // Buffer for the signature
 
-			if (thinkingUsed) {
+            // Force-enable OpenAI reasoning for GPT-5 to surface official reasoning events
+            if (provider === 'openai' && !thinkingUsed) {
+                thinkingUsed = true;
+            }
+
+            if (thinkingUsed) {
 				thinkingBudget = this.calculateOptimalThinkingBudget(
 					userQuery,
 					intentData,
@@ -323,8 +340,11 @@ export class responseGeneratorService {
 								try {
 									// Inject into active stream cache so later chunks can reference
 									// We avoid modifying currentMessagesCopy post-stream start; rely on model context going forward
-									logger.info(`[${requestId}] (Deferred) Retrieved ${mems.length} long-term memories`);
-								} catch {}
+								logger.info(`[${requestId}] (Deferred) Retrieved ${mems.length} long-term memories`);
+							} catch (injectErr: any) {
+								const msg = (injectErr && (injectErr as any).message) ? (injectErr as any).message : String(injectErr);
+								logger.debug(`[${requestId}] Deferred memory injection skipped: ${msg}`);
+							}
 							}
 						})
 						.catch((err) => logger.warn(`[${requestId}] Deferred memory retrieval failed: ${err?.message || err}`));
@@ -466,6 +486,26 @@ Note: ${attachments.length} file(s) attached to this message. Use attached files
 				tools: prunedTools.length > 0 ? prunedTools : undefined,
 			};
 
+			// Prepare OpenAI parameters (normalized in service)
+			const openaiParams: any = {
+				model: process.env.OPENAI_MODEL || 'gpt-5',
+				max_tokens: parseInt(process.env.OPENAI_MAX_TOKENS || '8000', 10),
+				messages: currentMessagesCopy,
+				system: staticSystemPrompt,
+				tools: prunedTools.length > 0 ? prunedTools : undefined,
+			};
+			// Inject a plan-ack + Markdown formatting hint for OpenAI path
+			try {
+				if (Array.isArray(openaiParams.messages)) {
+					openaiParams.messages.unshift({
+						role: 'system',
+						content: 'Before launching tool calls, briefly acknowledge the request and state a one-sentence plan exactly once; then proceed. Afterwards, avoid repeating prefaces and focus on tool results and a final answer. Format assistant text in Markdown (GFM).'
+					});
+				}
+			} catch (e) {
+				logger.debug(`[${requestId}] Skipped adding plan-ack hint: ${e instanceof Error ? e.message : String(e)}`);
+			}
+
 			// Add extended thinking parameters if enabled with correct format
 			if (thinkingUsed) {
 				apiParams.thinking = {
@@ -484,9 +524,7 @@ Note: ${attachments.length} file(s) attached to this message. Use attached files
 			// 	logger.info(`[${requestId}] Added parallel tool instructions to system message`);
 			// }
 
-			logger.info(
-				`[${requestId}] Starting iterative response generation with ${claudeTools.length} tools, ${thinkingUsed ? 'with' : 'without'} thinking, knowledge: ${gatheredKnowledge.length > 0}`,
-			);
+			logger.info(`[${requestId}] Starting iterative response generation (provider=${provider}, model=${selectedModel}) with ${claudeTools.length} tools, ${thinkingUsed ? 'with' : 'without'} thinking, knowledge: ${gatheredKnowledge.length > 0}`);
 
 			const currentMessagesForTools = [...messages]; // Use a mutable copy for the loop
 			let toolChainIteration = 0;
@@ -498,6 +536,8 @@ Note: ${attachments.length} file(s) attached to this message. Use attached files
 				shouldContinueToolChain &&
 				toolChainIteration < MAX_TOOL_CHAIN_ITERATIONS
 			) {
+				// Hard gate: stop immediately if cancelled
+				this.assertNotCancelled(finalRequestId);
 				// CANCELLATION CHECK: Stop processing if request was cancelled
 				if (this.isRequestCancelled(finalRequestId)) {
 					logger.info(`[${finalRequestId}] Request cancelled, stopping tool chain at iteration ${toolChainIteration}`);
@@ -505,6 +545,16 @@ Note: ${attachments.length} file(s) attached to this message. Use attached files
 				}
 
 				toolChainIteration++;
+				if (toolChainIteration > MAX_TOOL_CHAIN_ITERATIONS) {
+					logger.warn(`[${requestId}] Iteration cap exceeded (>${MAX_TOOL_CHAIN_ITERATIONS}). Breaking out defensively.`);
+					break;
+				}
+				if (toolChainIteration > MAX_TOOL_CHAIN_ITERATIONS) {
+					logger.warn(
+						`[${requestId}] Iteration cap exceeded (>${MAX_TOOL_CHAIN_ITERATIONS}). Breaking out defensively.`,
+					);
+					break;
+				}
 				logger.info(
 					`[${requestId}] Starting tool chain iteration #${toolChainIteration} (max: ${MAX_TOOL_CHAIN_ITERATIONS})`,
 				);
@@ -518,15 +568,21 @@ Note: ${attachments.length} file(s) attached to this message. Use attached files
 				const iterationStreamCompleted = new Promise<void>(
 					(resolve, reject) => {
 						// Define streaming options specific to THIS iteration
-						const iterationStreamingOptions: StreamingOptions = {
+                        const iterationStreamingOptions: StreamingOptions = {
 							// Pass through base handlers, but override onComplete/onError
 							...streamingCallbacks, // Pass original onStart, onChunk etc.
 
-							// *** ADD THESE LINES ***
-							enableExtendedThinking: thinkingUsed, // Explicitly pass the flag
-							thinkingBudget: thinkingBudget, // Pass the calculated budget
-							// enableInterleavedThinking: shouldUseInterleavedThinking, // Add this flag
-							enableInterleavedThinking: thinkingUsed, // for now enable always when thinking is used.
+                            // Pass through official OpenAI reasoning; no synthetic heartbeats
+                            enableExtendedThinking: thinkingUsed,
+                            thinkingBudget: thinkingBudget,
+                            enableInterleavedThinking: false,
+                            // Dynamically modulate reasoning effort similar to Claude Sonnet
+                            reasoningEffort: (() => {
+                                if (!thinkingUsed) return 'low';
+                                if ((thinkingBudget || 0) > 1024) return 'high';
+                                if ((thinkingBudget || 0) > 256) return 'medium';
+                                return 'low';
+                            })(),
 
 							// --- CRITICAL OVERRIDE: onComplete ---
 							onComplete: (fullMsg) => {
@@ -641,10 +697,12 @@ Note: ${attachments.length} file(s) attached to this message. Use attached files
 
 							messageId: messageId, // Ensure messageId is passed for DB updates within claudeService
 							requestId: finalRequestId, // Pass requestId for stream tracking and cancellation
+							// Provide chatId to downstream OpenAI streaming for WS thinking chunk emission
+							...(chatId ? { chatId } as any : {}),
 						};
 
 						// Prepare messages, filtering out any invalid ones (e.g., empty content)
-						const safeMessages = currentMessagesForTools.filter(
+                        let safeMessages = currentMessagesForTools.filter(
 							(m) => {
 								if (!m || typeof m !== 'object') return false;
 								const content = (m as any).content;
@@ -668,24 +726,32 @@ Note: ${attachments.length} file(s) attached to this message. Use attached files
 							},
 						);
 
-						// Make the Claude API call for this iteration
-						claudeService
-							.streamMessage(
-								{
-									...apiParams, // Use base params
-									messages: safeMessages, // Use current, safe message list
-									system: staticSystemPrompt, // Use the enhanced system message
-								},
-								iterationStreamingOptions, // Use the iteration-specific callbacks
-							)
-							.catch((streamError) => {
-								// Catch errors initiating the stream itself
-								logger.error(
-									`[${requestId}] Error calling streamMessage: ${streamError}`,
-								);
-								currentIterationError = streamError;
-								reject(streamError); // Reject the promise if stream initiation fails
-							});
+                        // Provider-specific sanitation: remove document/PDF blocks for OpenAI (GPT-5)
+                        if (provider === 'openai') {
+                            try {
+                                safeMessages = safeMessages.map((m) => {
+                                    if (Array.isArray((m as any).content)) {
+                                        const filtered = (m as any).content.filter((b: any) => b && b.type !== 'document');
+                                        return { ...m, content: filtered };
+                                    }
+                                    return m;
+                                });
+                            } catch { /* noop */ }
+                        }
+
+						// Route to provider-specific streaming (respect top-level provider selection)
+						const exec = provider === 'openai'
+							? () => openaiService.streamMessage({ ...openaiParams, messages: safeMessages }, { ...iterationStreamingOptions, threadId })
+							: () => claudeService.streamMessage({ ...apiParams, messages: safeMessages, system: staticSystemPrompt }, iterationStreamingOptions);
+
+						exec().catch((streamError) => {
+							// Catch errors initiating the stream itself
+							logger.error(
+								`[${requestId}] Error calling streamMessage: ${streamError}`,
+							);
+							currentIterationError = streamError;
+							reject(streamError); // Reject the promise if stream initiation fails
+						});
 					},
 				);
 
@@ -697,17 +763,43 @@ Note: ${attachments.length} file(s) attached to this message. Use attached files
 						`[${requestId}] Iteration ${toolChainIteration} failed during streaming. Aborting chain.`,
 					);
 					// Rethrow or handle error state appropriately
+					// If cancelled, stop cleanly
+					if ((iterationError as any)?.message === 'REQUEST_CANCELLED' || this.isRequestCancelled(finalRequestId)) {
+						shouldContinueToolChain = false;
+						break;
+					}
 					throw iterationError;
 				}
 
 				// Update the latest known text response
 				lastResponseText = currentIterationText;
 
+				// Check cancellation again before handling tool calls
+				if (this.isRequestCancelled(finalRequestId)) {
+					logger.info(`[${requestId}] Cancellation detected after stream; stopping before tool execution.`);
+					break;
+				}
+
 				// Check if tool calls were returned in this iteration
 				if (currentIterationToolCalls.length > 0) {
 					logger.info(
 						`[${requestId}] Processing ${currentIterationToolCalls.length} tool calls from iteration ${toolChainIteration}`,
 					);
+					// Hard-cap tool calls per iteration to avoid runaway loops
+					const MAX_CALLS_PER_ITER = 6;
+					if (currentIterationToolCalls.length > MAX_CALLS_PER_ITER) {
+						logger.warn(`[${requestId}] Trimming tool calls from ${currentIterationToolCalls.length} to ${MAX_CALLS_PER_ITER} to avoid overload.`);
+						currentIterationToolCalls = currentIterationToolCalls.slice(0, MAX_CALLS_PER_ITER);
+					}
+					// Guard: if we have already done several iterations and no assistant text produced, force a final answer attempt
+					if (toolChainIteration >= 3 && (!lastResponseText || lastResponseText.trim().length === 0)) {
+						logger.warn(`[${requestId}] Multiple tool iterations without answer. Instructing model to synthesize an answer from gathered results.`);
+						try {
+							openaiParams.messages.push({ role: 'system', content: 'Now provide the best possible answer in Markdown using the tool results you have gathered. Keep it concise and structured.' });
+						} catch (e) {
+							logger.debug(`[${requestId}] Could not push final-answer guard: ${e instanceof Error ? e.message : String(e)}`);
+						}
+					}
 
 					// Update message state to indicate tool execution (optional but good UX)
 					if (messageId) {
@@ -1246,7 +1338,7 @@ Note: ${attachments.length} file(s) attached to this message. Use attached files
 			};
 		} catch (error) {
 			logger.error(
-				`[${finalRequestId}] Error generating Claude response:`,
+				`[${finalRequestId}] Error generating AI response:`,
 				error,
 			);
 
