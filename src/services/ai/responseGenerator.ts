@@ -408,7 +408,9 @@ export class responseGeneratorService {
 					fileHandlingGuidance = `
 
 <file_context>
-Note: ${attachments.length} file(s) attached to this message. Use attached files directly - do not use user_documents tools for attached files.
+CRITICAL: ${attachments.length} file(s) attached to this message with all content already processed and available below. 
+STRICTLY USE THE ATTACHED FILE CONTENT DIRECTLY - DO NOT use user_documents or user_documents_search tools for these files.
+User-docs tools are ONLY for searching your broader document database when you need additional context beyond these attached files.
 </file_context>
 
 `;
@@ -452,24 +454,25 @@ Note: ${attachments.length} file(s) attached to this message. Use attached files
 			// Expert Prompt
 			logger.info(`[${requestId}] EXPERT Prompt: ${expertPrompt}`);
 
-			// PHASE 4: Prepare tools for response generation (PRESERVE ALL TOOLS)
-			// IMPORTANT: Keep ALL tools available but use prompting to guide proper usage
+			// PHASE 4: Prepare tools for response generation - ALL TOOLS ALWAYS AVAILABLE
+			// IMPORTANT: Always provide ALL tools to AI for maximum flexibility
+			// AI may need to fetch additional documents based on attached content
 			const allTools = getAllTools();
 			const claudeToolsAll = claudeService.convertToolsToClaudeFormat(allTools);
 			const claudeTools = claudeToolsAll;
 			
 			if (process.env.RE_ENABLE_TOOL_GATING === 'true') {
-				logger.warn(`[${requestId}] RE_ENABLE_TOOL_GATING flag is ON — old gating logic NOT implemented in this build. All tools still passed.`);
+				logger.warn(`[${requestId}] RE_ENABLE_TOOL_GATING flag is ON — All tools still provided for AI flexibility.`);
 			}
 			
-			// Log attachment context for tool usage guidance
+			// Log attachment context for AI guidance (prompting-based, not tool filtering)
 			if (attachments && attachments.length > 0) {
-				logger.info(`[${requestId}] Files attached (${attachments.length}): All tools available. Prompting will guide proper usage.`);
+				logger.info(`[${requestId}] Files attached (${attachments.length}): All ${allTools.length} tools available. AI guided via prompting to use attachments first, then tools for additional context as needed.`);
 			} else {
-				logger.info(`[${requestId}] No files attached: All tools available.`);
+				logger.info(`[${requestId}] No attachments: All ${allTools.length} tools available for comprehensive AI capabilities.`);
 			}
 			
-			logger.info(`[${requestId}] Tool exposure: ${claudeToolsAll.length} tools (no filtering, prompting-based guidance)`);
+			logger.info(`[${requestId}] Tool exposure: ${claudeToolsAll.length} tools (all tools always available for AI flexibility)`);
 			const prunedTools = claudeTools; // maintain variable name for downstream usage
 
 			// PHASE 5: Setup API parameters for response with appropriate thinking configuration
@@ -632,6 +635,17 @@ Note: ${attachments.length} file(s) attached to this message. Use attached files
 
 							// --- CRITICAL OVERRIDE: onError ---
 							onError: (err) => {
+								// Handle cancellation gracefully - don't treat as error
+								if (err?.message === 'REQUEST_CANCELLED' || err?.name === 'AbortError' || err?.message?.includes('abort') || this.isRequestCancelled(finalRequestId)) {
+									logger.info(
+										`[${requestId}] API Stream cancelled gracefully for Iteration #${toolChainIteration}: ${err.message || 'cancelled'}`,
+									);
+									currentIterationError = new Error('REQUEST_CANCELLED');
+									// Don't propagate to original error handler for cancellation
+									resolve(); // Resolve instead of reject for graceful cancellation
+									return;
+								}
+								
 								logger.error(
 									`[${requestId}] API Stream onError for Iteration #${toolChainIteration}: ${err.message}`,
 								);
@@ -745,6 +759,16 @@ Note: ${attachments.length} file(s) attached to this message. Use attached files
 							: () => claudeService.streamMessage({ ...apiParams, messages: safeMessages, system: staticSystemPrompt }, iterationStreamingOptions);
 
 						exec().catch((streamError) => {
+							// Handle cancellation gracefully during stream initiation
+							if (streamError?.message === 'REQUEST_CANCELLED' || streamError?.name === 'AbortError' || streamError?.message?.includes('abort') || this.isRequestCancelled(finalRequestId)) {
+								logger.info(
+									`[${requestId}] Stream initiation cancelled gracefully for Iteration #${toolChainIteration}: ${streamError?.message || 'cancelled'}`,
+								);
+								currentIterationError = new Error('REQUEST_CANCELLED');
+								resolve(); // Resolve instead of reject for graceful cancellation
+								return;
+							}
+							
 							// Catch errors initiating the stream itself
 							logger.error(
 								`[${requestId}] Error calling streamMessage: ${streamError}`,

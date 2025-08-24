@@ -1278,9 +1278,9 @@ export const getAllTools = (toolType?: string) => {
 		// DOCUMENT_TOOL,
 		PROPERTY_DATA_TOOL,
 		CLIENT_INFO_TOOL,
-		// Beyond Enterprise User Documents Tools
-		USER_DOCUMENTS_TOOL,
-		USER_DOCUMENTS_SEARCH_TOOL,
+        // USER DOCUMENTS TEMPORARILY DISABLED (refactor in progress)
+        // USER_DOCUMENTS_TOOL,
+        // USER_DOCUMENTS_SEARCH_TOOL,
 		// Legacy tool for backward compatibility
 		// retrieveRealEstateKnowledgeTool,
 		// batchRetrieveRealEstateKnowledgeTool,
@@ -1336,8 +1336,9 @@ export const getDocumentTools = () => [DOCUMENT_TOOL];
  * @returns Array of user document tool definitions
  */
 export const getUserDocumentTools = () => [
-	USER_DOCUMENTS_TOOL,
-	USER_DOCUMENTS_SEARCH_TOOL,
+    // Disabled during architectural refactor
+    // USER_DOCUMENTS_TOOL,
+    // USER_DOCUMENTS_SEARCH_TOOL,
 ];
 
 /**

@@ -11,6 +11,11 @@ import {
 import { Op, QueryTypes } from 'sequelize';
 import documentRagIntegrationService from '../services/ai/rag/documentRagIntegrationService-v2';
 import ragDocumentStatusChecker from '../services/ragDocumentStatusChecker';
+import documentParseCacheService from '../services/ai/cache/documentParseCacheService';
+import llamaAttachmentParsingService from '../services/ai/attachments/LlamaAttachmentParsing';
+import pdfService from '../services/document/pdfService';
+import excelService from '../services/document/excelService';
+import mammoth from 'mammoth';
 
 // Extended document interface for processed results
 interface ProcessedDocument extends DocumentAttributes {
@@ -153,27 +158,90 @@ const documentController = {
 				ragMetadata: parsedRagMetadata,
 			};
 
-			const newDocument = await Document.create(documentData);
+            const newDocument = await Document.create(documentData);
 
-			// INTEGRATION POINT 1
-			// Queue document for RAG processing if enabled
-			if (newDocument.isRagEnabled) {
-				// Queue document for RAG processing without blocking the response
-				try {
-					await documentRagIntegrationService.queueDocumentForRagProcessing(
-						newDocument.id,
-					);
-					console.log(
-						`Queued document ${newDocument.id} for RAG processing`,
-					);
-				} catch (ragError) {
-					console.warn(
-						`Error queuing document ${newDocument.id} for RAG processing:`,
-						ragError,
-					);
-					// Don't fail the upload if RAG processing fails
-				}
-			}
+            // ENTERPRISE PARSE-ON-UPLOAD (non-blocking)
+            (async () => {
+                try {
+                    const filePath = await fileStorage.getLocalFilePath(fileInfo.filename);
+                    const fileBuffer = await fs.promises.readFile(filePath);
+                    // Reuse any existing parse by file hash (across docs)
+                    const existing = await documentParseCacheService.findAnyByFileHash(fileBuffer);
+                    if (!existing) {
+                        const attachments = [{
+                            id: newDocument.id,
+                            type: 'file',
+                            name: newDocument.name,
+                            originalName: newDocument.name,
+                            mimeType: newDocument.mimetype || 'application/octet-stream',
+                            filePath: filePath,
+                            fileReference: fileInfo.filename,
+                            size: fileInfo.size,
+                        } as any];
+                        const start = Date.now();
+                        const parsed = await llamaAttachmentParsingService.processAttachmentsWithLlamaParse(attachments, {
+                            extractImages: true,
+                            enableOcr: true,
+                            preferLibreOffice: false,
+                        });
+                        // Consolidate text and images
+                        const textBlocks = parsed.filter(p => p.type === 'text' && p.content) as any[];
+                        // Filter out fallback-only content
+                        const realTextBlocks = textBlocks.filter(p => p.metadata?.extractionMethod !== 'fallback');
+                        let text = (realTextBlocks.length > 0 ? realTextBlocks : textBlocks).map(p => p.content).join('\n\n');
+                        const images = parsed.filter(p => p.type === 'image').map(img => ({
+                            base64Data: img.base64Data,
+                            mimeType: img.mimeType,
+                            fileName: img.fileName,
+                            size: img.fileSize,
+                            metadata: img.metadata,
+                        }));
+                        // If Llama produced only fallback text or nothing, use native fallbacks
+                        if (!text || /^\[Document: .* - Fallback processing\]/.test(text) || text.trim().length < 100) {
+                            try {
+                                const ext = (newDocument.name || '').toLowerCase();
+                                if ((newDocument.mimetype || '').includes('pdf') || ext.endsWith('.pdf')) {
+                                    const pdf = await pdfService.extractPDFContent(newDocument.id);
+                                    text = pdf.text || '';
+                                } else if ((newDocument.mimetype || '').includes('sheet') || ext.endsWith('.xlsx') || ext.endsWith('.xls') || ext.endsWith('.csv')) {
+                                    const excel = await excelService.extractExcelContentById(newDocument.id);
+                                    text = Object.values(excel.data).map(rows => rows.map(r => Object.values(r).join('\t')).join('\n')).join('\n\n');
+                                } else if ((newDocument.mimetype || '').includes('word') || ext.endsWith('.docx')) {
+                                    const mRes = await mammoth.extractRawText({ path: filePath });
+                                    text = (mRes && (mRes as any).value) ? (mRes as any).value : '';
+                                }
+                            } catch (nativeErr) {
+                                // ignore; leave text as-is
+                            }
+                        }
+                        await documentParseCacheService.storeParsedResult({
+                            documentId: newDocument.id,
+                            fileBuffer,
+                            fileName: newDocument.name,
+                            mimeType: newDocument.mimetype || 'application/octet-stream',
+                            extractedText: text,
+                            extractedImages: images,
+                            parsingMethod: 'llama_parse',
+                            parsingVersion: '1.0',
+                            processingTimeMs: Date.now() - start,
+                            confidenceScore: 0.9,
+                            processingErrors: [],
+                        });
+                    }
+                } catch (e) {
+                    console.warn('[UPLOAD_PARSE] Background parse failed:', e);
+                }
+            })();
+
+            // Legacy: queue RAG if enabled (kept in place if you want to maintain RAG later)
+            if (newDocument.isRagEnabled) {
+                try {
+                    await documentRagIntegrationService.queueDocumentForRagProcessing(newDocument.id);
+                    console.log(`Queued document ${newDocument.id} for RAG processing`);
+                } catch (ragError) {
+                    console.warn(`Error queuing document ${newDocument.id} for RAG processing:`, ragError);
+                }
+            }
 
 			console.log('Created document:', newDocument.toJSON());
 
@@ -455,24 +523,16 @@ const documentController = {
 				);
 			}
 
-			// INTEGRATION POINT 3
-			// Remove document from RAG system before deleting the record
+			// INTEGRATION POINT 3 (Relaxed): Attempt to remove from RAG asynchronously, never block deletion
 			if (document.isRagEnabled) {
-				try {
-					// Remove document from RAG system before deleting the record
-					await documentRagIntegrationService.removeDocumentFromRag(
-						document,
-					);
-					console.log(
-						`Removed document ${document.id} from RAG before deletion`,
-					);
-				} catch (ragError) {
-					console.warn(
-						`Error removing document ${document.id} from RAG before deletion:`,
-						ragError,
-					);
-					// Continue with deletion even if RAG removal fails
-				}
+				(async () => {
+					try {
+						await documentRagIntegrationService.queueDocumentForRagRemoval(document.id);
+						console.log(`Queued document ${document.id} for RAG removal (non-blocking)`);
+					} catch (ragError) {
+						console.warn(`Could not queue RAG removal for ${document.id} (continuing deletion):`, ragError);
+					}
+				})();
 			}
 
 			// Delete the document record

@@ -176,6 +176,49 @@ class StreamingService extends EventEmitter {
 	}
 
 	/**
+	 * Sanitize any data (string, object, array) by removing disallowed characters for Postgres text/jsonb.
+	 * - Strips NUL (\u0000) and normalizes problematic unicode escape sequences.
+	 * - Recursively processes arrays/objects.
+	 */
+	public static sanitizeForDb<T = any>(value: T): T {
+		try {
+			if (value === null || value === undefined) return value;
+			if (typeof value === 'string') {
+				// Remove raw NUL bytes and control chars (except \n, \r, \t)
+				// Also strip ESCAPED control sequences like "\u0000" (single or double escaped)
+				// and normalize lone surrogates by replacing with the replacement character
+				let s = value as string;
+				// 1) Actual control characters
+				s = s
+					.replace(/\u0000/g, '')
+					.replace(/[\u0001-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+				// 2) Escaped null and other low control codes (handles one or more backslashes)
+				s = s.replace(/\\+u0000/gi, '');
+				// Remove any escaped U+0001..U+001F sequences as well (avoid removing valid like \u0020)
+				s = s.replace(/\\+u00(0[1-9]|1[0-9]|2[0-9]|3[0-1])/gi, '');
+				// 3) Normalize lone surrogates
+				s = s.replace(/[\uD800-\uDFFF](?![\uDC00-\uDFFF]|$)/g, '�');
+				return s as unknown as T;
+			}
+			if (Array.isArray(value)) {
+				return (value as any[]).map((v) => StreamingService.sanitizeForDb(v)) as unknown as T;
+			}
+			if (typeof value === 'object') {
+				const out: any = Array.isArray(value) ? [] : {};
+				for (const [k, v] of Object.entries(value as any)) {
+					const safeKey = typeof k === 'string' ? StreamingService.sanitizeForDb(k) : k;
+					out[safeKey as any] = StreamingService.sanitizeForDb(v as any);
+				}
+				return out as T;
+			}
+			return value;
+		} catch {
+			return value; // Fail-safe: return original if sanitize fails
+		}
+	}
+
+
+	/**
 	 * Setup memory monitoring for streaming service
 	 */
 	private setupMemoryMonitoring(): void {
@@ -2552,7 +2595,7 @@ class StreamingService extends EventEmitter {
 		try {
 			// Limit DB update frequency if needed, or just update
 			await Message.update(
-				{ thinkingContent: content, thinkingUpdatedAt: new Date() },
+				{ thinkingContent: StreamingService.sanitizeForDb(content), thinkingUpdatedAt: new Date() },
 				{ where: { id: messageId } },
 			);
 			logger.debug(
@@ -2952,22 +2995,22 @@ class StreamingService extends EventEmitter {
 			const transaction = await Message.sequelize?.transaction();
 			try {
 				const updateObject: any = {
-					text: finalMessageText,
+					text: StreamingService.sanitizeForDb(finalMessageText),
 					status: finalStatus,
 					phase: finalPhase,
 					streamComplete: finalStreamComplete,
 					processingComplete: finalProcessingComplete,
-					toolResults: toolResults,
-					toolCalls: finalToolCalls,
-					toolCallPositions: finalToolPositions,
+					toolResults: StreamingService.sanitizeForDb(toolResults),
+					toolCalls: StreamingService.sanitizeForDb(finalToolCalls),
+					toolCallPositions: StreamingService.sanitizeForDb(finalToolPositions),
 					uiControls: uiControls,
 					gatheredKnowledge:
-						gatheredKnowledge || stream?.gatheredKnowledge || null,
+						StreamingService.sanitizeForDb(gatheredKnowledge || stream?.gatheredKnowledge || null),
 					knowledgeSummary:
-						knowledgeSummary || stream?.knowledgeSummary || null,
+						StreamingService.sanitizeForDb(knowledgeSummary || stream?.knowledgeSummary || null),
 					knowledgeSources: stream?.knowledgeSources || [],
 					knowledgeProgress: 100,
-					thinkingContent: stream?.thinkingContent || null,
+					thinkingContent: StreamingService.sanitizeForDb(stream?.thinkingContent || null),
 					thinkingTokens: Math.round(
 						(stream?.thinkingContent?.length || 0) / 4,
 					),
@@ -2991,12 +3034,12 @@ class StreamingService extends EventEmitter {
 						finalWebSearches.length > 0
 							? finalWebSearches
 							: stream?.webSearchResults || [],
-					metadata: {
+					metadata: StreamingService.sanitizeForDb({
 						...(stream?.metadata || {}),
 						totalIterations: finalIterationCount,
 						finalCompletionTime: new Date().toISOString(),
 						completionSourceText: sourcesChecked[0],
-					},
+					}),
 				};
 
 				await Message.update(updateObject, {
@@ -3008,7 +3051,7 @@ class StreamingService extends EventEmitter {
 					await Chat.update(
 						{
 							activeStreamingId: null,
-							lastMessage: finalMessageText.substring(0, 255),
+							lastMessage: StreamingService.sanitizeForDb(finalMessageText).substring(0, 255),
 							lastActivity: new Date(),
 						},
 						{ where: { id: chatId }, transaction },
@@ -3663,11 +3706,11 @@ class StreamingService extends EventEmitter {
 			
 			const updateResult = await Message.update(
 				{
-					toolCalls: mergedToolCalls,
-					toolCallPositions: mergedToolCallPositions,
+					toolCalls: StreamingService.sanitizeForDb(mergedToolCalls),
+					toolCallPositions: StreamingService.sanitizeForDb(mergedToolCallPositions),
 					status: status,
 					// Only include text if it's not shrinking; textToSave already guarded above
-					text: textToSave,
+					text: StreamingService.sanitizeForDb(textToSave),
 					parallelToolsUsed: parallelToolsDetected,
 					parallelToolCount: parallelToolCount,
 				},
@@ -4236,7 +4279,7 @@ class StreamingService extends EventEmitter {
 			// Continue with cancellation even if service signaling fails
 		}
 
-		// Attempt provider-specific cancellation (OpenAI Responses API)
+		// Attempt provider-specific cancellation (OpenAI Responses API) with robust error handling
 		try {
 			const provider = (process.env.AI_PROVIDER || 'openai').toLowerCase();
 			if (provider === 'openai') {
@@ -4245,12 +4288,34 @@ class StreamingService extends EventEmitter {
 				const active = this.activeStreams.get(messageId);
 				// Prefer resolving requestId via messageId mapping inside OpenAI service
 				const mappedReqId = openaiService.messageIdToRequestId.get(messageId) || (active as any)?.requestId || requestId;
-				const cancelRes = await openaiService.cancelStreamByRequestId(mappedReqId);
-				logger.info(`[STREAM] [${requestId}] OpenAI Responses cancel attempt: ${cancelRes.method}, success=${cancelRes.success}`);
+				
+				// Wrap in additional promise handling to catch any lingering rejections
+				await Promise.race([
+					openaiService.cancelStreamByRequestId(mappedReqId).catch((cancelError: any) => {
+						// Handle cancellation errors gracefully - they're expected during shutdown
+						if (cancelError?.name === 'AbortError' || cancelError?.message?.includes('abort')) {
+							logger.info(`[STREAM] [${requestId}] OpenAI cancel operation aborted gracefully: ${cancelError?.message}`);
+							return { success: true, method: 'abort_graceful' };
+						}
+						throw cancelError;
+					}),
+					// Timeout to prevent hanging on cancellation
+					new Promise((_, reject) => setTimeout(() => reject(new Error('OpenAI cancellation timeout')), 5000))
+				]).then((cancelRes: any) => {
+					logger.info(`[STREAM] [${requestId}] OpenAI Responses cancel attempt: ${cancelRes.method}, success=${cancelRes.success}`);
+				}).catch((cancelError: any) => {
+					// Handle timeout or other errors
+					logger.warn(`[STREAM] [${requestId}] OpenAI cancel attempt failed with timeout/error: ${cancelError?.message}`);
+				});
 			}
-		} catch (openaiCancelErr) {
-			const errMsg = (openaiCancelErr && (openaiCancelErr as any).message) ? (openaiCancelErr as any).message : String(openaiCancelErr);
-			logger.warn(`[STREAM] [${requestId}] OpenAI cancel attempt failed: ${errMsg}`);
+		} catch (openaiCancelErr: any) {
+			// Handle cancellation errors gracefully
+			if (openaiCancelErr?.name === 'AbortError' || openaiCancelErr?.message?.includes('abort')) {
+				logger.info(`[STREAM] [${requestId}] OpenAI cancel operation aborted gracefully: ${openaiCancelErr?.message}`);
+			} else {
+				const errMsg = (openaiCancelErr && openaiCancelErr.message) ? openaiCancelErr.message : String(openaiCancelErr);
+				logger.warn(`[STREAM] [${requestId}] OpenAI cancel attempt failed: ${errMsg}`);
+			}
 		}
 
 		// RACE CONDITION FIX 1: Atomic duplicate prevention using database
@@ -5138,3 +5203,5 @@ class StreamingService extends EventEmitter {
 // Create a singleton instance
 const streamingService = new StreamingService();
 export default streamingService;
+// Provide a named export for the sanitizer so other modules can import without needing the class
+export const sanitizeForDb = StreamingService.sanitizeForDb;

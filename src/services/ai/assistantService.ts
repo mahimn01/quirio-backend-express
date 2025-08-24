@@ -453,32 +453,217 @@ export class assistantService {
 			logger.info(`[${requestId}] Expert prompt created (${expertPrompt.length} chars).`);
 
 			// --- Phase: RESPONSE GENERATION ---
-			await this.updateAssistantMessageState(messageId, MessageStatus.FORMING, MessagePhase.RESPONSE);
-			logger.info(`[${requestId}] --- Phase: RESPONSE GENERATION ---`);
-
-			// 1. Process attachments for Claude 4.0 native file processing (with TTFT fast mode option)
-			let processedAttachments: AttachmentResult[] = [];
+			// Check if we have attachments to process (non-fast mode)
 			const fastAttachments = (process.env.FAST_TTFT_ATTACHMENTS || 'false').toLowerCase() === 'true';
 			const hasHeavyDocs = (attachments || []).some((a: any) => {
 				const mt = (a?.mimeType || '').toLowerCase();
 				return mt.includes('pdf') || mt.includes('word') || mt.includes('officedocument') || mt.includes('excel') || mt.includes('spreadsheet');
 			});
 			const manyAttachments = (attachments?.length || 0) > 2;
+			const willProcessAttachments = attachments && attachments.length > 0 && 
+				!(fastAttachments && (hasHeavyDocs || manyAttachments));
+
+			// Update state to RESPONSE phase
+			await this.updateAssistantMessageState(
+				messageId, 
+				MessageStatus.FORMING, 
+				MessagePhase.RESPONSE
+			);
+			
+			// Start robust attachment tracking if processing attachments
+			if (willProcessAttachments && messageId) {
+				// Start attachment reading with total count
+				websocketService.startAttachmentReading(chatId, messageId, attachments.length);
+				logger.info(`[${requestId}] --- Phase: RESPONSE GENERATION (Reading ${attachments.length} Attachments) ---`);
+			} else {
+				logger.info(`[${requestId}] --- Phase: RESPONSE GENERATION ---`);
+			}
+
+			// 1. Process attachments for Claude 4.0 native file processing (with TTFT fast mode option)
+			let processedAttachments: AttachmentResult[] = [];
             if (attachments && attachments.length > 0) {
                 if (fastAttachments && (hasHeavyDocs || manyAttachments)) {
 					logger.info(`[${requestId}] FAST_TTFT_ATTACHMENTS enabled and heavy/many attachments detected — deferring conversion to post-initial response.`);
 					processedAttachments = [];
 				} else {
 					try {
-                        // Emit WS: reading attachments started (for precise ActivityFooter state)
-                        try {
-                            if (messageId) {
-                                logger.info(`[${requestId}] WS: readingAttachments=true for message ${messageId}`);
-                                websocketService.emitMessageUpdate(chatId, messageId, { readingAttachments: true });
-                            }
-                        } catch { /* noop */ }
 						logger.info(`[${requestId}] Processing ${attachments.length} attachments for Claude 4.0 native processing...`);
+						
+						// Start progress simulation for attachment processing
+						const progressInterval = setInterval(() => {
+							// Simulate progress - this will be replaced with real progress later
+							const elapsed = Date.now() - (websocketService as any).attachmentStatus.get(messageId)?.startTime || 0;
+							const estimatedFile = Math.min(
+								Math.floor((elapsed / 5000)) + 1, // Rough estimate: 1 file per 5 seconds
+								attachments.length
+							);
+							if (estimatedFile <= attachments.length) {
+								const attachment = attachments[estimatedFile - 1];
+								let fileName = `attachment-${estimatedFile}`;
+								if (attachment) {
+									const attachName = (attachment as any).originalName || (attachment as any).name;
+									if (attachName && typeof attachName === 'string') {
+										fileName = attachName;
+									}
+								}
+								if (messageId) {
+									websocketService.updateAttachmentProgress(
+										chatId, 
+										messageId, 
+										fileName, 
+										estimatedFile
+									);
+								}
+							}
+						}, 2000); // Update every 2 seconds
+						
 						const rawAttachmentResults = await attachmentManager.processAttachments(attachments);
+						
+						// Clear progress simulation
+						clearInterval(progressInterval);
+						
+						// ENTERPRISE INTEGRATION: Cache LlamaParse results for future user-docs tool usage
+						try {
+							const { default: documentParseCacheService } = await import('./cache/documentParseCacheService');
+							
+							for (let i = 0; i < attachments.length && i < rawAttachmentResults.length; i++) {
+								const attachment = attachments[i];
+								const result = rawAttachmentResults[i];
+								
+								// Only cache successful LlamaParse results for document attachments
+								if (result.success && attachment.type === 'file' && result.metadata?.conversionApplied?.includes('LlamaParse')) {
+									try {
+										// Extract text content and images from the processed result
+										let extractedText = '';
+										let extractedImages: any[] = [];
+										
+										if (result.metadata?.base64Data) {
+											// Decode text content from base64
+											try {
+												extractedText = Buffer.from(result.metadata.base64Data, 'base64').toString('utf8');
+											} catch (decodeError) {
+												logger.warn(`[${requestId}] Failed to decode base64 text for caching: ${attachment.name}`);
+											}
+										}
+										
+										// Find any document IDs in the metadata for proper linkage
+										const documentId = result.metadata?.documentId || attachment.metadata?.documentId || attachment.documentId;
+										
+										if (documentId && extractedText && extractedText.length > 100) { // Only cache meaningful content
+											// Get file buffer for integrity checking
+											try {
+												let fileBuffer: Buffer;
+												
+												// Try multiple ways to get file buffer from attachment
+												if (attachment.data && attachment.data.includes('base64')) {
+													// Method 1: Direct base64 data in attachment.data
+													const base64Data = attachment.data.split(',')[1];
+													if (base64Data) {
+														fileBuffer = Buffer.from(base64Data, 'base64');
+													} else {
+														throw new Error('Invalid base64 data in attachment.data');
+													}
+												} else if (attachment.source?.data && attachment.source.type === 'base64') {
+													// Method 2: Base64 data in attachment.source.data
+													fileBuffer = Buffer.from(attachment.source.data, 'base64');
+												} else if (attachment.url) {
+													// Method 3: Get file from URL by looking up the attachment in the message
+													// Extract file ID from URL like /api/files/fileId/download
+													const urlMatch = attachment.url.match(/\/files\/([^\/]+)\/download/);
+													if (urlMatch) {
+														const fileId = urlMatch[1];
+														// Find the message that contains this attachment and get the original file data
+														const { Message } = await import('../../models/message.model');
+														const { Op } = await import('sequelize');
+														
+														const messages = await Message.findAll({
+															where: {
+																attachments: {
+																	[Op.not]: null
+																}
+															}
+														});
+														
+														let originalAttachment = null;
+														for (const message of messages) {
+															if (message.attachments && Array.isArray(message.attachments)) {
+																for (const att of message.attachments) {
+																	if (att.id === fileId || att.fileId === fileId || 
+																		(att.url && att.url.includes(fileId))) {
+																		originalAttachment = att;
+																		break;
+																	}
+																}
+																if (originalAttachment) break;
+															}
+														}
+														
+														if (originalAttachment?.data && originalAttachment.data.includes('base64')) {
+															const base64Data = originalAttachment.data.split(',')[1];
+															if (base64Data) {
+																fileBuffer = Buffer.from(base64Data, 'base64');
+															} else {
+																throw new Error('Invalid base64 data in original attachment');
+															}
+														} else if (originalAttachment?.source?.data && originalAttachment.source.type === 'base64') {
+															fileBuffer = Buffer.from(originalAttachment.source.data, 'base64');
+														} else {
+															throw new Error('Could not find original file data for URL-based attachment');
+														}
+													} else {
+														throw new Error('Invalid file URL format');
+													}
+												} else {
+													// Method 4: Skip caching if no file data available
+													logger.debug(`[${requestId}] Skipping cache storage - no file data available for: ${attachment.name}`);
+													continue; // Skip to next attachment
+												}
+												
+												await documentParseCacheService.storeParsedResult({
+													documentId,
+													fileBuffer,
+													fileName: attachment.name || 'unknown',
+													mimeType: attachment.mimeType || 'application/octet-stream',
+													extractedText,
+													extractedImages, // Will be populated if images were processed
+													parsingMethod: 'llama_parse',
+													parsingVersion: '1.0',
+													processingTimeMs: result.processingTime,
+													confidenceScore: 0.95, // High confidence for fresh LlamaParse
+													processingErrors: []
+												});
+												
+												logger.info(`[${requestId}] Cached LlamaParse result for future user-docs access: ${attachment.name}`, {
+													documentId,
+													textLength: extractedText.length,
+													fileName: attachment.name
+												});
+												
+											} catch (fileError) {
+												logger.warn(`[${requestId}] Failed to read file for cache storage: ${attachment.name}`, fileError);
+											}
+										} else {
+											const reason = !documentId ? 'no documentId' : 
+														  !extractedText ? 'no extractedText' :
+														  extractedText.length <= 100 ? 'text too short' : 'unknown';
+											logger.debug(`[${requestId}] Skipping cache for attachment: ${attachment.name} (${reason})`, {
+												documentId: documentId || 'missing',
+												textLength: extractedText?.length || 0,
+												hasMetadata: !!attachment.metadata,
+												hasResultMetadata: !!result.metadata
+											});
+										}
+										
+									} catch (cacheError) {
+										// Don't break the flow for cache failures
+										logger.warn(`[${requestId}] Failed to cache LlamaParse result for ${attachment.name}:`, cacheError);
+									}
+								}
+							}
+						} catch (importError) {
+							// Don't break the flow if cache service isn't available
+							logger.warn(`[${requestId}] Failed to import cache service for LlamaParse caching:`, importError);
+						}
 						
 						// Filter attachment metadata to reduce confusion for Claude - only keep essential fields
 						processedAttachments = attachmentManager.filterAttachmentMetadataForClaude(rawAttachmentResults);
@@ -497,13 +682,10 @@ export class assistantService {
 						logger.error(`[${requestId}] Failed to process attachments with AttachmentManager:`, conversionError);
 						processedAttachments = [];
                     } finally {
-                        // Emit WS: reading attachments finished
-                        try {
-                            if (messageId) {
-                                logger.info(`[${requestId}] WS: readingAttachments=false for message ${messageId}`);
-                                websocketService.emitMessageUpdate(chatId, messageId, { readingAttachments: false });
-                            }
-                        } catch { /* noop */ }
+                        // Complete attachment reading
+                        if (willProcessAttachments && messageId) {
+                            websocketService.completeAttachmentReading(chatId, messageId);
+                        }
 					}
 				}
 			}

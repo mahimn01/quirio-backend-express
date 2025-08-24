@@ -419,7 +419,22 @@ export default class App {
 			gracefulShutdown('UNCAUGHT_EXCEPTION');
 		});
 
-		process.on('unhandledRejection', (reason, promise) => {
+		process.on('unhandledRejection', (reason: any, promise) => {
+			// Check if this is a cancellation-related error that should be handled gracefully
+			const reasonStr = (reason?.message || reason?.toString() || '').toLowerCase();
+			const isAbortError = reason?.name === 'AbortError' || 
+								 reasonStr.includes('abort') || 
+								 reasonStr.includes('cancel') ||
+								 reason?.code === 'ABORT_ERR' ||
+								 reasonStr.includes('request was aborted');
+								 
+			if (isAbortError) {
+				logger.info('Unhandled rejection (cancellation/abort) handled gracefully:', reason?.message || reason);
+				// Don't trigger shutdown for cancellation-related errors
+				return;
+			}
+			
+			// For non-cancellation errors, log and shutdown as before
 			logger.error('Unhandled rejection at:', promise, 'reason:', reason);
 			gracefulShutdown('UNHANDLED_REJECTION');
 		});

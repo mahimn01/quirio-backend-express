@@ -25,9 +25,10 @@ import {
 } from '../../../types/tavilyTypes';
 import config from '../../../config';
 import {
-	WebSearchBatchResult,
-	WebSearchResultItem,
+    WebSearchBatchResult,
+    WebSearchResultItem,
 } from '../../../models/message.model'; // Import the interface
+import streamingService, { sanitizeForDb } from '../../streamingService';
 
 // Define the structured return type
 interface TavilyHandlerResult {
@@ -161,7 +162,7 @@ async function performTavilySearch(
 	}
 
 	// Clean and validate the query
-	const sanitizedQuery = sanitizeInput(query);
+    const sanitizedQuery = sanitizeForDb(sanitizeInput(query));
 	if (!sanitizedQuery || sanitizedQuery.trim().length < 2) {
 		throw new Error(
 			'Search query is too short or contains only invalid characters',
@@ -201,14 +202,15 @@ async function performTavilySearch(
 				); // Limit to 10 requests per minute
 			});
 
-			const searchResults = response.data;
+            // Sanitize any problematic characters in Tavily response
+            const searchResults = sanitizeForDb(response.data);
 			const resultCount = searchResults.results?.length || 0;
 
 			logger.info(
 				`[TAVILY HANDLER:${requestId}] Search completed successfully. Retrieved ${resultCount} results.`,
 			);
 
-			return searchResults;
+            return searchResults;
 		} catch (error: any) {
 			attempts++;
 			lastError = error;

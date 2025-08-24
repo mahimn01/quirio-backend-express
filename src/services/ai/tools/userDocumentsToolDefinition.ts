@@ -8,11 +8,11 @@
 import logger from '../../../lib/logger';
 import db from '../../../models';
 import { Document } from '../../../models/document.model';
+import DocumentParseCache from '../../../models/documentParseCache.model';
 import { Op } from 'sequelize';
-import retrievalService from '../rag/retrievalService';
-import vectorDatabaseService from '../rag/vectorDatabaseService';
+// RAG dependencies removed for raw, cache-first operations
 import SimpleLRU from '../../ai/cache/simpleLru';
-import { RealEstateIntent } from '../types';
+// import { RealEstateIntent } from '../types'; // No longer required here
 import fileStorage from '../../../lib/fileStorage';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -21,11 +21,252 @@ import excelService from '../../document/excelService';
 import PDFParser from 'pdf-parse';
 import * as ExcelJS from 'exceljs';
 import systemDocumentLoadingState from '../../systemDocumentLoadingState';
-import ragDocumentStatusChecker from '../../ragDocumentStatusChecker';
+// RAG status checks removed; raw content path is authoritative
 import { createSystemMaintenanceError, createDocumentProcessingError, safeStatusCheck } from './standardErrorResponses';
 // Add robust Word parsing
 import mammoth from 'mammoth';
 import WordExtractor from 'word-extractor';
+
+// ENTERPRISE INTEGRATIONS
+import documentParseCacheService from '../cache/documentParseCacheService';
+import llamaAttachmentParsingService from '../attachments/LlamaAttachmentParsing';
+
+/**
+ * ENTERPRISE-LEVEL ENHANCEMENTS
+ */
+
+// Performance metrics tracking
+interface PerformanceMetrics {
+	requestCount: number;
+	averageResponseTime: number;
+	errorCount: number;
+	lastError?: string;
+	lastErrorTime?: Date;
+}
+
+// Rate limiting and circuit breaker
+class EnterpriseRateLimiter {
+	private requests: Map<string, number[]> = new Map();
+	private readonly windowMs: number = 60000; // 1 minute window
+	private readonly maxRequests: number = parseInt(process.env.USER_DOCS_RATE_LIMIT || '100');
+
+	isAllowed(userId: string): boolean {
+		const now = Date.now();
+		const userRequests = this.requests.get(userId) || [];
+		
+		// Clean old requests outside the window
+		const validRequests = userRequests.filter(time => now - time < this.windowMs);
+		
+		if (validRequests.length >= this.maxRequests) {
+			return false;
+		}
+		
+		// Add current request
+		validRequests.push(now);
+		this.requests.set(userId, validRequests);
+		
+		// Clean up old user data periodically
+		if (Math.random() < 0.01) { // 1% chance to clean up
+			this.cleanupOldData(now);
+		}
+		
+		return true;
+	}
+
+	private cleanupOldData(now: number) {
+		for (const [userId, requests] of this.requests.entries()) {
+			const validRequests = requests.filter(time => now - time < this.windowMs);
+			if (validRequests.length === 0) {
+				this.requests.delete(userId);
+			} else {
+				this.requests.set(userId, validRequests);
+			}
+		}
+	}
+
+	getRemainingRequests(userId: string): number {
+		const now = Date.now();
+		const userRequests = this.requests.get(userId) || [];
+		const validRequests = userRequests.filter(time => now - time < this.windowMs);
+		return Math.max(0, this.maxRequests - validRequests.length);
+	}
+}
+
+// Circuit breaker for external dependencies
+class CircuitBreaker {
+	private failures: number = 0;
+	private lastFailureTime: number = 0;
+	private readonly failureThreshold: number = parseInt(process.env.USER_DOCS_FAILURE_THRESHOLD || '5');
+	private readonly timeoutMs: number = parseInt(process.env.USER_DOCS_CIRCUIT_TIMEOUT || '30000');
+	private state: 'CLOSED' | 'OPEN' | 'HALF_OPEN' = 'CLOSED';
+
+	async execute<T>(operation: () => Promise<T>): Promise<T> {
+		if (this.state === 'OPEN') {
+			if (Date.now() - this.lastFailureTime > this.timeoutMs) {
+				this.state = 'HALF_OPEN';
+			} else {
+				throw new Error('Circuit breaker is OPEN - service temporarily unavailable');
+			}
+		}
+
+		try {
+			const result = await operation();
+			this.onSuccess();
+			return result;
+		} catch (error) {
+			this.onFailure();
+			throw error;
+		}
+	}
+
+	private onSuccess() {
+		this.failures = 0;
+		this.state = 'CLOSED';
+	}
+
+	private onFailure() {
+		this.failures++;
+		this.lastFailureTime = Date.now();
+		if (this.failures >= this.failureThreshold) {
+			this.state = 'OPEN';
+		}
+	}
+
+	getStatus() {
+		return {
+			state: this.state,
+			failures: this.failures,
+			lastFailureTime: this.lastFailureTime
+		};
+	}
+}
+
+// Enterprise monitoring and metrics
+class EnterpriseMetricsCollector {
+	private metrics: Map<string, PerformanceMetrics> = new Map();
+
+	recordRequest(operation: string, responseTime: number, isError: boolean = false, errorMessage?: string) {
+		const current = this.metrics.get(operation) || {
+			requestCount: 0,
+			averageResponseTime: 0,
+			errorCount: 0
+		};
+
+		current.requestCount++;
+		current.averageResponseTime = ((current.averageResponseTime * (current.requestCount - 1)) + responseTime) / current.requestCount;
+		
+		if (isError) {
+			current.errorCount++;
+			current.lastError = errorMessage;
+			current.lastErrorTime = new Date();
+		}
+
+		this.metrics.set(operation, current);
+	}
+
+	getMetrics(): Record<string, PerformanceMetrics> {
+		return Object.fromEntries(this.metrics);
+	}
+
+	getHealthStatus(): { status: 'healthy' | 'degraded' | 'unhealthy', details: any } {
+		const allMetrics = Array.from(this.metrics.values());
+		if (allMetrics.length === 0) {
+			return { status: 'healthy', details: { message: 'No requests processed yet' } };
+		}
+
+		const totalRequests = allMetrics.reduce((sum, m) => sum + m.requestCount, 0);
+		const totalErrors = allMetrics.reduce((sum, m) => sum + m.errorCount, 0);
+		const errorRate = totalErrors / totalRequests;
+		const avgResponseTime = allMetrics.reduce((sum, m) => sum + m.averageResponseTime, 0) / allMetrics.length;
+
+		if (errorRate > 0.1 || avgResponseTime > 10000) { // 10% error rate or 10s avg response
+			return { 
+				status: 'unhealthy', 
+				details: { errorRate, avgResponseTime, totalRequests, totalErrors } 
+			};
+		} else if (errorRate > 0.05 || avgResponseTime > 5000) { // 5% error rate or 5s avg response
+			return { 
+				status: 'degraded', 
+				details: { errorRate, avgResponseTime, totalRequests, totalErrors } 
+			};
+		}
+
+		return { 
+			status: 'healthy', 
+			details: { errorRate, avgResponseTime, totalRequests, totalErrors } 
+		};
+	}
+}
+
+// Global instances for enterprise features
+const rateLimiter = new EnterpriseRateLimiter();
+const circuitBreaker = new CircuitBreaker();
+const metricsCollector = new EnterpriseMetricsCollector();
+
+// Enhanced retry mechanism with exponential backoff
+async function retryWithBackoff<T>(
+	operation: () => Promise<T>,
+	maxRetries: number = 3,
+	baseDelayMs: number = 1000,
+	operationName: string = 'operation'
+): Promise<T> {
+	let lastError: any;
+	
+	for (let attempt = 1; attempt <= maxRetries; attempt++) {
+		try {
+			return await operation();
+		} catch (error) {
+			lastError = error;
+			
+			if (attempt === maxRetries) {
+				logger.error(`[USER_DOCS] ${operationName} failed after ${maxRetries} attempts:`, error);
+				break;
+			}
+			
+			const delay = baseDelayMs * Math.pow(2, attempt - 1) + Math.random() * 1000; // Add jitter
+			logger.warn(`[USER_DOCS] ${operationName} attempt ${attempt} failed, retrying in ${delay}ms:`, error instanceof Error ? error.message : error);
+			
+			await new Promise(resolve => setTimeout(resolve, delay));
+		}
+	}
+	
+	throw lastError;
+}
+
+// Input validation and sanitization
+function validateAndSanitizeInput(params: any, requiredFields: string[], maxStringLength: number = 1000): { isValid: boolean, errors: string[], sanitized: any } {
+	const errors: string[] = [];
+	const sanitized: any = {};
+	
+	// Check required fields
+	for (const field of requiredFields) {
+		if (!params[field]) {
+			errors.push(`Required field '${field}' is missing`);
+			continue;
+		}
+		sanitized[field] = params[field];
+	}
+	
+	// Sanitize string fields
+	for (const [key, value] of Object.entries(params)) {
+		if (typeof value === 'string') {
+			if (value.length > maxStringLength) {
+				errors.push(`Field '${key}' exceeds maximum length of ${maxStringLength} characters`);
+				continue;
+			}
+			// Basic XSS prevention
+			sanitized[key] = value.replace(/<script[^>]*>.*?<\/script>/gi, '').trim();
+		} else {
+			sanitized[key] = value;
+		}
+	}
+	
+	return {
+		isValid: errors.length === 0,
+		errors,
+		sanitized
+	};
+}
 
 /**
  * USER DOCUMENTS MANAGEMENT SYSTEM - Consolidated Enterprise Implementation
@@ -39,8 +280,8 @@ export const userDocumentsTool = {
 	toolType: 'user_knowledge',
 	function: {
 		name: 'user_documents',
-		description:
-			'COMPREHENSIVE DOCUMENT OPERATIONS: Primary tool for all user document operations including content retrieval, metadata, listing, and basic document management. Supports full document content extraction (up to 50k tokens), intelligent chunking, metadata retrieval, and document listing with enterprise-level performance using vector database.',
+        description:
+            'COMPREHENSIVE DOCUMENT OPERATIONS: Primary tool for all user document operations including content retrieval, metadata, listing, and basic document management. Uses raw file access with enterprise parse caching (LlamaParse + robust fallbacks) — no vector/RAG dependency. Supports full content extraction (up to 50k tokens), intelligent chunking, metadata retrieval, and fast listing.',
 		parameters: {
 			type: 'object',
 			properties: {
@@ -91,12 +332,12 @@ export const userDocumentsTool = {
 					description: 'For very large documents (>100k chars), specify which section to retrieve (0-based index). When not specified, returns section overview for large documents.',
 					minimum: 0,
 				},
-				retrievalMode: {
-					type: 'string',
-					enum: ['auto', 'vector_chunks', 'raw_sections', 'raw_full'],
-					description: 'Content retrieval method: auto (intelligent selection), vector_chunks (from vector DB), raw_sections (raw file sections), raw_full (complete raw file).',
-					default: 'auto',
-				},
+                retrievalMode: {
+                    type: 'string',
+                    enum: ['auto', 'raw_sections', 'raw_full', 'vector_chunks'],
+                    description: 'Content retrieval method: auto (raw with caching), raw_sections (raw file sections), raw_full (complete raw file). vector_chunks is deprecated and will be treated as raw_sections.',
+                    default: 'auto',
+                },
 				maxTokens: {
 					type: 'integer',
 					description: 'Maximum tokens to retrieve (up to 50,000). Automatically optimized based on content.',
@@ -133,17 +374,17 @@ export const userDocumentsSearchTool = {
 	toolType: 'user_knowledge',
 	function: {
 		name: 'user_documents_search',
-		description:
-			'ADVANCED DOCUMENT SEARCH: Specialized tool for searching within user documents using multiple search methods including RAG semantic search, full-text search, and document navigation. Supports finding specific content, semantic queries, and comprehensive document discovery.',
+        description:
+            'ADVANCED DOCUMENT SEARCH: Specialized tool for searching within user documents using raw content access with enterprise parse cache. Supports full-text search and in-document find with regex/context windows. Semantic/RAG search is disabled in this mode.',
 		parameters: {
 			type: 'object',
 			properties: {
-				searchType: {
-					type: 'string',
-					enum: ['semantic', 'fulltext', 'find_in_document', 'rag_query'],
-					description: 'Type of search: semantic (AI-powered meaning search), fulltext (keyword search), find_in_document (search within specific document), rag_query (comprehensive RAG search).',
-					default: 'semantic',
-				},
+                searchType: {
+                    type: 'string',
+                    enum: ['fulltext', 'find_in_document'],
+                    description: 'Type of search: fulltext (keyword search across accessible content), find_in_document (search within specific document).',
+                    default: 'fulltext',
+                },
 				query: {
 					type: 'string',
 					description: 'Search query or question. Required for all search types.',
@@ -382,7 +623,12 @@ function getDocumentSection(content: string, sectionIndex: number): {
 }
 
 /**
- * Helper function to read raw document content as fallback when vector database doesn't have content
+ * ENTERPRISE ENHANCED: Read raw document content with LlamaParse caching + robust fallbacks
+ * 
+ * PRIORITY CHAIN:
+ * 1. Check enterprise cache for previously parsed results (FASTEST)
+ * 2. Use LlamaAttachmentParsing with images disabled (PRIMARY)
+ * 3. Fall back to existing robust parsing methods (RELIABILITY)
  */
 async function readRawDocumentContent(document: any, sectionIndex?: number): Promise<{ 
 	content: string; 
@@ -392,120 +638,335 @@ async function readRawDocumentContent(document: any, sectionIndex?: number): Pro
 	isLargeDocument?: boolean;
 	currentSection?: number;
 	error?: string;
+	cacheHit?: boolean;
+	processingTime?: number;
 }> {
+	const startTime = Date.now();
+	const requestId = `RAW_READ_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+	
 	try {
+		// Validate file reference early
+		if (!document || !document.fileReference || typeof document.fileReference !== 'string') {
+			return {
+				content: '',
+				method: 'error',
+				error: 'Missing file reference for document; cannot resolve file path',
+				processingTime: Date.now() - startTime,
+			};
+		}
 		// Get file path (ensure local cache if remote storage)
 		const filePath = await fileStorage.getLocalFilePath(document.fileReference);
 		
-			// Check if file exists
-			try {
-				await fs.access(filePath, fs.constants.F_OK);
-			} catch (error) {
+		// Check if file exists
+		try {
+			await fs.access(filePath, fs.constants.F_OK);
+		} catch (error) {
+			return {
+				content: '',
+				method: 'error',
+				error: `File not found: ${document.fileReference}`,
+				processingTime: Date.now() - startTime
+			};
+		}
+
+		// Read file buffer for cache integrity checking and parsing
+		const fileBuffer = await fs.readFile(filePath);
+		const fileExtension = path.extname(filePath).toLowerCase();
+
+		logger.info(`[${requestId}] Processing document ${document.id} (${document.name}) via enterprise parsing chain`);
+
+		// PHASE 1: CHECK ENTERPRISE CACHE FIRST
+		const cachedResult = await documentParseCacheService.getCachedResult(document.id, fileBuffer);
+		
+		if (cachedResult && cachedResult.extractedText && cachedResult.isValid) {
+			logger.info(`[${requestId}] CACHE HIT: Using cached result from ${cachedResult.parsingMethod}`, {
+				hitCount: cachedResult.cacheHitCount,
+				textLength: cachedResult.textLength,
+				cacheAge: Math.floor((Date.now() - cachedResult.createdAt.getTime()) / (1000 * 60 * 60 * 24)) // days
+			});
+
+			// Handle section-specific retrieval for cached content
+			const sections = createDocumentSections(cachedResult.extractedText);
+			
+			if (sectionIndex !== undefined) {
+				const sectionResult = getDocumentSection(cachedResult.extractedText, sectionIndex);
+				if (sectionResult.error) {
+					return {
+						content: '',
+						method: 'error',
+						error: sectionResult.error,
+						sections: sections.sectionInfo,
+						totalSections: sections.totalSections,
+						isLargeDocument: sections.totalSections > 1,
+						cacheHit: true,
+						processingTime: Date.now() - startTime
+					};
+				}
+				
 				return {
-					content: '',
-					method: 'error',
-					error: `File not found: ${document.fileReference}`
+					content: sectionResult.sectionContent,
+					method: cachedResult.parsingMethod + '_cached_section',
+					sections: sections.sectionInfo,
+					totalSections: sections.totalSections,
+					isLargeDocument: sections.totalSections > 1,
+					currentSection: sectionIndex,
+					cacheHit: true,
+					processingTime: Date.now() - startTime
 				};
 			}
+			
+			// For large documents without specific section, return section overview
+			if (sections.totalSections > 1) {
+				const overview = `Document Overview (${sections.totalSections} sections, ${cachedResult.extractedText.length} total characters) [CACHED]
+				
+Available Sections:
+${sections.sectionInfo.map(s => 
+	`Section ${s.sectionIndex}: ${s.length} characters
+	Preview: ${s.preview}`
+).join('\n\n')}
 
-		const fileExtension = path.extname(filePath).toLowerCase();
+[Use sectionIndex parameter to retrieve specific sections]`;
+				
+				return {
+					content: overview,
+					method: cachedResult.parsingMethod + '_cached_overview',
+					sections: sections.sectionInfo,
+					totalSections: sections.totalSections,
+					isLargeDocument: true,
+					cacheHit: true,
+					processingTime: Date.now() - startTime
+				};
+			}
+			
+			// Small document - return full cached content
+			return { 
+				content: cachedResult.extractedText,
+				method: cachedResult.parsingMethod + '_cached',
+				sections: sections.sectionInfo,
+				totalSections: sections.totalSections,
+				isLargeDocument: false,
+				cacheHit: true,
+				processingTime: Date.now() - startTime
+			};
+		}
+
+		// PHASE 2: PRIMARY PARSING WITH LLAMAATTACHMENTPARSING (IMAGES DISABLED)
+		logger.info(`[${requestId}] Cache miss - attempting LlamaParse with images disabled`);
+		
 		let content = '';
-		let method = 'raw';
-
-		// Extract content based on file type
-		if (fileExtension === '.pdf') {
-			try {
-				// Direct PDF parsing using pdf-parse
-				const buffer = await fs.readFile(filePath);
-				const pdfData = await PDFParser(buffer);
-				content = pdfData.text;
-				method = 'pdf_extraction';
-			} catch (pdfError) {
-				// Fallback to basic read
-				content = `[PDF content extraction failed: ${pdfError instanceof Error ? pdfError.message : 'Unknown error'}]`;
-				method = 'pdf_error';
-			}
-		} else if (['.xlsx', '.xls'].includes(fileExtension)) {
-			try {
-				// Direct Excel parsing using ExcelJS
-				const workbook = new ExcelJS.Workbook();
-				await workbook.xlsx.readFile(filePath);
-				let excelContent = '';
-				
-				workbook.eachSheet((worksheet, sheetIndex) => {
-					excelContent += `\n--- Sheet ${sheetIndex}: ${worksheet.name} ---\n`;
-					worksheet.eachRow((row, rowNumber) => {
-						const rowValues = row.values as any[];
-						if (rowValues && rowValues.length > 1) { // Skip empty rows
-							const cellValues = rowValues.slice(1).map(cell => 
-								cell?.toString?.() || ''
-							).filter(val => val.trim());
-							if (cellValues.length > 0) {
-								excelContent += cellValues.join('\t') + '\n';
-							}
-						}
-					});
-				});
-				
-				content = excelContent;
-				method = 'excel_extraction';
-			} catch (excelError) {
-				content = `[Excel content extraction failed: ${excelError instanceof Error ? excelError.message : 'Unknown error'}]`;
-				method = 'excel_error';
-			}
-		} else if (fileExtension === '.docx') {
-			try {
-				// Prefer mammoth for DOCX extraction
-				const result = await mammoth.extractRawText({ path: filePath });
-				content = (result && result.value) ? result.value : '';
-				if (!content || !content.trim()) {
-					// Fallback to HTML then strip tags if raw text empty
-					const htmlRes = await mammoth.convertToHtml({ path: filePath });
-					const html = htmlRes && (htmlRes as any).value ? (htmlRes as any).value : '';
-					content = html
-						.replace(/<\/?(script|style)[^>]*>/gi, ' ')
-						.replace(/<br\s*\/?\s*>/gi, '\n')
-						.replace(/<[^>]+>/g, ' ')
-						.replace(/&nbsp;/g, ' ')
-						.replace(/\s+/g, ' ')
-						.trim();
+		let method = 'unknown';
+		let processingErrors: any[] = [];
+		
+		try {
+			const llamaParseStartTime = Date.now();
+			
+			// Call LlamaAttachmentParsing with images disabled for user-docs tool
+			// Create a MessageAttachment-compatible object for processing
+            const attachmentForProcessing: any = {
+				id: document.id,
+				type: 'file',
+				name: document.name,
+				originalName: document.name,
+				mimeType: document.mimetype || 'application/octet-stream',
+                filePath: filePath, // Ensure parser can resolve
+                fileReference: document.fileReference,
+				size: fileBuffer.length,
+				metadata: {
+					source: 'user_docs_tool',
+					userId: document.realtorId,
+					documentId: document.id
 				}
-				method = 'word_mammoth';
-			} catch (wordError) {
-				// Final fallback: attempt safe buffer decode (may still be noisy)
+			};
+			
+            const llamaResult = await llamaAttachmentParsingService.processAttachmentsWithLlamaParse(
+				[attachmentForProcessing], 
+				{
+					extractImages: false, // CRITICAL: Disable images for user-docs tool usage
+					enableOcr: true,
+					preferLibreOffice: false,
+					optimizeForClaude: true
+				}
+			);
+
+			const llamaProcessingTime = Date.now() - llamaParseStartTime;
+
+            if (llamaResult && llamaResult.length > 0) {
+				// Extract text content from processed attachments
+				const textAttachments = llamaResult.filter((att: any) => att.type === 'text');
+				
+				if (textAttachments.length > 0) {
+                    const nonFallbackTexts = textAttachments.filter((att: any) => att.metadata?.extractionMethod !== 'fallback');
+                    if (nonFallbackTexts.length > 0) {
+                        const chosen = nonFallbackTexts;
+                        content = chosen.map((att: any) => att.content).join('\n\n');
+                        method = 'llama_parse';
+					
+                        logger.info(`[${requestId}] LlamaParse SUCCESS: Extracted ${content.length} characters`, {
+                            textAttachments: chosen.length,
+                            processingTime: llamaProcessingTime
+                        });
+
+                        // Store in cache for future use
+                        await documentParseCacheService.storeParsedResult({
+                            documentId: document.id,
+                            fileBuffer,
+                            fileName: document.name,
+                            mimeType: document.mimetype || 'application/octet-stream',
+                            extractedText: content,
+                            extractedImages: [], // Images disabled for user-docs
+                            parsingMethod: 'llama_parse',
+                            parsingVersion: '1.0',
+                            processingTimeMs: llamaProcessingTime,
+                            confidenceScore: 0.9, // High confidence for LlamaParse
+                            processingErrors: []
+                        });
+
+                        logger.info(`[${requestId}] LlamaParse result cached for future requests`);
+                    } else {
+                        // Only fallback text from parser; leave content empty to trigger native fallbacks below
+                        logger.warn(`[${requestId}] LlamaParse returned only fallback text; proceeding to native fallbacks`);
+                    }
+					
+                } else {
+					processingErrors.push('LlamaParse succeeded but no text content extracted');
+					logger.warn(`[${requestId}] LlamaParse succeeded but no text content found`);
+				}
+			} else {
+				processingErrors.push('LlamaParse failed: No results returned');
+				logger.warn(`[${requestId}] LlamaParse failed: No results returned`);
+			}
+		} catch (llamaError: any) {
+			processingErrors.push(`LlamaParse exception: ${llamaError.message}`);
+			logger.warn(`[${requestId}] LlamaParse exception: ${llamaError.message}`);
+		}
+
+		// PHASE 3: ROBUST FALLBACK METHODS (EXISTING IMPLEMENTATIONS)
+		if (!content || content.trim().length === 0) {
+			logger.info(`[${requestId}] LlamaParse yielded no content - falling back to legacy parsing methods`);
+
+			// Maintain all existing parsing logic as robust fallbacks
+			if (fileExtension === '.pdf') {
 				try {
-					const buffer = await fs.readFile(filePath);
-					const utf8 = buffer.toString('utf8').replace(/[^\x20-\x7E\n\r\t]/g, '');
-					content = utf8.substring(0, 20000); // cap
-					method = 'word_fallback_utf8';
-				} catch (bufErr) {
-					content = `[Word document content extraction failed: ${wordError instanceof Error ? wordError.message : 'Unknown error'}]`;
+					// Direct PDF parsing using pdf-parse
+					const pdfData = await PDFParser(fileBuffer);
+					content = pdfData.text;
+					method = 'pdf_parse_fallback';
+					logger.info(`[${requestId}] PDF fallback extraction: ${content.length} characters`);
+				} catch (pdfError: any) {
+					processingErrors.push(`PDF parsing failed: ${pdfError.message}`);
+					content = `[PDF content extraction failed: ${pdfError.message}]`;
+					method = 'pdf_error';
+				}
+			} else if (['.xlsx', '.xls'].includes(fileExtension)) {
+				try {
+					// Direct Excel parsing using ExcelJS
+					const workbook = new ExcelJS.Workbook();
+					await workbook.xlsx.readFile(filePath);
+					let excelContent = '';
+					
+					workbook.eachSheet((worksheet, sheetIndex) => {
+						excelContent += `\n--- Sheet ${sheetIndex}: ${worksheet.name} ---\n`;
+						worksheet.eachRow((row, rowNumber) => {
+							const rowValues = row.values as any[];
+							if (rowValues && rowValues.length > 1) { // Skip empty rows
+								const cellValues = rowValues.slice(1).map(cell => 
+									cell?.toString?.() || ''
+								).filter(val => val.trim());
+								if (cellValues.length > 0) {
+									excelContent += cellValues.join('\t') + '\n';
+								}
+							}
+						});
+					});
+					
+					content = excelContent;
+					method = 'excel_js_fallback';
+					logger.info(`[${requestId}] Excel fallback extraction: ${content.length} characters`);
+				} catch (excelError: any) {
+					processingErrors.push(`Excel parsing failed: ${excelError.message}`);
+					content = `[Excel content extraction failed: ${excelError.message}]`;
+					method = 'excel_error';
+				}
+			} else if (fileExtension === '.docx') {
+				try {
+					// Prefer mammoth for DOCX extraction
+					const result = await mammoth.extractRawText({ path: filePath });
+					content = (result && result.value) ? result.value : '';
+					if (!content || !content.trim()) {
+						// Fallback to HTML then strip tags if raw text empty
+						const htmlRes = await mammoth.convertToHtml({ path: filePath });
+						const html = htmlRes && (htmlRes as any).value ? (htmlRes as any).value : '';
+						content = html
+							.replace(/<\/?(script|style)[^>]*>/gi, ' ')
+							.replace(/<br\s*\/?\s*>/gi, '\n')
+							.replace(/<[^>]+>/g, ' ')
+							.replace(/&nbsp;/g, ' ')
+							.replace(/\s+/g, ' ')
+							.trim();
+					}
+					method = 'mammoth_fallback';
+					logger.info(`[${requestId}] DOCX mammoth fallback extraction: ${content.length} characters`);
+				} catch (wordError: any) {
+					processingErrors.push(`DOCX parsing failed: ${wordError.message}`);
+					// Final fallback: attempt safe buffer decode (may still be noisy)
+					try {
+						const utf8 = fileBuffer.toString('utf8').replace(/[^\x20-\x7E\n\r\t]/g, '');
+						content = utf8.substring(0, 20000); // cap
+						method = 'word_fallback_utf8';
+					} catch (bufErr: any) {
+						content = `[Word document content extraction failed: ${wordError.message}]`;
+						method = 'word_error';
+					}
+				}
+			} else if (fileExtension === '.doc') {
+				try {
+					const extractor = new (WordExtractor as any)();
+					const extracted = await extractor.extract(filePath);
+					content = (extracted && extracted.getBody) ? extracted.getBody() : (extracted?.text || '');
+					method = 'word_extractor_fallback';
+					logger.info(`[${requestId}] DOC WordExtractor fallback extraction: ${content.length} characters`);
+				} catch (docErr: any) {
+					processingErrors.push(`DOC parsing failed: ${docErr.message}`);
+					content = `[Legacy Word (.doc) extraction failed: ${docErr.message}]`;
 					method = 'word_error';
 				}
+			} else {
+				try {
+					// For other text files, read as plain text
+					content = fileBuffer.toString('utf8');
+					method = 'fs_read_fallback';
+					logger.info(`[${requestId}] Text file fallback extraction: ${content.length} characters`);
+				} catch (textError: any) {
+					processingErrors.push(`Text parsing failed: ${textError.message}`);
+					content = `[Text extraction failed: ${textError.message}]`;
+					method = 'text_error';
+				}
 			}
-		} else if (fileExtension === '.doc') {
-			try {
-				const extractor = new (WordExtractor as any)();
-				const extracted = await extractor.extract(filePath);
-				content = (extracted && extracted.getBody) ? extracted.getBody() : (extracted?.text || '');
-				method = 'word_extractor';
-			} catch (docErr) {
-				content = `[Legacy Word (.doc) extraction failed: ${docErr instanceof Error ? docErr.message : 'Unknown error'}]`;
-				method = 'word_error';
-			}
-		} else {
-			try {
-				// For other text files, read as plain text
-				content = await fs.readFile(filePath, 'utf8');
-				method = 'text_file';
-			} catch (textError) {
-				content = `[Text extraction failed: ${textError instanceof Error ? textError.message : 'Unknown error'}]`;
-				method = 'text_error';
+
+			// Cache fallback results if successful
+			if (content && content.trim() && !method.endsWith('_error')) {
+				const fallbackProcessingTime = Date.now() - startTime;
+				await documentParseCacheService.storeParsedResult({
+					documentId: document.id,
+					fileBuffer,
+					fileName: document.name,
+					mimeType: document.mimetype || 'application/octet-stream',
+					extractedText: content,
+					extractedImages: [], // No images from fallback methods
+					parsingMethod: method as any,
+					parsingVersion: '1.0',
+					processingTimeMs: fallbackProcessingTime,
+					confidenceScore: 0.7, // Lower confidence for fallback methods
+					processingErrors
+				});
+				
+				logger.info(`[${requestId}] Fallback parsing result cached: method=${method}`);
 			}
 		}
 
-		// Handle section-specific retrieval for large documents
+		// Handle section-specific retrieval for parsed content
 		const sections = createDocumentSections(content);
+		const totalProcessingTime = Date.now() - startTime;
 		
 		if (sectionIndex !== undefined) {
 			// Return specific section content
@@ -517,7 +978,9 @@ async function readRawDocumentContent(document: any, sectionIndex?: number): Pro
 					error: sectionResult.error,
 					sections: sections.sectionInfo,
 					totalSections: sections.totalSections,
-					isLargeDocument: sections.totalSections > 1
+					isLargeDocument: sections.totalSections > 1,
+					cacheHit: false,
+					processingTime: totalProcessingTime
 				};
 			}
 			
@@ -527,13 +990,15 @@ async function readRawDocumentContent(document: any, sectionIndex?: number): Pro
 				sections: sections.sectionInfo,
 				totalSections: sections.totalSections,
 				isLargeDocument: sections.totalSections > 1,
-				currentSection: sectionIndex
+				currentSection: sectionIndex,
+				cacheHit: false,
+				processingTime: totalProcessingTime
 			};
 		}
 		
 		// For large documents without specific section, return section overview
 		if (sections.totalSections > 1) {
-			const overview = `Document Overview (${sections.totalSections} sections, ${content.length} total characters)
+			const overview = `Document Overview (${sections.totalSections} sections, ${content.length} total characters) [${method.toUpperCase()}]
 			
 Available Sections:
 ${sections.sectionInfo.map(s => 
@@ -548,7 +1013,9 @@ ${sections.sectionInfo.map(s =>
 				method: method + '_overview',
 				sections: sections.sectionInfo,
 				totalSections: sections.totalSections,
-				isLargeDocument: true
+				isLargeDocument: true,
+				cacheHit: false,
+				processingTime: totalProcessingTime
 			};
 		}
 		
@@ -558,145 +1025,306 @@ ${sections.sectionInfo.map(s =>
 			method,
 			sections: sections.sectionInfo,
 			totalSections: sections.totalSections,
-			isLargeDocument: false
+			isLargeDocument: false,
+			cacheHit: false,
+			processingTime: totalProcessingTime
 		};
 
-	} catch (error) {
+	} catch (error: any) {
+		logger.error(`[${requestId}] Enterprise document parsing failed: ${error.message}`, error);
+		
 		return {
 			content: '',
 			method: 'error',
-			error: `Raw document reading failed: ${error instanceof Error ? error.message : 'Unknown error'}`
+			error: `Enterprise document reading failed: ${error.message}`,
+			processingTime: Date.now() - startTime,
+			cacheHit: false
 		};
 	}
 }
 
 /**
- * Handler for the main User Documents tool
+ * Handler for the main User Documents tool - ENTERPRISE ENHANCED
  */
 export async function handleUserDocuments(
 	params: UserDocumentsParams,
 	userId: string,
 ): Promise<string> {
 	const requestId = `DOCS-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
-	logger.info(`[USER_DOCS:${requestId}] Operation: ${params.operation}`);
+	const startTime = Date.now();
 	
 	try {
+		// Enterprise security and validation
 		if (!userId) {
+			metricsCollector.recordRequest('user_documents', Date.now() - startTime, true, 'Authentication required');
 			return JSON.stringify({
 				success: false,
 				error: 'Authentication required',
+				errorCode: 'AUTH_REQUIRED',
+				requestId
 			});
 		}
 
-		// Check if system documents are still loading for operations that might use system knowledge (fail-safe)
-		const statusError = await safeStatusCheck('User Documents', 'system-documents-check', async () => {
-			if (systemDocumentLoadingState.isSystemDocumentsLoading()) {
-				const maintenanceMessage = systemDocumentLoadingState.getMaintenanceMessage();
-				const estimatedWaitTime = systemDocumentLoadingState.getEstimatedTimeRemainingMs();
-				return createSystemMaintenanceError('Document Operations', maintenanceMessage, params.operation, estimatedWaitTime);
-			}
-			return null;
+		// Rate limiting
+		if (!rateLimiter.isAllowed(userId)) {
+			const remaining = rateLimiter.getRemainingRequests(userId);
+			metricsCollector.recordRequest('user_documents', Date.now() - startTime, true, 'Rate limit exceeded');
+			logger.warn(`[USER_DOCS:${requestId}] Rate limit exceeded for user ${userId}`);
+			return JSON.stringify({
+				success: false,
+				error: 'Rate limit exceeded',
+				errorCode: 'RATE_LIMIT_EXCEEDED',
+				message: `Too many requests. Try again later. Remaining requests: ${remaining}`,
+				retryAfter: 60,
+				requestId
+			});
+		}
+
+		// Input validation and sanitization
+		const validation = validateAndSanitizeInput(params, ['operation'], 10000);
+		if (!validation.isValid) {
+			metricsCollector.recordRequest('user_documents', Date.now() - startTime, true, 'Invalid input');
+			return JSON.stringify({
+				success: false,
+				error: 'Invalid input parameters',
+				errorCode: 'INVALID_INPUT',
+				details: validation.errors,
+				requestId
+			});
+		}
+
+		logger.info(`[USER_DOCS:${requestId}] Operation: ${params.operation}, User: ${userId}, Circuit: ${circuitBreaker.getStatus().state}`);
+		
+		// Circuit breaker protection
+		const result = await circuitBreaker.execute(async () => {
+			return await retryWithBackoff(async () => {
+				return await executeUserDocumentsOperation(validation.sanitized, userId, requestId, startTime);
+			}, 3, 1000, `user_documents_${params.operation}`);
 		});
 
-		if (statusError) {
-			logger.info(`[USER_DOCS:${requestId}] System documents loading, returning standardized maintenance message`);
-			return JSON.stringify(statusError);
-		}
+		// Record successful operation
+		metricsCollector.recordRequest('user_documents', Date.now() - startTime, false);
+		
+		return result;
 
-		const startTime = Date.now();
+	} catch (error: any) {
+		// Enhanced error handling with enterprise features
+		const responseTime = Date.now() - startTime;
+		const errorMessage = error instanceof Error ? error.message : String(error);
+		
+		metricsCollector.recordRequest('user_documents', responseTime, true, errorMessage);
+		
+		logger.error(`[USER_DOCS:${requestId}] Enterprise error handling:`, {
+			error: errorMessage,
+			responseTime,
+			circuitBreakerStatus: circuitBreaker.getStatus(),
+			params: { ...params, userId: '[REDACTED]' }
+		});
 
-		switch (params.operation) {
-			case 'list':
-				return await handleListDocuments(params, userId, requestId, startTime);
-			case 'get_content':
-				return await handleGetDocumentContent(params, userId, requestId, startTime);
-			case 'get_info':
-				return await handleGetDocumentInfo(params, userId, requestId, startTime);
-			default:
-				return JSON.stringify({
-					success: false,
-					error: 'Invalid operation',
-					message: 'Operation must be one of: list, get_content, get_info',
-				});
-		}
-
-	} catch (error) {
-		logger.error(`[USER_DOCS:${requestId}] Error:`, error);
+		// Return structured error response
 		return JSON.stringify({
 			success: false,
 			error: 'Operation failed',
+			errorCode: 'OPERATION_FAILED',
 			message: 'An error occurred while processing the document operation.',
+			requestId,
+			responseTime,
+			retryRecommended: error.message?.includes('timeout') || error.message?.includes('unavailable'),
+			supportReference: requestId
 		});
 	}
 }
 
 /**
- * Handler for User Documents Search tool
+ * Core operation executor (extracted for enterprise wrapper)
+ */
+async function executeUserDocumentsOperation(
+	params: UserDocumentsParams,
+	userId: string,
+	requestId: string,
+	startTime: number
+): Promise<string> {
+	// Check if system documents are still loading for operations that might use system knowledge (fail-safe)
+	const statusError = await safeStatusCheck('User Documents', 'system-documents-check', async () => {
+		if (systemDocumentLoadingState.isSystemDocumentsLoading()) {
+			const maintenanceMessage = systemDocumentLoadingState.getMaintenanceMessage();
+			const estimatedWaitTime = systemDocumentLoadingState.getEstimatedTimeRemainingMs();
+			return createSystemMaintenanceError('Document Operations', maintenanceMessage, params.operation, estimatedWaitTime);
+		}
+		return null;
+	});
+
+	if (statusError) {
+		logger.info(`[USER_DOCS:${requestId}] System documents loading, returning standardized maintenance message`);
+		return JSON.stringify(statusError);
+	}
+
+	switch (params.operation) {
+		case 'list':
+			return await handleListDocuments(params, userId, requestId, startTime);
+		case 'get_content':
+			return await handleGetDocumentContent(params, userId, requestId, startTime);
+		case 'get_info':
+			return await handleGetDocumentInfo(params, userId, requestId, startTime);
+		default:
+			return JSON.stringify({
+				success: false,
+				error: 'Invalid operation',
+				errorCode: 'INVALID_OPERATION',
+				message: 'Operation must be one of: list, get_content, get_info',
+				requestId
+			});
+	}
+}
+
+/**
+ * Handler for User Documents Search tool - ENTERPRISE ENHANCED
  */
 export async function handleUserDocumentsSearch(
 	params: UserDocumentsSearchParams,
 	userId: string,
 ): Promise<string> {
 	const requestId = `SEARCH-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
-	logger.info(`[DOC_SEARCH:${requestId}] Search type: ${params.searchType} | Query: "${params.query}"`);
+	const startTime = Date.now();
 	
 	try {
+		// Enterprise security and validation
 		if (!userId) {
+			metricsCollector.recordRequest('user_documents_search', Date.now() - startTime, true, 'Authentication required');
 			return JSON.stringify({
 				success: false,
 				error: 'Authentication required',
+				errorCode: 'AUTH_REQUIRED',
+				requestId
 			});
 		}
 
-		if (!params.query) {
+		// Rate limiting
+		if (!rateLimiter.isAllowed(userId)) {
+			const remaining = rateLimiter.getRemainingRequests(userId);
+			metricsCollector.recordRequest('user_documents_search', Date.now() - startTime, true, 'Rate limit exceeded');
+			logger.warn(`[DOC_SEARCH:${requestId}] Rate limit exceeded for user ${userId}`);
 			return JSON.stringify({
 				success: false,
-				error: 'Search query required',
-				message: 'Please provide a search query.',
+				error: 'Rate limit exceeded',
+				errorCode: 'RATE_LIMIT_EXCEEDED',
+				message: `Too many requests. Try again later. Remaining requests: ${remaining}`,
+				retryAfter: 60,
+				requestId
 			});
 		}
 
-		// Check if system documents are still loading for search operations (fail-safe)
-		const statusError = await safeStatusCheck('User Documents Search', 'system-documents-check', async () => {
-			if (systemDocumentLoadingState.isSystemDocumentsLoading()) {
-				const maintenanceMessage = systemDocumentLoadingState.getMaintenanceMessage();
-				const estimatedWaitTime = systemDocumentLoadingState.getEstimatedTimeRemainingMs();
-				return createSystemMaintenanceError('Document Search', maintenanceMessage, params.searchType, estimatedWaitTime);
-			}
-			return null;
+		// Input validation and sanitization
+		const validation = validateAndSanitizeInput(params, ['searchType', 'query'], 2000);
+		if (!validation.isValid) {
+			metricsCollector.recordRequest('user_documents_search', Date.now() - startTime, true, 'Invalid input');
+			return JSON.stringify({
+				success: false,
+				error: 'Invalid input parameters',
+				errorCode: 'INVALID_INPUT',
+				details: validation.errors,
+				requestId
+			});
+		}
+
+		logger.info(`[DOC_SEARCH:${requestId}] Search type: ${params.searchType} | Query: "${params.query}" | User: ${userId} | Circuit: ${circuitBreaker.getStatus().state}`);
+		
+		// Circuit breaker protection
+		const result = await circuitBreaker.execute(async () => {
+			return await retryWithBackoff(async () => {
+				return await executeUserDocumentsSearchOperation(validation.sanitized, userId, requestId, startTime);
+			}, 3, 1000, `user_documents_search_${params.searchType}`);
 		});
 
-		if (statusError) {
-			logger.info(`[DOC_SEARCH:${requestId}] System documents loading, returning standardized maintenance message`);
-			return JSON.stringify(statusError);
-		}
+		// Record successful operation
+		metricsCollector.recordRequest('user_documents_search', Date.now() - startTime, false);
+		
+		return result;
 
-		const startTime = Date.now();
+	} catch (error: any) {
+		// Enhanced error handling with enterprise features
+		const responseTime = Date.now() - startTime;
+		const errorMessage = error instanceof Error ? error.message : String(error);
+		
+		metricsCollector.recordRequest('user_documents_search', responseTime, true, errorMessage);
+		
+		logger.error(`[DOC_SEARCH:${requestId}] Enterprise error handling:`, {
+			error: errorMessage,
+			responseTime,
+			circuitBreakerStatus: circuitBreaker.getStatus(),
+			params: { ...params, userId: '[REDACTED]' }
+		});
 
-		switch (params.searchType) {
-			case 'semantic':
-			case 'rag_query':
-				return await handleSemanticSearch(params, userId, requestId, startTime);
-			case 'fulltext':
-				return await handleFullTextSearch(params, userId, requestId, startTime);
-			case 'find_in_document':
-				return await handleFindInDocument(params, userId, requestId, startTime);
-			default:
-				return JSON.stringify({
-					success: false,
-					error: 'Invalid search type',
-					message: 'Search type must be one of: semantic, fulltext, find_in_document, rag_query',
-				});
-		}
-
-	} catch (error) {
-		logger.error(`[DOC_SEARCH:${requestId}] Error:`, error);
+		// Return structured error response
 		return JSON.stringify({
 			success: false,
 			error: 'Search failed',
+			errorCode: 'SEARCH_FAILED',
 			message: 'An error occurred while searching documents.',
+			requestId,
+			responseTime,
+			retryRecommended: error.message?.includes('timeout') || error.message?.includes('unavailable'),
+			supportReference: requestId
 		});
 	}
+}
+
+/**
+ * Core search operation executor (extracted for enterprise wrapper)
+ */
+async function executeUserDocumentsSearchOperation(
+	params: UserDocumentsSearchParams,
+	userId: string,
+	requestId: string,
+	startTime: number
+): Promise<string> {
+	// Check if system documents are still loading for search operations (fail-safe)
+	const statusError = await safeStatusCheck('User Documents Search', 'system-documents-check', async () => {
+		if (systemDocumentLoadingState.isSystemDocumentsLoading()) {
+			const maintenanceMessage = systemDocumentLoadingState.getMaintenanceMessage();
+			const estimatedWaitTime = systemDocumentLoadingState.getEstimatedTimeRemainingMs();
+			return createSystemMaintenanceError('Document Search', maintenanceMessage, params.searchType, estimatedWaitTime);
+		}
+		return null;
+	});
+
+	if (statusError) {
+		logger.info(`[DOC_SEARCH:${requestId}] System documents loading, returning standardized maintenance message`);
+		return JSON.stringify(statusError);
+	}
+
+	switch (params.searchType) {
+		case 'semantic':
+		case 'rag_query':
+			return await handleSemanticSearch(params, userId, requestId, startTime);
+		case 'fulltext':
+			return await handleFullTextSearch(params, userId, requestId, startTime);
+		case 'find_in_document':
+			return await handleFindInDocument(params, userId, requestId, startTime);
+		default:
+			return JSON.stringify({
+				success: false,
+				error: 'Invalid search type',
+				errorCode: 'INVALID_SEARCH_TYPE',
+				message: 'Search type must be one of: semantic, fulltext, find_in_document, rag_query',
+				requestId
+			});
+	}
+}
+
+/**
+ * Export enterprise metrics for monitoring endpoints
+ */
+export function getEnterpriseMetrics() {
+	return {
+		metrics: metricsCollector.getMetrics(),
+		healthStatus: metricsCollector.getHealthStatus(),
+		circuitBreaker: circuitBreaker.getStatus(),
+		rateLimiter: {
+			windowMs: 60000,
+			maxRequests: parseInt(process.env.USER_DOCS_RATE_LIMIT || '100')
+		}
+	};
 }
 
 /**
@@ -710,11 +1338,12 @@ async function handleListDocuments(
 ): Promise<string> {
 	logger.info(`[LIST_DOCS:${requestId}] Listing documents for user: ${userId}`);
 
-	// PERFORMANCE BOOST: Ultra-fast minimal query - only essential fields
-	const whereConditions: any = {
-		realtorId: userId,
-		isRagEnabled: true,
-	};
+    // PERFORMANCE BOOST: Ultra-fast minimal query - only essential fields
+    // Gate to AI-enabled documents only
+    const whereConditions: any = {
+        realtorId: userId,
+        isRagEnabled: true,
+    };
 
 	if (params.documentTypes?.length) {
 		whereConditions.documentType = { [Op.in]: params.documentTypes.slice(0, 5) }; // Limit filter complexity
@@ -747,12 +1376,12 @@ async function handleListDocuments(
 
 	// ULTRA OPTIMIZATION: Minimal query with hard limits and selective attributes
 	const safeLimit = Math.min(params.limit || 25, 50); // Reduced default from 50 to 25
-	const documents = await Document.findAll({
+    const documents = await Document.findAll({
 		where: whereConditions,
 		attributes: [
 			'id', 'name', 'documentType', 'size', 'mimetype', 
-			'uploadDate', 'lastModifiedDate', 'isRagEnabled',
-			'clientId', 'homeId', 'ragMetadata'
+            'uploadDate', 'lastModifiedDate', 'isRagEnabled',
+            'clientId', 'homeId', 'ragMetadata'
 		],
 		// PERFORMANCE: Skip expensive joins - fetch separately if needed
 		include: [],
@@ -793,7 +1422,7 @@ async function handleListDocuments(
 	const formattedDocs = documents.map(doc => {
 		const client = clientMap.get(doc.clientId);
 		const home = homeMap.get(doc.homeId);
-		return {
+        return {
 			documentId: doc.id,
 			name: doc.name,
 			documentType: doc.documentType,
@@ -807,7 +1436,7 @@ async function handleListDocuments(
 				id: home.id,
 				address: `${home.street || ''} ${home.city || ''} ${home.state || ''}`.trim()
 			} : undefined,
-			hasContent: !!(doc.ragMetadata?.processedContent)
+            hasContent: true // Raw content can be parsed on-demand via cache/parsers
 		};
 	});
 
@@ -879,22 +1508,7 @@ async function handleGetDocumentContent(
 		});
 	}
 
-	// Check RAG processing status for the specific document (fail-safe)
-	if (document.isRagEnabled) {
-		const ragStatusError = await safeStatusCheck('Document Content Access', 'rag-status-check', async () => {
-			const ragStatus = await ragDocumentStatusChecker.checkDocumentRagStatus(document.id);
-			
-			if (ragStatus.status !== 'processed') {
-				logger.info(`[GET_CONTENT:${requestId}] Document ${params.documentId} RAG status: ${ragStatus.status}`);
-				return createDocumentProcessingError(document.id, document.name, ragStatus, 'document content access');
-			}
-			return null;
-		});
-
-		if (ragStatusError) {
-			return JSON.stringify(ragStatusError);
-		}
-	}
+    // RAG gating removed: raw content path is authoritative for access
 
 	// Determine retrieval strategy based on parameters
 	const retrievalMode = params.retrievalMode || 'auto';
@@ -906,7 +1520,10 @@ async function handleGetDocumentContent(
 	logger.info(`[GET_CONTENT:${requestId}] Using retrieval mode: ${retrievalMode}, section: ${params.sectionIndex}`);
 
 	// Handle different retrieval modes
-	if (retrievalMode === 'raw_full' || retrievalMode === 'raw_sections') {
+    // Treat vector_chunks as raw_sections (deprecated)
+    const effectiveMode = (retrievalMode === 'vector_chunks') ? 'raw_sections' : retrievalMode;
+
+    if (effectiveMode === 'raw_full' || effectiveMode === 'raw_sections' || effectiveMode === 'auto') {
 		// Direct raw file access
 		logger.info(`[GET_CONTENT:${requestId}] Attempting raw document content extraction for ${params.documentId}`);
 		const rawResult = await readRawDocumentContent(document, params.sectionIndex);
@@ -938,169 +1555,9 @@ async function handleGetDocumentContent(
 				}
 			});
 		}
-	} else if (retrievalMode === 'vector_chunks') {
-		// Force vector database retrieval
-		const filter = {
-			should: [
-				{
-					must: [
-						{ key: 'metadata.documentId', match: { value: params.documentId } },
-						{
-							should: [
-								{ key: 'metadata.isSystemDocument', match: { value: true } },
-								{ key: 'metadata.realtorId', match: { value: userId } },
-								{ key: 'metadata.accessPermissions.read', match: { any: [userId] } }
-							]
-						}
-					]
-				},
-				{
-					must: [
-						{ key: 'metadata.originalDocumentId', match: { value: params.documentId } },
-						{
-							should: [
-								{ key: 'metadata.isSystemDocument', match: { value: true } },
-								{ key: 'metadata.realtorId', match: { value: userId } },
-								{ key: 'metadata.accessPermissions.read', match: { any: [userId] } }
-							]
-						}
-					]
-				}
-			]
-		};
-
-		logger.info(`[GET_CONTENT:${requestId}] Querying vector database with filter for document: ${params.documentId}`);
-		const vecTimeoutMs = Number(process.env.DOC_SEARCH_VECTOR_TIMEOUT_MS || 1200);
-		const vectorPromise = vectorDatabaseService.filterSearch(filter, Math.min(25, Number(process.env.DOC_VECTOR_MAX_CHUNKS || 25)));
-		const timeoutPromise = new Promise<any[]>(resolve => setTimeout(() => resolve([]), vecTimeoutMs));
-		const vectorChunks = await Promise.race([vectorPromise, timeoutPromise]);
-		logger.info(`[GET_CONTENT:${requestId}] Vector database returned ${vectorChunks.length} chunks (timeout ${vecTimeoutMs}ms)`);
-
-		if (vectorChunks && vectorChunks.length > 0) {
-			// Sort chunks by chunk index
-			vectorChunks.sort((a, b) => {
-				const indexA = a.metadata?.chunkIndex || 0;
-				const indexB = b.metadata?.chunkIndex || 0;
-				return indexA - indexB;
-			});
-
-			// Combine all chunk content
-			documentContent = vectorChunks.map(chunk => chunk.content).join('\n\n');
-			contentSource = 'vector_database';
-			vectorChunksUsed = vectorChunks.length;
-			logger.info(`[GET_CONTENT:${requestId}] Retrieved ${vectorChunks.length} chunks totaling ${documentContent.length} characters`);
-		} else {
-			return JSON.stringify({
-				success: false,
-				error: 'Vector content not available',
-				message: 'This document has not been processed for vector database storage yet.',
-				suggestions: [
-					'Check if the document is enabled for RAG processing',
-					'Wait for RAG processing to complete',
-					'Try using raw_sections or raw_full retrieval mode',
-					'Ensure the document was uploaded successfully'
-				]
-			});
-		}
-	} else {
-		// Auto mode - try vector database first, fallback to raw
-		const filter = {
-			should: [
-				{
-					must: [
-						{ key: 'metadata.documentId', match: { value: params.documentId } },
-						{
-							should: [
-								{ key: 'metadata.isSystemDocument', match: { value: true } },
-								{ key: 'metadata.realtorId', match: { value: userId } },
-								{ key: 'metadata.accessPermissions.read', match: { any: [userId] } }
-							]
-						}
-					]
-				},
-				{
-					must: [
-						{ key: 'metadata.originalDocumentId', match: { value: params.documentId } },
-						{
-							should: [
-								{ key: 'metadata.isSystemDocument', match: { value: true } },
-								{ key: 'metadata.realtorId', match: { value: userId } },
-								{ key: 'metadata.accessPermissions.read', match: { any: [userId] } }
-							]
-						}
-					]
-				}
-			]
-		};
-
-		logger.info(`[GET_CONTENT:${requestId}] Auto mode: Trying vector database first for document: ${params.documentId}`);
-		// Add strict timeout to prevent long stalls
-		const vecTimeoutMs = Number(process.env.DOC_SEARCH_VECTOR_TIMEOUT_MS || 1200);
-		const vectorPromise = vectorDatabaseService.filterSearch(filter, Math.min(25, Number(process.env.DOC_VECTOR_MAX_CHUNKS || 25)));
-		const timeoutPromise = new Promise<any[]>(resolve => setTimeout(() => resolve([]), vecTimeoutMs));
-		const vectorChunks = await Promise.race([vectorPromise, timeoutPromise]);
-		logger.info(`[GET_CONTENT:${requestId}] Vector database returned ${vectorChunks.length} chunks (timeout ${vecTimeoutMs}ms)`);
-
-		if (vectorChunks && vectorChunks.length > 0) {
-			// Sort chunks by chunk index
-			vectorChunks.sort((a, b) => {
-				const indexA = a.metadata?.chunkIndex || 0;
-				const indexB = b.metadata?.chunkIndex || 0;
-				return indexA - indexB;
-			});
-
-			// Combine all chunk content
-			documentContent = vectorChunks.map(chunk => chunk.content).join('\n\n');
-			contentSource = 'vector_database';
-			vectorChunksUsed = vectorChunks.length;
-			logger.info(`[GET_CONTENT:${requestId}] Retrieved ${vectorChunks.length} chunks totaling ${documentContent.length} characters`);
-		} else {
-			// Fallback to RAG metadata if available
-			if (document.ragMetadata?.processedContent) {
-				documentContent = document.ragMetadata.processedContent;
-				contentSource = 'ragMetadata';
-				logger.info(`[GET_CONTENT:${requestId}] Using RAG metadata fallback`);
-			} else if (document.ragMetadata?.summary) {
-				documentContent = `Document Summary:\n\n${document.ragMetadata.summary}\n\n[Note: Full content is not available. This document may need to be reprocessed for complete content extraction.]`;
-				contentSource = 'summary_fallback';
-				logger.warn(`[GET_CONTENT:${requestId}] Only summary available for document ${params.documentId}`);
-			} else {
-				// FINAL FALLBACK: Try to read raw document content directly
-				logger.info(`[GET_CONTENT:${requestId}] Auto mode: Falling back to raw document content extraction for ${params.documentId}`);
-				const rawResult = await readRawDocumentContent(document, params.sectionIndex);
-				
-				if (rawResult.content && rawResult.content.trim() && !rawResult.error) {
-					documentContent = rawResult.content;
-					contentSource = `raw_${rawResult.method}`;
-					sectionInfo = {
-						sections: rawResult.sections,
-						totalSections: rawResult.totalSections,
-						isLargeDocument: rawResult.isLargeDocument,
-						currentSection: rawResult.currentSection
-					};
-					logger.info(`[GET_CONTENT:${requestId}] Successfully extracted raw content using ${rawResult.method}`);
-				} else {
-					// Complete failure - no content available anywhere
-					return JSON.stringify({
-						success: false,
-						error: 'Content not available',
-						message: `This document content could not be accessed. ${rawResult.error || 'The document may not have been processed for AI access yet.'}`,
-						suggestions: [
-							'Check if the document file still exists on the server',
-							'Ensure the document is enabled for RAG processing',
-							'Try re-uploading the document if the issue persists',
-							'Contact support if the document should be available'
-						],
-						technicalDetails: {
-							vectorDatabaseResult: 'No content found',
-							ragMetadataResult: 'No processed content',
-							rawFileResult: rawResult.error || 'Extraction failed'
-						}
-					});
-				}
-			}
-		}
-	}
+    } else {
+        // Should not reach here; defaulted to raw path above
+    }
 
 	// Handle chunking if content is too large
 	const maxTokens = Math.min(params.maxTokens || 50000, 50000);
@@ -1177,7 +1634,7 @@ async function handleGetDocumentContent(
 			mimetype: document.mimetype,
 			uploadDate: document.uploadDate.toISOString(),
 			lastModifiedDate: document.lastModifiedDate.toISOString(),
-			isRagEnabled: document.isRagEnabled,
+            isRagEnabled: document.isRagEnabled,
 			client: document.client ? {
 				id: document.client.id,
 				name: document.client.fullName,
@@ -1186,7 +1643,7 @@ async function handleGetDocumentContent(
 				id: document.home.id,
 				address: `${document.home.street || ''} ${document.home.city || ''} ${document.home.state || ''}`.trim(),
 			} : undefined,
-			contentInfo: {
+            contentInfo: {
 				contentSource: contentSource,
 				retrievalMode: params.retrievalMode || 'auto',
 				...(sectionInfo && { 
@@ -1260,33 +1717,11 @@ async function handleGetDocumentInfo(
 		});
 	}
 
-	// Get vector database info
-	const filter = {
-		should: [
-			{ key: 'metadata.documentId', match: { value: params.documentId } },
-			{ key: 'metadata.originalDocumentId', match: { value: params.documentId } }
-		]
-	};
-
-	const vectorResults = await vectorDatabaseService.filterSearch(filter, 10);
-	
-	let vectorInfo: any = {
-		totalChunks: 0,
-		processingStatus: 'not_processed',
-	};
-
-	if (vectorResults && vectorResults.length > 0) {
-		const firstResult = vectorResults[0].metadata;
-		vectorInfo = {
-			totalChunks: vectorResults.length,
-			processingStatus: 'processed',
-			extractionMethod: firstResult.extractionMethod || 'unknown',
-			keywords: firstResult.keywords || [],
-			topics: firstResult.topics || [],
-			summary: firstResult.summary,
-			enhanced: firstResult.enhanced || {},
-		};
-	}
+    // Vector/RAG info removed from info endpoint; provide cache-based capability info
+    const vectorInfo: any = {
+        totalChunks: 0,
+        processingStatus: 'disabled',
+    };
 
 	const result = {
 		documentInfo: {
@@ -1315,13 +1750,13 @@ async function handleGetDocumentInfo(
 			} : undefined,
 		},
 		processingInfo: {
-			ragMetadata: document.ragMetadata || {},
-			vectorDatabase: vectorInfo,
+            ragMetadata: {},
+            vectorDatabase: vectorInfo,
 		},
 		capabilities: {
-			canGetContent: vectorInfo.totalChunks > 0 || !!document.ragMetadata?.processedContent,
-			canSearch: vectorInfo.totalChunks > 0,
-			estimatedContentLength: vectorInfo.totalChunks * 1000, // rough estimate
+            canGetContent: true,
+            canSearch: true,
+            estimatedContentLength: undefined,
 		},
 		processingTime: Date.now() - startTime,
 	};
@@ -1337,114 +1772,29 @@ async function handleGetDocumentInfo(
 /**
  * SEMANTIC/RAG SEARCH HANDLER
  */
+// Semantic/RAG search disabled; function retained to guard against accidental calls
 async function handleSemanticSearch(
-	params: UserDocumentsSearchParams,
-	userId: string,
-	requestId: string,
-	startTime: number
+    params: UserDocumentsSearchParams,
+    userId: string,
+    requestId: string,
+    startTime: number
 ): Promise<string> {
-	logger.info(`[SEMANTIC_SEARCH:${requestId}] Query: "${params.query}"`);
-
-	try {
-		// Use the existing RAG retrieval service for semantic search
-		const ragResults = await retrievalService.retrieveRelevantContent(
-			params.query,
-			'document_search' as RealEstateIntent,
-			{
-				limit: params.maxResults || 10,
-				userId: userId,
-				includeMetadata: true,
-			}
-		);
-
-		// Extract unique document IDs
-		const documentIds = [...new Set(ragResults.map((r: any) => 
-			r.metadata.documentId || r.metadata.originalDocumentId
-		).filter(Boolean))] as string[];
-
-		// Get document metadata
-		const documents = await Document.findAll({
-			where: {
-				id: { [Op.in]: documentIds },
-				realtorId: userId,
-			},
-			include: [
-				{
-					model: db.Client,
-					as: 'client',
-					attributes: ['id', 'fullName'],
-					required: false,
-				},
-				{
-					model: db.Home,
-					as: 'home',
-					attributes: ['id', 'street', 'city', 'state'],
-					required: false,
-				},
-			],
-		});
-
-		// Create document lookup
-		const docMap = new Map(documents.map(doc => [doc.id, doc]));
-
-		// Format results
-		const searchResults = ragResults.map((result: any) => {
-			const docId = result.metadata.documentId || result.metadata.originalDocumentId;
-			const document = docMap.get(docId!);
-
-			return {
-				content: result.content,
-				score: result.score,
-				metadata: {
-					documentId: docId,
-					documentName: document?.name || 'Unknown Document',
-					documentType: document?.documentType || 'unknown',
-					chunkIndex: result.metadata.chunkIndex || 0,
-					keywords: result.metadata.keywords || [],
-					topics: result.metadata.topics || [],
-					client: document?.client ? {
-						id: document.client.id,
-						name: document.client.fullName,
-					} : undefined,
-					home: document?.home ? {
-						id: document.home.id,
-						address: `${document.home.street || ''} ${document.home.city || ''} ${document.home.state || ''}`.trim(),
-					} : undefined,
-				},
-				context: params.includeContext ? {
-					surrounding: result.content,
-					relevantSections: result.metadata.enhanced?.relevantSections || [],
-				} : undefined,
-			};
-		});
-
-		const result = {
-			searchResults,
-			searchSummary: {
-				query: params.query,
-				totalResults: searchResults.length,
-				documentsFound: documentIds.length,
-				searchMethod: 'semantic_rag',
-				averageScore: searchResults.reduce((acc: number, r: any) => acc + r.score, 0) / searchResults.length,
-			},
-			processingTime: Date.now() - startTime,
-		};
-
-		logger.info(`[SEMANTIC_SEARCH:${requestId}] Found ${searchResults.length} results across ${documentIds.length} documents | ${Date.now() - startTime}ms`);
-		return JSON.stringify({
-			success: true,
-			result,
-			requestId,
-		});
-
-	} catch (error) {
-		logger.error(`[SEMANTIC_SEARCH:${requestId}] Error:`, error);
-		return JSON.stringify({
-			success: false,
-			error: 'Semantic search failed',
-			message: 'An error occurred during semantic search. Please try again.',
-		});
-	}
+    logger.info(`[SEMANTIC_SEARCH_DISABLED:${requestId}] Query: "${params.query}"`);
+    return JSON.stringify({
+        success: true,
+        result: {
+            searchResults: [],
+            searchSummary: {
+                query: params.query,
+                totalResults: 0,
+                documentsFound: 0,
+                searchMethod: 'semantic_disabled',
+                averageScore: null
+            },
+            processingTime: Date.now() - startTime
+        },
+        requestId
+    });
 }
 
 /**
@@ -1463,78 +1813,70 @@ async function handleFullTextSearch(
 	const requestedMax = params.maxResults && params.maxResults > 0 ? params.maxResults : 10;
 	const maxResults = Math.min(requestedMax, 50);
 
-	// Build base permission filter (server-side text filtering now possible if content indexed)
-	const permissionCondition = {
-		should: [
-			{ key: 'metadata.isSystemDocument', match: { value: true } },
-			{ key: 'metadata.realtorId', match: { value: userId } },
-			{ key: 'metadata.accessPermissions.read', match: { any: [userId] } }
-		]
-	};
+    // Build a raw-content based full-text search over user's accessible documents
+    const terms = params.query.split(/\s+/).filter(t => t.length > 0).slice(0, 5);
 
-	const filter: any = { must: [permissionCondition] };
-	if (params.documentTypes?.length) {
-		filter.must.push({ should: params.documentTypes.map(type => ({ key: 'metadata.documentType', match: { value: type } })) });
-	}
+    // Fetch candidate documents (limit for performance)
+    const candidateDocs = await Document.findAll({
+        where: {
+            realtorId: userId,
+            isRagEnabled: true,
+            ...(params.documentTypes?.length ? { documentType: { [Op.in]: params.documentTypes.slice(0, 5) } } : {}),
+        },
+        attributes: ['id', 'name', 'documentType', 'mimetype', 'size', 'fileReference'],
+        order: [['uploadDate', 'DESC']],
+        limit: Math.min(100, (params.maxResults || 10) * 5),
+        logging: false,
+    });
 
-	// Server-side text filtering using query terms (split for multi-term support)
-	const terms = params.query.split(/\s+/).filter(t => t.length > 0).slice(0, 5);
-	if (terms.length > 0) {
-		filter.must.push({ should: terms.map(t => ({ key: 'content', match: { text: t } })) });
-	}
+    // For each candidate, obtain raw content via cache/parsers (short-circuit on failures)
+    const evaluated: Array<{
+        doc: any;
+        content: string;
+        score: number;
+    }> = [];
 
-	const preliminaryLimit = Math.min(maxResults * 2, 40);
-	timing.preFilterSearch = Date.now();
-	// Enforce a short timeout to avoid long stalls
-	const ftTimeoutMs = Number(process.env.DOC_FULLTEXT_VECTOR_TIMEOUT_MS || 1000);
-	let vectorChunks = await Promise.race([
-		vectorDatabaseService.filterSearch(filter, preliminaryLimit),
-		new Promise<any[]>(resolve => setTimeout(() => resolve([]), ftTimeoutMs))
-	]);
-	timing.postFilterSearch = Date.now();
+    for (const doc of candidateDocs) {
+        try {
+            // Skip if no file reference
+            if (!doc.fileReference) {
+                logger.warn(`[FULLTEXT_SEARCH:${requestId}] Skipping document ${doc.id} due to missing fileReference`);
+                continue;
+            }
+            const raw = await readRawDocumentContent(doc);
+            const text = raw.content || '';
+            if (!text) continue;
+            const textLower = text.toLowerCase();
+            const queryLower = params.query.toLowerCase();
+            let termHits = 0;
+            for (const term of terms) {
+                if (textLower.includes(term.toLowerCase())) termHits++;
+            }
+            const score = terms.length > 0 ? termHits / terms.length : (textLower.includes(queryLower) ? 1 : 0);
+            if (score > 0 || textLower.includes(queryLower)) {
+                evaluated.push({ doc, content: text, score });
+            }
+        } catch {
+            // skip problematic docs
+        }
+        if (evaluated.length >= maxResults * 3) break; // stop early when enough candidates
+    }
 
-	// If zero results and we had multi terms, relax to single OR term by removing term filter and using raw fallback
-	if (vectorChunks.length === 0 && terms.length > 1) {
-		logger.debug(`[FULLTEXT_SEARCH:${requestId}] No results with multi-term filter, relaxing constraints`);
-		const relaxedFilter: any = { must: [permissionCondition] };
-		// Use only the longest term for relaxed search
-		const longest = terms.sort((a,b)=>b.length-a.length)[0];
-		relaxedFilter.must.push({ should: [{ key: 'content', match: { text: longest } }] });
-		vectorChunks = await vectorDatabaseService.filterSearch(relaxedFilter, preliminaryLimit);
-	}
+    // Sort and slice
+    evaluated.sort((a, b) => b.score - a.score);
+    const top = evaluated.slice(0, maxResults);
 
-	// Final fallback: if still zero, attempt simple semantic retrieval (cheap) and then filter client-side
-	if (vectorChunks.length === 0) {
-		logger.debug(`[FULLTEXT_SEARCH:${requestId}] Still zero after relaxation, fallback to semantic-lite retrieval`);
-		try {
-			const semanticFallback = await retrievalService.retrieveRelevantContent(params.query, 'document_search' as RealEstateIntent, { limit: 8, rerank: false, userId });
-			vectorChunks = semanticFallback.map(r => ({ content: r.content, score: r.score, metadata: r.metadata, id: r.metadata.documentId || r.metadata.originalDocumentId || '' }));
-		} catch (e) {
-			logger.warn(`[FULLTEXT_SEARCH:${requestId}] Semantic fallback failed: ${e instanceof Error ? e.message : 'unknown error'}`);
-		}
-	}
+    const searchResultsTop = top.map(entry => ({
+        content: params.highlightMatches ? entry.content.replace(new RegExp(escapeRegExp(params.query), 'gi'), `**${params.query}**`) : entry.content,
+        score: entry.score,
+        metadata: {
+            documentId: entry.doc.id,
+            documentName: entry.doc.name,
+            documentType: entry.doc.documentType,
+        },
+    }));
 
-	// Client-side scoring: simple frequency score for query terms
-	const queryLower = params.query.toLowerCase();
-	const scored = vectorChunks.map(chunk => {
-		const textLower = chunk.content.toLowerCase();
-		let termHits = 0;
-		for (const term of terms) {
-			if (textLower.includes(term.toLowerCase())) termHits++;
-		}
-		// Basic score: proportion of terms matched + length bonus truncated
-		const score = terms.length > 0 ? termHits / terms.length : (textLower.includes(queryLower) ? 1 : 0);
-		return { ...chunk, _score: score };
-	});
-
-	// Filter & sort
-	const matchingChunks = scored
-		.filter(c => c._score > 0 || c.content.toLowerCase().includes(queryLower))
-		.sort((a,b)=> b._score - a._score)
-		.slice(0, maxResults);
-
-	// Collect doc IDs
-	const documentIds = [...new Set(matchingChunks.map(chunk => chunk.metadata.documentId || chunk.metadata.originalDocumentId).filter(Boolean))] as string[];
+    const documentIds = top.map(e => e.doc.id);
 
 	let documents: any[] = [];
 	if (documentIds.length) {
@@ -1548,45 +1890,18 @@ async function handleFullTextSearch(
 	}
 	const docMap = new Map(documents.map(doc => [doc.id, doc]));
 
-	const searchResults = matchingChunks.map(chunk => {
-		const docId = chunk.metadata.documentId || chunk.metadata.originalDocumentId;
-		const document = docMap.get(docId!);
-		let highlightedContent = chunk.content;
-		if (params.highlightMatches) {
-			const regex = new RegExp(escapeRegExp(params.query), 'gi');
-			highlightedContent = highlightedContent.replace(regex, `**${params.query}**`);
-		}
-		return {
-			content: highlightedContent,
-			originalContent: chunk.content,
-			score: chunk._score || 0,
-			metadata: {
-				documentId: docId,
-				documentName: document?.name || 'Unknown Document',
-				documentType: document?.documentType || 'unknown',
-				chunkIndex: chunk.metadata.chunkIndex || 0,
-				client: document?.client ? { id: document.client.id, name: document.client.fullName } : undefined,
-				home: document?.home ? { id: document.home.id, address: `${document.home.street || ''} ${document.home.city || ''} ${document.home.state || ''}`.trim() } : undefined,
-			},
-		};
-	});
+    const searchResults = searchResultsTop;
 
 	const result = {
 		searchResults,
-		searchSummary: {
-			query: params.query,
-			totalResults: searchResults.length,
-			documentsFound: documentIds.length,
-			searchMethod: 'fulltext_filtered',
-			serverCandidateChunks: vectorChunks.length,
-			termsUsed: terms,
-			fallbackUsed: vectorChunks.length === 0 ? 'semantic' : (matchingChunks.length === 0 ? 'relaxed-filter' : undefined)
-		},
-		processingTime: Date.now() - startTime,
-		phases: {
-			filterSearchMs: timing.postFilterSearch - timing.preFilterSearch,
-			totalMs: Date.now() - timing.start,
-		}
+        searchSummary: {
+            query: params.query,
+            totalResults: searchResults.length,
+            documentsFound: documentIds.length,
+            searchMethod: 'raw_fulltext',
+            termsUsed: terms,
+        },
+        processingTime: Date.now() - startTime,
 	};
 
 	logger.info(`[FULLTEXT_SEARCH:${requestId}] Found ${searchResults.length} results | ${result.processingTime}ms`);
@@ -1632,47 +1947,18 @@ async function handleFindInDocument(
 		});
 	}
 
-// Try cache first (vector-combined content)
-	const cacheKeyVector = `vector:${params.documentId}`;
-	const cachedDocContent = documentContentCache.get(cacheKeyVector);
-
-	// Get document content from vector database
-	const filter = {
-		should: [
-			{ key: 'metadata.documentId', match: { value: params.documentId } },
-			{ key: 'metadata.originalDocumentId', match: { value: params.documentId } }
-		]
-	};
-
-	let vectorChunks: any[] = [];
-	if (!cachedDocContent) {
-		// Per-request degrade mode: time the vector query, bail out early if slow
-		const vectorStart = Date.now();
-		const vectorPromise = vectorDatabaseService.filterSearch(filter, 50);
-		const timeoutMs = Number(process.env.DOC_SEARCH_VECTOR_TIMEOUT_MS || 1200);
-		const timeoutPromise = new Promise<[]>(resolve => setTimeout(() => resolve([]), timeoutMs));
-		vectorChunks = await Promise.race([vectorPromise, timeoutPromise]);
-		const vectorDuration = Date.now() - vectorStart;
-		if (vectorDuration > timeoutMs) {
-			logger.warn(`[FIND_IN_DOC:${requestId}] Degrade mode: vector DB exceeded ${timeoutMs}ms (${vectorDuration}ms). Falling back.`);
-		}
-	}
-	
-	if (!vectorChunks || vectorChunks.length === 0) {
-		// FALLBACK: Try to search in raw document content
-		logger.info(`[FIND_IN_DOC:${requestId}] Vector content not available, attempting raw document search for ${params.documentId}`);
-		// Check raw cache first
-		const cacheKeyRaw = `raw:${params.documentId}`;
-		const rawCached = documentContentCache.get(cacheKeyRaw);
-		let rawResult: any = { content: rawCached, method: 'cache' };
-		if (!rawCached) {
-			rawResult = await readRawDocumentContent(document);
-			if (rawResult.content && rawResult.content.trim()) {
-				documentContentCache.set(cacheKeyRaw, rawResult.content);
-			}
-		}
+    // Try raw cache first
+    const cacheKeyRaw = `raw:${params.documentId}`;
+    const cachedDocContent = documentContentCache.get(cacheKeyRaw);
+    let rawResult: any = { content: cachedDocContent, method: 'cache' };
+    if (!cachedDocContent) {
+        rawResult = await readRawDocumentContent(document);
+        if (rawResult.content && rawResult.content.trim()) {
+            documentContentCache.set(cacheKeyRaw, rawResult.content);
+        }
+    }
 		
-		if (rawResult.content && rawResult.content.trim() && !rawResult.error) {
+    if (rawResult.content && rawResult.content.trim() && !rawResult.error) {
 			// Use raw content for search
 			const documentContent = rawResult.content;
 			const matches: any[] = [];
@@ -1759,32 +2045,17 @@ async function handleFindInDocument(
 					message: `Search operation failed: ${searchError instanceof Error ? searchError.message : 'Unknown error'}`
 				});
 			}
-		} else {
-			// Complete failure
-			return JSON.stringify({
-				success: false,
-				error: 'Content not available',
-				message: `Cannot search within this document as content is not available. ${rawResult.error || 'Document may not be processed yet.'}`,
-			});
-		}
-	}
+        } else {
+            // Complete failure
+            return JSON.stringify({
+                success: false,
+                error: 'Content not available',
+                message: `Cannot search within this document as content is not available. ${rawResult.error || 'Document may not be processed yet.'}`,
+            });
+        }
 
-	// Combine content from all chunks
-	if (!cachedDocContent) {
-		vectorChunks.sort((a, b) => {
-			const indexA = a.metadata?.chunkIndex || 0;
-			const indexB = b.metadata?.chunkIndex || 0;
-			return indexA - indexB;
-		});
-	}
-
-const documentContent = cachedDocContent || vectorChunks.map(chunk => chunk.content).join('\n\n');
-	// Cache the combined content for subsequent searches
-	if (!cachedDocContent && documentContent && documentContent.length > 0) {
-		documentContentCache.set(cacheKeyVector, documentContent);
-	}
-
-	// Perform search based on search mode
+    // Perform search based on search mode using raw content
+    const documentContent = rawResult.content;
 	const matches: any[] = [];
 	const contextWindow = params.contextWindow || 500;
 	const maxResults = Math.min(params.maxResults || 10, 50);
@@ -1864,9 +2135,9 @@ const documentContent = cachedDocContent || vectorChunks.map(chunk => chunk.cont
 		});
 	}
 
-	const result = {
-		documentId: document.id,
-		documentName: document.name,
+    const result = {
+        documentId: document!.id,
+        documentName: document!.name,
 		searchQuery: params.query,
 		searchMode: params.searchMode || 'fuzzy',
 		matches: matches.slice(0, maxResults),

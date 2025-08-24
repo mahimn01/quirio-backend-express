@@ -122,8 +122,16 @@ class WebSocketService {
 		| 'response'
 	>();
 
-	// Track per-message attachment parsing indicator
+	// Track per-message attachment parsing indicator with detailed status
 	private readingAttachments = new Map<string, boolean>();
+	private attachmentStatus = new Map<string, {
+		isReading: boolean;
+		currentFile?: string;
+		progress: number;
+		totalFiles: number;
+		processedFiles: string[];
+		startTime?: number;
+	}>();
 
 	// Enhanced tracking for tool positions
 	private messageToolPositions: MessageToolPositions = {};
@@ -1270,6 +1278,19 @@ class WebSocketService {
 			this.readingAttachments.set(messageId, !!update.readingAttachments);
 		}
 
+		// Handle detailed attachment status updates
+		if ((update as any).attachmentStatus) {
+			const status = (update as any).attachmentStatus;
+			this.attachmentStatus.set(messageId, {
+				isReading: status.isReading || false,
+				currentFile: status.currentFile,
+				progress: status.progress || 0,
+				totalFiles: status.totalFiles || 0,
+				processedFiles: status.processedFiles || [],
+				startTime: status.startTime
+			});
+		}
+
 		// Track thinking progress if provided
 		if (update.thinkingProgress !== undefined && update.thinkingStatus) {
 			const prev = this.thinkingProgress.get(messageId);
@@ -1293,6 +1314,8 @@ class WebSocketService {
 				typeof update.readingAttachments === 'boolean'
 					? update.readingAttachments
 					: this.readingAttachments.get(messageId) || false,
+			// Include detailed attachment status
+			attachmentStatus: this.attachmentStatus.get(messageId),
 			// Include human-readable context based on status and phase
 			contextInfo: this.getStatusContext(update.status, update),
 			// Include the current phase if available
@@ -1501,6 +1524,17 @@ class WebSocketService {
 			messageId,
 			...enhancedUpdate,
 		});
+
+		// Also emit attachment-specific event if actively reading
+		const attachStatus = this.attachmentStatus.get(messageId);
+		if (attachStatus?.isReading) {
+			this.io.to(`chat:${chatId}`).emit('message:attachment_progress', {
+				chatId,
+				messageId,
+				...attachStatus,
+				timestamp: Date.now()
+			});
+		}
 
 		// Emit phase transition events
 		const previousPhase = this.streamingPhases.get(messageId);
@@ -2357,6 +2391,90 @@ class WebSocketService {
 			`[SOCKET] Estimated completion time for ${toolName}: "${estimate}"`,
 		);
 		return estimate;
+	}
+
+	/**
+	 * Start attachment reading for a message with detailed tracking
+	 */
+	startAttachmentReading(chatId: string, messageId: string, totalFiles: number): void {
+		const status = {
+			isReading: true,
+			progress: 0,
+			totalFiles,
+			processedFiles: [],
+			startTime: Date.now()
+		};
+
+		this.attachmentStatus.set(messageId, status);
+		this.readingAttachments.set(messageId, true);
+
+		// Emit update immediately
+		this.emitMessageUpdate(chatId, messageId, { 
+			readingAttachments: true,
+			attachmentStatus: status
+		});
+
+		logger.info(`[SOCKET] Started attachment reading for message ${messageId}: ${totalFiles} files`);
+	}
+
+	/**
+	 * Update attachment reading progress with current file name
+	 */
+	updateAttachmentProgress(chatId: string, messageId: string, currentFile: string, completed: number): void {
+		const existing = this.attachmentStatus.get(messageId);
+		if (!existing || !existing.isReading) return;
+
+		const status = {
+			...existing,
+			currentFile,
+			progress: Math.round((completed / existing.totalFiles) * 100),
+			processedFiles: [...new Set([...existing.processedFiles, ...Array.from({ length: completed }, (_, i) => `file_${i + 1}`)])]
+		};
+
+		this.attachmentStatus.set(messageId, status);
+
+		// Emit progress update
+		this.emitMessageUpdate(chatId, messageId, { 
+			readingAttachments: true,
+			attachmentStatus: status
+		});
+
+		logger.info(`[SOCKET] Attachment progress for ${messageId}: ${currentFile} (${completed}/${existing.totalFiles})`);
+	}
+
+	/**
+	 * Complete attachment reading
+	 */
+	completeAttachmentReading(chatId: string, messageId: string): void {
+		const existing = this.attachmentStatus.get(messageId);
+		
+		// Clear the attachment status
+		this.attachmentStatus.delete(messageId);
+		this.readingAttachments.set(messageId, false);
+
+		// Emit completion
+		this.emitMessageUpdate(chatId, messageId, { 
+			readingAttachments: false,
+			attachmentStatus: null
+		});
+
+		const duration = existing?.startTime ? Date.now() - existing.startTime : 0;
+		logger.info(`[SOCKET] Completed attachment reading for message ${messageId} in ${duration}ms`);
+	}
+
+	/**
+	 * Send current attachment status to a specific socket (for reconnections)
+	 */
+	sendAttachmentStatusToSocket(socket: any, chatId: string, messageId: string): void {
+		const status = this.attachmentStatus.get(messageId);
+		if (status?.isReading) {
+			socket.emit('message:attachment_progress', {
+				chatId,
+				messageId,
+				...status,
+				timestamp: Date.now()
+			});
+		}
 	}
 
 	// Get instance (singleton pattern)

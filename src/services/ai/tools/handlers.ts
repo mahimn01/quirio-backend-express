@@ -65,6 +65,7 @@ import {
 	trecFormsClausesTool,
 } from '../rag/ragToolDefinition'; // Adjust path
 import handleTavilySearchToolCall from './tavilySearchHandler';
+import streamingService, { sanitizeForDb } from '../../streamingService';
 import { Location, PropertyDetail } from '../../property';
 import { WebSearchBatchResult } from '../../../models/message.model';
 
@@ -364,7 +365,7 @@ async function handleToolCalls(
 				}
 			});
 
-			if (
+            if (
 				missingParams.length > 0 ||
 				Object.keys(invalidParams).length > 0
 			) {
@@ -376,14 +377,16 @@ async function handleToolCalls(
 				logger.warn(
 					`[TOOL HANDLER:${toolRequestId}] Validation failed: ${validationErrorOutput}`,
 				);
-				streamingCallbacks.onToolCallComplete?.({
-					...toolCall,
-					output: validationErrorOutput,
-					status: 'error',
-				});
+                const safeValidationErrorOutput = sanitizeForDb(validationErrorOutput);
+                const safeToolCall = sanitizeForDb(toolCall as any);
+                streamingCallbacks.onToolCallComplete?.({
+                    ...safeToolCall,
+                    output: safeValidationErrorOutput,
+                    status: 'error',
+                });
 				return {
 					tool_call_id: toolCall.id,
-					output: validationErrorOutput,
+                    output: safeValidationErrorOutput,
 					ui_controls: null,
 				};
 			}
@@ -392,7 +395,13 @@ async function handleToolCalls(
 			logger.info(
 				`[TOOL HANDLER:${toolRequestId}] Validation passed. Executing: ${toolCall.name}`,
 			);
-			streamingCallbacks.onToolCall?.(toolCall);
+            // Sanitize tool call before emitting to streaming callbacks (prevents illegal chars in DB)
+            try {
+                const sanitizedToolCall = sanitizeForDb(toolCall as any);
+                streamingCallbacks.onToolCall?.(sanitizedToolCall as any);
+            } catch {
+                streamingCallbacks.onToolCall?.(toolCall);
+            }
 
 			try {
 				let handlerResult: ExtendedToolResult = {
@@ -617,9 +626,11 @@ async function handleToolCalls(
 				logger.info(
 					`[TOOL HANDLER:${toolRequestId}] Execution Success (${duration}ms): ${toolCall.name}`,
 				);
+                const safeOutput = sanitizeForDb(handlerResult.output);
+                const safeToolCall = sanitizeForDb(toolCall as any);
 				streamingCallbacks.onToolCallComplete?.({
-					...toolCall,
-					output: handlerResult.output,
+					...safeToolCall,
+					output: safeOutput,
 					status: 'complete',
 				});
 
@@ -633,14 +644,16 @@ async function handleToolCalls(
 				logger.error(
 					`[TOOL HANDLER:${toolRequestId}] Execution Failed (${duration}ms): ${toolCall.name}. Error: ${error.message}`,
 				);
+                const safeErrorOutput = sanitizeForDb(executionErrorOutput);
+                const safeToolCallOnError = sanitizeForDb(toolCall as any);
 				streamingCallbacks.onToolCallComplete?.({
-					...toolCall,
-					output: executionErrorOutput,
+					...safeToolCallOnError,
+					output: safeErrorOutput,
 					status: 'error',
 				});
 				return {
 					tool_call_id: toolCall.id,
-					output: executionErrorOutput,
+					output: safeErrorOutput,
 				}; // Return error structure
 			}
 		},

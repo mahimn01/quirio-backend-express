@@ -18,6 +18,7 @@ import { createHandler } from './utils/routeHandler';
 import documentProcessingService from './services/ai/rag/documentProcessingService';
 import documentRagIntegrationService from './services/ai/rag/documentRagIntegrationService-v2';
 import enterpriseDocumentsRouter from './routes/enterpriseDocuments';
+import documentParseCacheRouter from './routes/documentParseCache.routes';
 
 // Import middleware
 import auth from './middleware/auth';
@@ -2324,6 +2325,9 @@ export default function registerRoutes(): Router {
 		validationRouter.post('/test/both', validationStatusController.testBothValidation);
 		
 		router.use('/api/v1/validation', validationRouter);
+
+		// ENTERPRISE DOCUMENT PARSE CACHE MONITORING ROUTES
+		router.use('/api/v1/parse-cache', documentParseCacheRouter);
 
 		return router;
 	} catch (error) {
