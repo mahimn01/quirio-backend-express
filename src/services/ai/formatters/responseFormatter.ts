@@ -12,7 +12,6 @@ import { IntentClassification } from '../intentClassificationService';
 import {
 	ClaudeResponse,
 	ClaudeToolCall,
-	ToolCallPosition,
 	AIResponse,
 	ToolResult,
 } from '../types';
@@ -21,79 +20,54 @@ import {
 const TOOL_CALL_PLACEHOLDER_REGEX = /\[TOOL_CALL:([\w-]+)\]/g;
 
 /**
- * Extract text content and tool call positions from Claude's response
- * Preserves positional information for proper rendering
+ * Extract text content from Claude's response
+ * Builds text from API-provided content blocks in correct order
  *
  * @param content - The content array from Claude response
- * @returns Object with text content and tool call positions
+ * @returns Object with extracted text content
  */
 export function extractTextContent(content: ClaudeResponse['content']): {
 	text: string;
-	toolCallPositions: ToolCallPosition[];
 } {
 	try {
 		// Handle empty or invalid content
 		if (!content || !Array.isArray(content) || content.length === 0) {
-			return { text: '', toolCallPositions: [] };
+			return { text: '' };
 		}
 
-		// Sort content blocks by their position if available
+		// Sort content blocks by their index (API-provided ordering)
 		const sortedContent = [...content].sort((a, b) => {
-			const posA = (a as any).position || (a as any).index || 0;
-			const posB = (b as any).position || (b as any).index || 0;
-			return posA - posB;
+			const indexA = (a as any).index || 0;
+			const indexB = (b as any).index || 0;
+			return indexA - indexB;
 		});
 
-		// Track tool call positions and build text with placeholders
+		// Build text from content blocks
 		const parts: string[] = [];
-		const toolCallPositions: ToolCallPosition[] = [];
-		let currentPosition = 0;
 
 		// Process each content block in order
 		for (const block of sortedContent) {
 			if (block.type === 'text') {
 				// Add text block
 				parts.push(block.text || '');
-				currentPosition += (block.text || '').length;
 			} else if (block.type === 'tool_use') {
 				// Create a placeholder for this tool call
 				const placeholder = `[TOOL_CALL:${block.id}]`;
-
-				// Track this tool call's position (at the current text length)
-				toolCallPositions.push({
-					id: block.id,
-					name: block.name,
-					position: currentPosition,
-					placeholder,
-				});
-
 				// Add placeholder to text
 				parts.push(`\n\n${placeholder}\n\n`);
-				currentPosition += placeholder.length + 4; // Add 4 for the newlines
 			}
 		}
 
 		const combinedText = parts.join('');
 
 		logger.info(
-			`Extracted text with ${toolCallPositions.length} positioned tool calls`,
+			`Extracted text content from ${sortedContent.length} content blocks`,
 		);
-		if (toolCallPositions.length > 0) {
-			logger.debug(
-				`Tool call positions: ${JSON.stringify(
-					toolCallPositions.map((tcp) => ({
-						id: tcp.id,
-						name: tcp.name,
-						position: tcp.position,
-					})),
-				)}`,
-			);
-		}
 
-		return { text: combinedText, toolCallPositions };
+		return { text: combinedText };
 	} catch (error) {
-		logger.error('Error extracting text content with positions:', error);
-		return { text: '', toolCallPositions: [] };
+		logger.error('Error extracting text content:', error);
+		return { text: '' };
 	}
 }
 
@@ -114,14 +88,13 @@ export function processAIResponse(
 	responseText: string,
 	uiControlCommands: any[] | null,
 	toolResults?: ToolResult[],
-	toolCallPositions?: ToolCallPosition[],
 	attachments: MessageAttachment[] = [],
 	text = '',
 	intentClassification?: IntentClassification,
 ): AIResponse {
 	try {
 		logger.info(
-			`Processing AI response with ${toolResults?.length || 0} tool results and ${toolCallPositions?.length || 0} positioned tool calls`,
+			`Processing AI response with ${toolResults?.length || 0} tool results`,
 		);
 
 		// Add response prefix based on intent if needed
@@ -180,32 +153,16 @@ export function processAIResponse(
 			}
 		}
 
-		// Process tool call placeholders if we have tool results and positions
-		if (
-			toolResults &&
-			toolResults.length > 0 &&
-			toolCallPositions &&
-			toolCallPositions.length > 0
-		) {
+		// Process tool call placeholders if we have tool results
+		if (toolResults && toolResults.length > 0) {
 			const modifiedText = processToolCallPlaceholders(
 				responseText,
 				toolResults,
-				toolCallPositions,
 			);
 
 			return {
 				responseText: modifiedText,
 				uiControlJSON,
-				toolCallPositions,
-			};
-		}
-
-		// If we have tool call positions but no results yet, just save the positions
-		if (toolCallPositions && toolCallPositions.length > 0) {
-			return {
-				responseText,
-				uiControlJSON,
-				toolCallPositions,
 			};
 		}
 
@@ -227,13 +184,11 @@ export function processAIResponse(
  *
  * @param text - The response text with placeholders
  * @param toolResults - Tool call results
- * @param toolCallPositions - Position information for tool calls
  * @returns Text with processed tool call placeholders
  */
 function processToolCallPlaceholders(
 	text: string,
 	toolResults: ToolResult[],
-	toolCallPositions: ToolCallPosition[],
 ): string {
 	let modifiedText = text;
 

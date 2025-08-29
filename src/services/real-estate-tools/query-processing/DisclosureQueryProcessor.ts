@@ -190,12 +190,22 @@ export class DisclosureQueryProcessor {
    * Process and categorize property features
    */
   private processPropertyFeatures(features?: string[]): string[] {
-    if (!features || features.length === 0) {
+    if (!features || (Array.isArray(features) && features.length === 0)) {
       return [];
     }
 
+    const list: string[] = Array.isArray(features)
+      ? features
+          .filter((f) => f !== null && f !== undefined)
+          .map((f) => String(f))
+      : typeof (features as any) === 'string'
+        ? [String(features)]
+        : [];
+
+    if (list.length === 0) return [];
+
     const detectedFeatures: string[] = [];
-    const normalizedFeatures = features.map(f => f.toLowerCase().trim());
+    const normalizedFeatures = list.map(f => f.toLowerCase().trim());
 
     for (const [category, keywords] of Object.entries(this.propertyFeatures)) {
       const hasMatch = normalizedFeatures.some(feature =>

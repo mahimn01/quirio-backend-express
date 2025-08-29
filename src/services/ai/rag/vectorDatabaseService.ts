@@ -430,7 +430,7 @@ class VectorDatabaseService {
 			metadata: DocumentMetadata;
 		}[]
 	> {
-		try {
+		const attemptSearch = async () => {
 			await this.initialize();
 
 			logger.info(
@@ -460,9 +460,34 @@ class VectorDatabaseService {
 				content: result.payload.content as string,
 				metadata: result.payload.metadata as DocumentMetadata,
 			}));
+		};
+
+		try {
+			// Lightweight retry with jitter for 5xx/gateway issues
+			const maxAttempts = 3;
+			let lastError: any = null;
+			for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+				try {
+					return await attemptSearch();
+				} catch (err: any) {
+					lastError = err;
+					const status = (err && (err.status || err.code)) || 0;
+					const isGateway = String(err?.message || '').toLowerCase().includes('bad gateway') || Number(status) >= 500;
+					if (attempt < maxAttempts && isGateway) {
+						const backoff = 150 * attempt + Math.floor(Math.random() * 100);
+						logger.warn(`Qdrant search transient error (attempt ${attempt}/${maxAttempts}): ${err?.message || err}. Retrying in ${backoff}ms`);
+						await new Promise((r) => setTimeout(r, backoff));
+						continue;
+					}
+					throw err;
+				}
+			}
+			throw lastError;
 		} catch (error) {
+			// Fail-open: return [] so upstream can continue without hard failing the turn
 			logger.error('Error searching vectors:', error);
-			throw error;
+			logger.warn('Qdrant search failed; returning empty results to keep UX responsive.');
+			return [];
 		}
 	}
 

@@ -72,9 +72,9 @@ export class DatabaseManager {
           }
         };
   const t = Date.now();
-  // Determine backend: default to Postgres in non-development/test environments unless explicitly overridden to 'sqlite'.
+  // Determine backend: default to SQLite unless explicitly set to 'postgres'
   const configured = String(process.env.REAL_ESTATE_DB || '').toLowerCase();
-  const usePg = configured === 'postgres' || (configured === '' && !['development','test'].includes(String(process.env.NODE_ENV)));
+  const usePg = configured === 'postgres';
   this.usePg = usePg;
   if (usePg) {
         // Use Postgres via main Sequelize connection
@@ -110,7 +110,19 @@ export class DatabaseManager {
         this.db = await realEstateDb.connect();
         this.schema = new DatabaseSchema(this.db);
         // Create tables and indexes
-        await this.schema.createTables();
+        try {
+          await this.schema.createTables();
+        } catch (e) {
+          // Attempt recovery if FTS schema drift causes initialization failure
+          console.warn('[RealEstateTools:init] createTables failed; attempting FTS recovery and retry:', e);
+          try {
+            await this.db!.exec(`DROP TRIGGER IF EXISTS form_index_ai;`);
+            await this.db!.exec(`DROP TRIGGER IF EXISTS form_index_ad;`);
+            await this.db!.exec(`DROP TRIGGER IF EXISTS form_index_au;`);
+            await this.db!.exec(`DROP TABLE IF EXISTS form_index_fts;`);
+          } catch {}
+          await this.schema.createTables();
+        }
         // Initialize repositories
         this._formIndexRepo = new FormIndexRepository(this.db);
         this._complianceRulesRepo = new ComplianceRulesRepository(this.db);

@@ -43,6 +43,32 @@ export async function handleTrecFormLookupTool(
 ): Promise<string> {
 	const startTime = Date.now();
 
+	// Retry guard: avoid repeating identical NO_RESULTS calls within a short window
+	const staticRecentKey = '__recent_trec_calls__';
+	const recent: Array<{ q: string; ts: number; outcome: 'NO_RESULTS'|'SUCCESS'|'ERROR' }>
+		= (global as any)[staticRecentKey] || [];
+	const now = Date.now();
+	// prune entries older than 2 minutes
+	while (recent.length && now - recent[0].ts > 120000) recent.shift();
+	const normalizedQ = String(input?.query || '').trim().toLowerCase();
+	const hadNoResults = recent.slice(-6).some(e => e.q === normalizedQ && e.outcome === 'NO_RESULTS');
+	if (hadNoResults) {
+		const guard: TrecFormLookupOutput = {
+			success: false,
+			forms: [],
+			processingTime: 1,
+			source: 'retry-guard',
+			error: 'Previous attempt returned no results. Please refine your query before retrying.',
+			errorType: 'NO_RESULTS',
+			suggestions: [
+				'Add form number or fewer words',
+				'Remove prefixes like TREC/TXR/DOC',
+				'Use webSearch as a fallback'
+			],
+		};
+		return JSON.stringify(guard);
+	}
+
 	try {
 		logger.info(`[TREC_FORM_LOOKUP:${toolCallId}] Processing query: "${input.query}"`);
 
@@ -74,11 +100,33 @@ export async function handleTrecFormLookupTool(
 
 		logger.info(`[TREC_FORM_LOOKUP:${toolCallId}] Completed in ${processingTime}ms, found ${result.forms.length} forms, success: ${result.success}`);
 
+		// Normalize: if success but zero forms, convert to NO_RESULTS for clarity to model
+		if (result.success === true && Array.isArray(result.forms) && result.forms.length === 0) {
+			const normalized: TrecFormLookupOutput = {
+				success: false,
+				forms: [],
+				processingTime,
+				source: String(result.source || 'handler-normalize'),
+				error: result.error || 'No results found',
+				errorType: 'NO_RESULTS',
+				suggestions: result.suggestions || [
+					'Try broader search terms',
+					'Remove prefixes like TREC/TXR/DOC',
+					'Use webSearch to find the official document',
+				],
+				similarForms: result.similarForms || [],
+			};
+			return JSON.stringify(normalized);
+		}
+
 		// Log if recovery was used
 		if ('recoveryUsed' in result && result.recoveryUsed) {
 			logger.warn(`[TREC_FORM_LOOKUP:${toolCallId}] Recovery mechanism used`);
 		}
 
+		// Track outcome for retry guard
+		recent.push({ q: normalizedQ, ts: now, outcome: result.success && result.forms.length > 0 ? 'SUCCESS' : 'NO_RESULTS' });
+		(global as any)[staticRecentKey] = recent;
 		return JSON.stringify(result);
 	} catch (error: any) {
 		const processingTime = Date.now() - startTime;
@@ -93,6 +141,9 @@ export async function handleTrecFormLookupTool(
 			error: error.message || 'Unhandled error occurred during TREC form lookup',
 		};
 
+		// Track error outcome for retry guard
+		recent.push({ q: normalizedQ, ts: now, outcome: 'ERROR' });
+		(global as any)[staticRecentKey] = recent;
 		return JSON.stringify(errorResult);
 	}
 }

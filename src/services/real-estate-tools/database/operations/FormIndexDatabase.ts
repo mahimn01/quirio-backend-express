@@ -25,6 +25,17 @@ export class FormIndexDatabase {
   }
 
   /**
+   * Fetch a form by exact number without applying supersession redirect logic.
+   * Useful for determining whether a user requested form has been superseded.
+   */
+  public async getRawFormByNumber(formNumber: string): Promise<FormIndex | null> {
+    const key = formNumber.toUpperCase();
+    // Direct repository fetch; do not resolve supersession here
+    const result = await this.repository.findById(key);
+    return result;
+  }
+
+  /**
    * Find form by exact form number (e.g., "TXR 1401", "TREC 20-18")
    * Target: <25ms response time
    */
@@ -34,6 +45,15 @@ export class FormIndexDatabase {
     if (mem) {
       const r = mem.getByNumber(formNumber);
       if (r) {
+        // Resolve superseded forms in-memory when possible
+        if (r.supersededBy) {
+          const current = mem.getByNumber(r.supersededBy) || null;
+          if (current) {
+            RealEstateMetrics.increment('form_lookup.by_number.superseded_redirect');
+            RealEstateMetrics.recordLatency('form_lookup.by_number', Date.now() - startTime);
+            return current;
+          }
+        }
         RealEstateMetrics.increment('form_lookup.by_number.memory_hit');
         RealEstateMetrics.recordLatency('form_lookup.by_number', Date.now() - startTime);
         return r;
@@ -48,7 +68,17 @@ export class FormIndexDatabase {
     }
 
     // Direct primary key lookup
-    const result = await this.repository.findById(key);
+    let result = await this.repository.findById(key);
+    // If this exact form is superseded, redirect to current
+    if (result && result.supersededBy) {
+      const current = await this.repository.findById(result.supersededBy.toUpperCase());
+      if (current) {
+        RealEstateMetrics.increment('form_lookup.by_number.superseded_redirect');
+        this.byIdCache.set(key, { item: current, ts: Date.now() });
+        RealEstateMetrics.recordLatency('form_lookup.by_number', Date.now() - startTime);
+        return current;
+      }
+    }
     if (result) this.byIdCache.set(key, { item: result, ts: Date.now() });
     
     const processingTime = Date.now() - startTime;
@@ -70,7 +100,7 @@ export class FormIndexDatabase {
     const mem = databaseManager.formMemoryIndex;
     let results: FormIndex[];
     if (mem) {
-      results = mem.partialNumber(partialNumber);
+      results = mem.partialNumber(partialNumber).filter(f => !f.supersededBy);
       RealEstateMetrics.increment('form_lookup.partial.memory_hit');
     } else {
       results = await this.repository.search({ formNumber: partialNumber.toUpperCase() });
@@ -102,7 +132,7 @@ export class FormIndexDatabase {
     const mem = databaseManager.formMemoryIndex;
     let results: FormIndex[];
     if (mem) {
-      results = mem.searchByKeywords(normalizedKeywords);
+      results = mem.searchByKeywords(normalizedKeywords).filter(f => !f.supersededBy);
       RealEstateMetrics.increment('form_lookup.keywords.memory_hit');
     } else {
       results = await this.repository.findByKeywords(normalizedKeywords);
@@ -135,7 +165,7 @@ export class FormIndexDatabase {
   if (cached) { RealEstateMetrics.increment('form_lookup.purpose.cache_hit'); RealEstateMetrics.recordLatency('form_lookup.purpose', Date.now() - startTime); return cached; }
     let results: FormIndex[];
     if (mem) {
-      results = mem.searchPurpose(keywords);
+      results = mem.searchPurpose(keywords).filter(f => !f.supersededBy);
       RealEstateMetrics.increment('form_lookup.purpose.memory_hit');
     } else {
       results = await this.repository.search({ purpose: keywords.join(' ').toLowerCase() });
@@ -168,7 +198,7 @@ export class FormIndexDatabase {
     const mem = databaseManager.formMemoryIndex;
     let results: FormIndex[];
     if (mem) {
-      results = mem.searchUsage(normalizedUsage);
+      results = mem.searchUsage(normalizedUsage).filter(f => !f.supersededBy);
       RealEstateMetrics.increment('form_lookup.usage.memory_hit');
     } else {
       results = await this.repository.search({ usedFor: normalizedUsage });
@@ -196,7 +226,7 @@ export class FormIndexDatabase {
     let results: FormIndex[];
     if (mem) {
       // simple heuristic: related forms often list in relatedForms array; scan memory (small dataset)
-      results = mem.allForms().filter(f => (f.relatedForms || []).includes(formNumber.toUpperCase()));
+      results = mem.allForms().filter(f => !f.supersededBy && (f.relatedForms || []).includes(formNumber.toUpperCase()));
     } else {
       results = await this.repository.findRelatedForms(formNumber.toUpperCase());
     }
@@ -216,7 +246,7 @@ export class FormIndexDatabase {
   public async findFormsWithChanges(): Promise<FormIndex[]> {
     const startTime = Date.now();
   const mem = databaseManager.formMemoryIndex;
-  const allForms = mem ? mem.allForms() : await this.repository.findAll();
+  const allForms = (mem ? mem.allForms() : await this.repository.findAll()).filter(f => !f.supersededBy);
     const formsWithChanges = allForms.filter(form => 
       form.changes && form.changes.length > 0
     );
@@ -285,9 +315,9 @@ export class FormIndexDatabase {
   public async getAllForms(): Promise<FormIndex[]> {
     const startTime = Date.now();
   const mem = databaseManager.formMemoryIndex;
-  if (mem) return mem.allForms();
+  if (mem) return mem.allForms().filter(f => !f.supersededBy);
   if (this.allFormsCache && (Date.now() - this.allFormsCache.ts) < this.cacheTTLms) return this.allFormsCache.data;
-  const results = await this.repository.findAll();
+  const results = (await this.repository.findAll()).filter(f => !f.supersededBy);
   this.allFormsCache = { data: results, ts: Date.now() };
     
     const processingTime = Date.now() - startTime;
@@ -308,7 +338,7 @@ export class FormIndexDatabase {
     recentlyUpdated: number;
   }> {
     const totalForms = await this.repository.count();
-    const allForms = await this.repository.findAll();
+    const allForms = (await this.repository.findAll()).filter(f => !f.supersededBy);
     
     const formsWithChanges = allForms.filter(f => f.changes && f.changes.length > 0).length;
     
@@ -345,7 +375,7 @@ export class FormIndexDatabase {
     const formType = formNumber.replace(/[\d\s]/g, '').toUpperCase();
     
   const mem = databaseManager.formMemoryIndex;
-  const allForms = mem ? mem.allForms() : await this.repository.findAll();
+  const allForms = (mem ? mem.allForms() : await this.repository.findAll()).filter(f => !f.supersededBy);
     const similarForms = allForms.filter(form => {
       const formBaseNumber = form.formNumber.replace(/[^\d]/g, '');
       const formFormType = form.formNumber.replace(/[\d\s]/g, '').toUpperCase();
@@ -371,21 +401,38 @@ export class FormIndexDatabase {
     const startTime = Date.now();
     const mem = databaseManager.formMemoryIndex;
     if (mem) {
-      const results = mem.fullTextFallback(query).sort((a, b) => this.calculateFullTextScore(b, query) - this.calculateFullTextScore(a, query));
+      const results = mem.fullTextFallback(query)
+        .filter(f => !f.supersededBy)
+        .sort((a, b) => this.calculateFullTextScore(b, query) - this.calculateFullTextScore(a, query));
       return results;
     }
     // fallback to original behavior if memory index unavailable
     try {
       const rawDb = (this.repository as any).getRawDb?.() || (this.repository as any).db;
+      // Tokenize and build permissive OR prefix query for broader recall
+      const tokens = query
+        .split(/[^\p{L}\p{N}]+/u)
+        .map(t => t.trim())
+        .filter(Boolean);
+      const match = tokens.length > 0
+        ? tokens.map(t => `${t.replace(/['"\s]+/g, ' ')}*`).join(' OR ')
+        : `${query.replace(/['"\s]+/g, ' ')}*`;
       const rows = await rawDb.all(
-        `SELECT fi.* FROM form_index_fts fts JOIN form_index fi ON fi.rowid = fts.rowid WHERE form_index_fts MATCH ?`,
-        [query]
+        `SELECT fi.*, bm25(form_index_fts, 0.0, 2.0, 1.8, 1.6, 1.0, 0.8) AS rank
+         FROM form_index_fts
+         JOIN form_index fi ON fi.rowid = form_index_fts.rowid
+         WHERE form_index_fts MATCH ? AND (fi.superseded_by IS NULL OR fi.superseded_by = '')
+         ORDER BY rank ASC
+         LIMIT 50`,
+        [match]
       );
       return rows.map((row: any) => (this as any).repository.mapRowToEntity(row));
     } catch {
       const searchTerm = query.toLowerCase();
-      const allForms = await this.repository.findAll();
-      return allForms.filter(f => this.calculateFullTextScore(f, searchTerm) > 0).sort((a, b) => this.calculateFullTextScore(b, searchTerm) - this.calculateFullTextScore(a, searchTerm));
+      const allForms = (await this.repository.findAll()).filter((f: FormIndex) => !f.supersededBy);
+      return allForms
+        .filter(f => this.calculateFullTextScore(f, searchTerm) > 0)
+        .sort((a, b) => this.calculateFullTextScore(b, searchTerm) - this.calculateFullTextScore(a, searchTerm));
     }
   }
 

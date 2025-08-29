@@ -88,15 +88,6 @@ export interface ClaudeResponse {
 	stop_sequence?: string; // Changed from number to string based on potential API responses
 }
 
-// Enhanced tool call information with position tracking
-export interface ToolCallPosition {
-	id: string;
-	name: string;
-	position: number;
-	placeholder: string;
-	iteration?: number; // Added for tracking iteration number
-}
-
 // 3. Update StreamingOptions to include thinking-related callbacks
 export interface StreamingOptions {
 	onStart?: () => void;
@@ -301,7 +292,10 @@ export type ContentBlock =
 export interface AIResponse {
 	responseText: string;
 	uiControlJSON: string | null;
-	toolCallPositions?: ToolCallPosition[]; // Added for tracking tool call positions
+	// REMOVED: toolCallPositions single-source-of-truth is canonicalBlocks
+	// toolCallPositions?: ToolCallPosition[];
+	// NEW: provider stream request id used to detect iteration boundaries
+	streamProviderRequestId?: string;
 }
 
 /** Thread response type with positioned tool calls */
@@ -337,7 +331,8 @@ export interface Message {
 	updatedAt: string;
 	attachments?: MessageAttachment[];
 	toolCalls?: ClaudeToolCall[]; // Use corrected ClaudeToolCall type
-	toolCallPositions?: ToolCallPosition[];
+	// REMOVED: toolCallPositions; canonicalBlocks is the source of truth
+	// toolCallPositions?: ToolCallPosition[];
 	streamSequence?: number;
 	lastSequence?: number;
 	toolCallSequences?: Record<string, number>;
@@ -523,7 +518,8 @@ export interface ToolCallUpdate {
 	toolMarkers?: number[];
 	streamSequence?: number;
 	toolCallSequences?: Record<string, number>;
-	toolCallPositions?: ToolCallPosition[]; // Track all tool call positions
+	// REMOVED: toolCallPositions from updates
+	// toolCallPositions?: ToolCallPosition[];
 }
 
 export interface MessageUpdate {
@@ -542,7 +538,8 @@ export interface MessageUpdate {
 	streamSequence?: number;
 	lastSequence?: number;
 	toolCallSequences?: Record<string, number>;
-	toolCallPositions?: ToolCallPosition[];
+	// REMOVED: toolCallPositions from updates
+	// toolCallPositions?: ToolCallPosition[];
 	contextInfo?: {
 		message: string;
 		icon: string;

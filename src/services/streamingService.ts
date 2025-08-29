@@ -14,9 +14,10 @@ import { Chat } from '../models/chat.model';
 import { Op } from 'sequelize';
 import logger from '../lib/logger';
 import websocketService from './websocketService';
+import redisClient from '../lib/redisClient';
+import { MessageEvent } from '../models/messageEvent.model';
 import {
 	ClaudeToolCall,
-	ToolCallPosition,
 	StreamingOptions,
 	ThinkingProgress,
 	ToolResult,
@@ -31,12 +32,15 @@ import { PropertyDetail } from './property';
 /**
  * Interface for active streaming sessions
  */
+/**
+ * SINGLE SOURCE OF TRUTH: CanonicalBlocks-driven streaming session
+ * canonicalBlocks is the ONLY ordering system - no positions, no calculations
+ */
 interface ActiveStream {
 	messageId: string;
 	sequence: number;
-	text: string;
-	toolCalls: ClaudeToolCall[];
-	toolCallPositions: ToolCallPosition[];
+	text: string; // Legacy - will be removed in favor of canonicalBlocks
+	toolCalls: ClaudeToolCall[]; // Tool definitions (no position data)
 	status: MessageStatus;
 	phase: MessagePhase;
 	knowledgeSources?: KnowledgeSource[];
@@ -57,18 +61,20 @@ interface ActiveStream {
 	eventCount?: number;
 	thinkingCompletedAt?: number;
 	thinkingSignature?: string;
-	contentBlocks?: Map<string, any>;
+	contentBlocks?: Map<string, any>; // Legacy content block tracking
 	parallelToolsDetected?: boolean;
 	parallelToolCount?: number;
 	activeToolCalls?: Map<string, ClaudeToolCall>;
-	currentPosition?: number;
 	iterationHistory: string[];
 	currentIteration: number;
-	accumulatedText: string;
-	lastToolPosition?: number;
-	iterationToolPositions: Map<string, number>;
+	accumulatedText: string; // Legacy - will be derived from canonicalBlocks
 	firstChunkReceived: boolean;
 	currentRequestId: string;
+
+	// LEGACY FIELDS - TO BE REMOVED after full migration
+	currentPosition?: number; // REMOVED - canonicalBlocks is single source
+	lastToolPosition?: number; // REMOVED - canonicalBlocks is single source
+	iterationToolPositions?: Map<string, number>; // REMOVED - no position tracking
 	metadata: any;
 	thinkingSummary?: string;
 	encryptedThinking?: string;
@@ -88,9 +94,24 @@ interface ActiveStream {
 		sequence: number;
 	}[];
 
-	// Cancellation flags (added to fix TS build errors for dynamic properties)
+	// Cancellation flags
 	cancelled?: boolean;
 	cancelling?: boolean;
+
+	// SINGLE SOURCE OF TRUTH: CanonicalBlocks
+	// Ordered array of [{index, type, text?, tool?}] - API ordering preserved
+	canonicalBlocks: CanonicalBlock[];
+}
+
+/**
+ * SINGLE SOURCE OF TRUTH: CanonicalBlock
+ * Represents ordered content from API - no position calculations
+ */
+interface CanonicalBlock {
+	index: number; // API-provided ordering index
+	type: 'text' | 'tool_use';
+	text?: string; // For text blocks
+	tool?: ClaudeToolCall; // For tool blocks (no position field)
 }
 
 /**
@@ -159,6 +180,24 @@ class StreamingService extends EventEmitter {
 	private activeStopRequests = new Set<string>();
 
 	/**
+	 * Begin an in-process stop request for a given message. Returns false if one is already in progress.
+	 */
+	public beginStopRequest(messageId: string): boolean {
+		if (!messageId) return false;
+		if (this.activeStopRequests.has(messageId)) return false;
+		this.activeStopRequests.add(messageId);
+		return true;
+	}
+
+	/**
+	 * End an in-process stop request for a given message. Safe to call multiple times.
+	 */
+	public endStopRequest(messageId: string): void {
+		if (!messageId) return;
+		this.activeStopRequests.delete(messageId);
+	}
+
+	/**
 	 * Constants for optimization
 	 */
 	private readonly DB_UPDATE_INTERVAL = 1000; // ms between DB updates
@@ -176,6 +215,71 @@ class StreamingService extends EventEmitter {
 	}
 
 	/**
+	 * Enterprise helper: retry wrapper for transient DB updates
+	 */
+	private async updateWithRetry<T>(fn: () => Promise<T>, label: string, maxAttempts: number = 3): Promise<T> {
+		let attempt = 0;
+		let lastError: any;
+		const baseDelay = 150; // ms
+		while (attempt < maxAttempts) {
+			try {
+				return await fn();
+			} catch (err: any) {
+				lastError = err;
+				const msg = (err && err.message) ? err.message : String(err);
+				if (/deadlock|timeout|connection|ECONNRESET|ETIMEDOUT|SerializationFailure/i.test(msg)) {
+					const delay = baseDelay * Math.pow(2, attempt) + Math.floor(Math.random() * 100);
+					logger.warn(`[STREAM][RETRY] ${label} failed (attempt ${attempt + 1}/${maxAttempts}): ${msg}. Retrying in ${delay}ms`);
+					await new Promise((r) => setTimeout(r, delay));
+					attempt++;
+					continue;
+				}
+				break;
+			}
+		}
+		logger.error(`[STREAM][RETRY] ${label} failed after ${maxAttempts} attempts:`, lastError);
+		throw lastError;
+	}
+
+	private async safeMessageUpdate(data: any, options: any, label: string): Promise<any> {
+		return this.updateWithRetry(() => Message.update(StreamingService.sanitizeForDb(data), options), label);
+	}
+
+	private async safeChatUpdate(data: any, options: any, label: string): Promise<any> {
+		return this.updateWithRetry(() => Chat.update(StreamingService.sanitizeForDb(data), options), label);
+	}
+
+	/**
+	 * Append a web search results batch to the stream and persist.
+	 */
+	public async appendWebSearchResults(
+		messageId: string,
+		chatId: string,
+		batch: WebSearchBatchResult,
+	): Promise<void> {
+		try {
+			const stream = this.activeStreams.get(messageId);
+			let merged: WebSearchBatchResult[] = [batch];
+			if (stream) {
+				const current = Array.isArray(stream.webSearchResults) ? stream.webSearchResults : [];
+				merged = current.concat([batch]);
+				stream.webSearchResults = merged;
+				this.activeStreams.set(messageId, stream);
+			}
+
+			await this.safeMessageUpdate(
+				{ webSearchResults: merged },
+				{ where: { id: messageId } },
+				'appendWebSearchResults',
+			);
+
+			try {
+				websocketService.emitMessageUpdate(chatId, messageId, { webSearchResults: merged });
+			} catch { /* noop */ }
+		} catch { /* noop */ }
+	}
+
+	/**
 	 * Sanitize any data (string, object, array) by removing disallowed characters for Postgres text/jsonb.
 	 * - Strips NUL (\u0000) and normalizes problematic unicode escape sequences.
 	 * - Recursively processes arrays/objects.
@@ -183,15 +287,21 @@ class StreamingService extends EventEmitter {
 	public static sanitizeForDb<T = any>(value: T): T {
 		try {
 			if (value === null || value === undefined) return value;
+			// Preserve Date objects as-is for Sequelize/PG
+			if (value instanceof Date) return value;
 			if (typeof value === 'string') {
 				// Remove raw NUL bytes and control chars (except \n, \r, \t)
 				// Also strip ESCAPED control sequences like "\u0000" (single or double escaped)
 				// and normalize lone surrogates by replacing with the replacement character
 				let s = value as string;
-				// 1) Actual control characters
-				s = s
-					.replace(/\u0000/g, '')
-					.replace(/[\u0001-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+				// 1) Actual control characters (build patterns dynamically to satisfy lint rule)
+				// Build patterns without embedding control chars directly (satisfy lint)
+				// Remove NUL via character code to avoid lint false-positive
+				s = s.split('\u0000').join('');
+				// Create a character class string for U+0001..U+0008, U+000B, U+000C, U+000E..U+001F
+				const lowCtrlClass = '[\\u0001-\\u0008\\u000B\\u000C\\u000E-\\u001F]';
+				const lowCtrl = new RegExp(lowCtrlClass, 'g');
+				s = s.replace(lowCtrl, '');
 				// 2) Escaped null and other low control codes (handles one or more backslashes)
 				s = s.replace(/\\+u0000/gi, '');
 				// Remove any escaped U+0001..U+001F sequences as well (avoid removing valid like \u0020)
@@ -282,6 +392,13 @@ class StreamingService extends EventEmitter {
 			stream.lastActivityTime = Date.now();
 			stream.eventCount = (stream.eventCount || 0) + 1;
 
+			// Persist heartbeat/lease in Redis for cross-instance awareness
+			try {
+				redisClient.set(`stream:lease:${messageId}`, String(stream.lastActivityTime), 30).catch(() => {});
+			} catch {
+				/* noop */
+			}
+
 			// Update connection health based on activity
 			const timeSinceStart = Date.now() - (stream.connectionStartTime || Date.now());
 			const timeSinceLastActivity = Date.now() - stream.lastActivityTime;
@@ -327,7 +444,6 @@ class StreamingService extends EventEmitter {
 				sequence: 0,
 				text: '',
 				toolCalls: [],
-				toolCallPositions: [],
 				status:
 					phase === MessagePhase.THINKING
 						? MessageStatus.THINKING
@@ -337,12 +453,13 @@ class StreamingService extends EventEmitter {
 				iterationHistory: [],
 				currentIteration: 1,
 				accumulatedText: '',
-				iterationToolPositions: new Map(),
 				firstChunkReceived: false,
 				currentRequestId: requestId,
 				metadata: {},
 				activeToolCalls: new Map(),
 				contentBlocks: new Map(),
+				// SINGLE SOURCE OF TRUTH: Initialize empty canonicalBlocks
+				canonicalBlocks: [],
 				homeDataResults: [],
 				webSearchResults: [],
 
@@ -385,13 +502,13 @@ class StreamingService extends EventEmitter {
 			},
 
 			// --- Updated onChunk call ---
-			onChunk: (
-				chunk: string,
-				fullText: string | null, // NOTE: This fullText is often unreliable across iterations
-				isFollowUp?: boolean, // This flag is less reliable now
-				position?: number,
-				// Request ID is now passed directly to handleTextChunk
-			) => {
+            onChunk: (
+                chunk: string,
+                fullText: string | null, // NOTE: This fullText is often unreliable across iterations
+                isFollowUp?: boolean, // This flag is less reliable now
+                position?: number,
+                reqIdFromUpstream?: string,
+            ) => {
 				// Update connection activity
 				this.updateConnectionActivity(messageId);
 
@@ -406,14 +523,14 @@ class StreamingService extends EventEmitter {
 				//     // Also silent during dedicated thinking phase
 				//     logger.debug(`[STREAM] Silent thinking phase text chunk (${chunk?.length} chars) for ${messageId}`);
 				//  }
-				else {
+                else {
 					// Normal text handling - Pass the requestId from the scope
-					this.handleTextChunk(
+                    this.handleTextChunk(
 						messageId,
 						chatId,
 						chunk,
-						position,
-						requestId,
+                        position,
+                        reqIdFromUpstream || requestId,
 					);
 				}
 			},
@@ -463,6 +580,7 @@ class StreamingService extends EventEmitter {
 			},
 
 			onContentBlock: (contentBlock: any) => {
+				// Single source of truth: trackContentBlock already updates canonicalBlocks correctly
 				this.trackContentBlock(messageId, contentBlock);
 			},
 
@@ -946,92 +1064,9 @@ class StreamingService extends EventEmitter {
 	}
 
 	/**
-	 * Get a more accurate tool call position based on content blocks
-	 * Using Claude's content blocks for precise positioning
-	 * Enhanced for parallel tool calls
+	 * REMOVED: getToolCallPosition - canonicalBlocks is now the single source of truth
+	 * All position calculations have been eliminated in favor of API-provided ordering
 	 */
-	private getToolCallPosition(
-		messageId: string,
-		toolCallId: string,
-		fullText: string,
-	): number | undefined {
-		try {
-			// Get the content blocks for this message
-			const contentBlocks = this.toolCallContentBlocks.get(messageId);
-			if (!contentBlocks) return undefined;
-
-			// Get the content block for this tool call
-			const contentBlock = contentBlocks.get(toolCallId);
-			if (!contentBlock) return undefined;
-
-			// If position is explicitly stored in the content block, use it
-			if (contentBlock.position !== undefined) {
-				return contentBlock.position;
-			}
-
-			// If we have index, we can use it to position relative to other blocks
-			if (contentBlock.index !== undefined) {
-				// Find all text blocks with lower indices
-				let textBeforeToolCall = '';
-
-				for (const [blockId, block] of contentBlocks.entries()) {
-					if (
-						block.type === 'text' &&
-						block.index < contentBlock.index
-					) {
-						textBeforeToolCall += block.text || '';
-					}
-				}
-
-				// Position after all text blocks that come before this tool call
-				return textBeforeToolCall.length;
-			}
-
-			// Fallback: Look for keywords related to the tool in the most recent portion of text
-			if (contentBlock.name && fullText) {
-				// Get keywords for this tool type
-				const toolKeywords = this.getToolKeywords(
-					contentBlock.name,
-					contentBlock.input,
-				);
-
-				// Search the last 1000 characters of text for these keywords
-				const searchText = fullText.slice(
-					Math.max(0, fullText.length - 1000),
-				);
-
-				for (const keyword of toolKeywords) {
-					const keywordIndex = searchText
-						.toLowerCase()
-						.lastIndexOf(keyword.toLowerCase());
-					if (keywordIndex !== -1) {
-						// Position after the paragraph containing this keyword
-						const paragraphEnd = searchText.indexOf(
-							'\n\n',
-							keywordIndex,
-						);
-						if (paragraphEnd !== -1) {
-							return fullText.length - (1000 - paragraphEnd);
-						}
-
-						// If no paragraph break, position at the end of the keyword
-						return (
-							fullText.length -
-							(1000 - (keywordIndex + keyword.length))
-						);
-					}
-				}
-			}
-
-			// Ultimate fallback: position at the end of the text
-			return fullText.length;
-		} catch (error) {
-			logger.error(
-				`Error getting tool call position for ${toolCallId} in message ${messageId}: ${error}`,
-			);
-			return undefined;
-		}
-	}
 
 	/**
 	 * Map streaming error types to AI error types for proper error tracking
@@ -1198,250 +1233,9 @@ class StreamingService extends EventEmitter {
 	}
 
 	/**
-	 * Calculate tool call positions in text content with improved strategy
-	 * for parallel tool calls
+	 * REMOVED: calculateToolCallPositions - canonicalBlocks is now the single source of truth
+	 * All position calculations have been eliminated in favor of API-provided ordering
 	 */
-	private calculateToolCallPositions(
-		messageId: string,
-		fullText: string,
-		toolCalls: ClaudeToolCall[],
-	): ToolCallPosition[] {
-		try {
-			// Check if we already have position information
-			const stream = this.activeStreams.get(messageId);
-			if (!stream) return [];
-
-			const existingPositions = stream.toolCallPositions || [];
-
-			// If we already have positions for all tool calls, preserve them
-			if (
-				existingPositions.length === toolCalls.length &&
-				toolCalls.every((tc) =>
-					existingPositions.some(
-						(pos) =>
-							pos.id === tc.id &&
-							typeof pos.position === 'number',
-					),
-				)
-			) {
-				logger.debug(
-					`[STREAM] Using existing positions for ${toolCalls.length} tool calls in message ${messageId}`,
-				);
-				return existingPositions;
-			}
-
-			// Map to track assigned positions by tool call ID
-			const positionMap = new Map<string, number>();
-			existingPositions.forEach((pos) => {
-				if (pos.id && typeof pos.position === 'number') {
-					positionMap.set(pos.id, pos.position);
-				}
-			});
-
-			// Check for content block based positions first
-			for (const tool of toolCalls) {
-				if (positionMap.has(tool.id)) continue;
-
-				// Try to get position from content blocks
-				const position = this.getToolCallPosition(
-					messageId,
-					tool.id,
-					fullText,
-				);
-				if (position !== undefined) {
-					positionMap.set(tool.id, position);
-					logger.debug(
-						`[STREAM] Positioned tool ${tool.name} (${tool.id}) at position ${position} based on content blocks`,
-					);
-				}
-			}
-
-			// For any remaining unpositioned tools, use fallback logic
-			let remainingTools = toolCalls.filter(
-				(tool) => !positionMap.has(tool.id),
-			);
-
-			if (remainingTools.length > 0) {
-				logger.debug(
-					`[STREAM] Positioning ${remainingTools.length} remaining tools using fallback strategy`,
-				);
-
-				// Analyze text to find logical break points (paragraphs, sections)
-				const paragraphs = fullText
-					.split('\n\n')
-					.filter((p) => p.trim().length > 0);
-
-				// Strategy 1: Look for explicit tool mentions or keywords in paragraphs
-				for (const tool of remainingTools) {
-					// Skip if we already have a position for this tool
-					if (positionMap.has(tool.id)) continue;
-
-					// Tool-specific keywords to look for
-					const toolKeywords = this.getToolKeywords(
-						tool.name,
-						tool.input,
-					);
-
-					// Check each paragraph for keyword matches
-					for (const paragraph of paragraphs) {
-						// Calculate the absolute position of this paragraph in the full text
-						const paragraphStart = fullText.indexOf(paragraph);
-						if (paragraphStart === -1) continue;
-
-						// Check if this paragraph mentions the tool or has relevant keywords
-						const keywordMatch = toolKeywords.some((keyword) =>
-							paragraph
-								.toLowerCase()
-								.includes(keyword.toLowerCase()),
-						);
-
-						if (keywordMatch) {
-							// Position the tool at the end of this paragraph
-							const position = paragraphStart + paragraph.length;
-							positionMap.set(tool.id, position);
-							logger.debug(
-								`[STREAM] Positioned tool ${tool.name} (${tool.id}) at position ${position} based on keyword match`,
-							);
-							break;
-						}
-					}
-				}
-
-				// Update remaining tools
-				remainingTools = toolCalls.filter(
-					(tool) => !positionMap.has(tool.id),
-				);
-
-				// Strategy 2: Use tool sequence for remaining unpositioned tools
-				if (remainingTools.length > 0) {
-					logger.debug(
-						`[STREAM] Positioning ${remainingTools.length} final remaining tools based on sequence`,
-					);
-
-					// Sort tools by their sequence if available
-					remainingTools = remainingTools.sort((a, b) => {
-						const seqA =
-							a.sequence !== undefined
-								? a.sequence
-								: Number.MAX_SAFE_INTEGER;
-						const seqB =
-							b.sequence !== undefined
-								? b.sequence
-								: Number.MAX_SAFE_INTEGER;
-						return seqA - seqB;
-					});
-
-					// Distribute remaining tools evenly throughout the content
-					if (paragraphs.length >= remainingTools.length) {
-						// If we have enough paragraphs, place tools after appropriate paragraphs
-						remainingTools.forEach((tool, index) => {
-							// Calculate which paragraph should get this tool
-							const paragraphIndex = Math.floor(
-								((paragraphs.length - 1) * (index + 1)) /
-								(remainingTools.length + 1),
-							);
-							const paragraph = paragraphs[paragraphIndex];
-
-							// Find the position after this paragraph
-							const paragraphStart = fullText.indexOf(paragraph);
-							if (paragraphStart !== -1) {
-								const position =
-									paragraphStart + paragraph.length;
-								positionMap.set(tool.id, position);
-								logger.debug(
-									`[STREAM] Positioned tool ${tool.name} (${tool.id}) at position ${position} after paragraph ${paragraphIndex + 1}`,
-								);
-							}
-						});
-					} else {
-						// For messages with few paragraphs, distribute tools throughout the text
-						remainingTools.forEach((tool, index) => {
-							const position = Math.floor(
-								(fullText.length * (index + 1)) /
-								(remainingTools.length + 1),
-							);
-							positionMap.set(tool.id, position);
-							logger.debug(
-								`[STREAM] Positioned tool ${tool.name} (${tool.id}) at position ${position} based on text distribution`,
-							);
-						});
-					}
-				}
-			}
-
-			// Convert the position map back to an array of ToolCallPosition objects
-			const updatedPositions: ToolCallPosition[] = toolCalls.map(
-				(tool, index) => {
-					// Use existing position if available, otherwise use calculated position
-					const existingPos = existingPositions.find(
-						(pos) => pos.id === tool.id,
-					);
-					const position = positionMap.get(tool.id);
-
-					return {
-						id: tool.id,
-						name: tool.name,
-						position:
-							position !== undefined
-								? position
-								: existingPos?.position || (index * 100), // Ensure unique positions as ultimate fallback
-						placeholder: `[TOOL_CALL:${tool.id}]`,
-					};
-				},
-			);
-
-			// SAFETY: Ensure no duplicate positions that could confuse frontend validation
-			const positionCounts = new Map<number, number>();
-			updatedPositions.forEach(pos => {
-				const count = positionCounts.get(pos.position) || 0;
-				positionCounts.set(pos.position, count + 1);
-			});
-
-			// If there are duplicate positions, redistribute them sequentially
-			const duplicatePositions = Array.from(positionCounts.entries())
-				.filter(([pos, count]) => count > 1)
-				.map(([pos, count]) => pos);
-
-			if (duplicatePositions.length > 0) {
-				logger.warn(`[STREAM] Detected duplicate positions ${duplicatePositions.join(', ')} in message ${messageId}, redistributing sequentially`);
-				
-				updatedPositions.forEach((pos, index) => {
-					if (duplicatePositions.includes(pos.position)) {
-						pos.position = fullText.length + (index * 50); // Place at end with spacing
-					}
-				});
-			}
-
-			// Track parallel tool usage
-			if (toolCalls.length > 1 && !stream.parallelToolsDetected) {
-				stream.parallelToolsDetected = true;
-				stream.parallelToolCount = toolCalls.length;
-				this.activeStreams.set(messageId, stream);
-
-				// Emit event for parallel tool detection
-				this.emit(
-					'parallel_tools:detected',
-					messageId,
-					stream.messageId,
-					toolCalls.length,
-				);
-
-				logger.info(
-					`[STREAM] Detected ${toolCalls.length} parallel tool calls in message ${messageId}`,
-				);
-			}
-
-			logger.info(
-				`[STREAM] Calculated positions for ${updatedPositions.length} tool calls in message ${messageId}`,
-			);
-			return updatedPositions;
-		} catch (error) {
-			logger.error(
-				`[STREAM] Error calculating tool call positions: ${error instanceof Error ? error.message : 'unknown error'}`,
-			);
-			return [];
-		}
-	}
 
 	/**
 	 * Track a content block for tool positioning
@@ -1554,7 +1348,6 @@ class StreamingService extends EventEmitter {
 				sequence: 0,
 				text: '',
 				toolCalls: [],
-				toolCallPositions: [],
 				status: initialStatus,
 				phase: messagePhase,
 				knowledgeProgress: 0,
@@ -1578,12 +1371,11 @@ class StreamingService extends EventEmitter {
 				iterationHistory: [],
 				currentIteration: 1,
 				accumulatedText: '',
-				lastToolPosition: 0,
-				iterationToolPositions: new Map(),
 				firstChunkReceived: false,
 				currentRequestId: '',
 				homeDataResults: [],
 				webSearchResults: [],
+				canonicalBlocks: [],
 				// Add metadata
 				metadata: {},
 			});
@@ -2108,18 +1900,19 @@ class StreamingService extends EventEmitter {
 	 */
 
 	/**
-	 * Handles incoming text chunks, managing iteration state and accumulation.
+	 * Handles incoming text chunks, maintaining canonicalBlocks integrity.
+	 * SINGLE SOURCE OF TRUTH: Works with API-provided ordering through canonicalBlocks.
 	 * @param messageId ID of the message.
 	 * @param chatId ID of the chat.
 	 * @param chunk The text chunk received.
-	 * @param position The position hint (less reliable).
+	 * @param index API-provided index for ordering (from OpenAI/Claude).
 	 * @param requestId The unique ID of the API request that generated this chunk.
 	 */
 	handleTextChunk(
 		messageId: string,
 		chatId: string,
 		chunk: string,
-		position?: number,
+		index?: number, // API-provided index instead of calculated position
 		requestId?: string, // Request ID from the API call context
 	): void {
 		try {
@@ -2146,19 +1939,18 @@ class StreamingService extends EventEmitter {
 					sequence: 0,
 					text: '',
 					toolCalls: [],
-					toolCallPositions: [],
 					status: MessageStatus.STREAMING,
 					phase: MessagePhase.RESPONSE,
 					lastDbUpdate: now,
 					iterationHistory: [],
 					currentIteration: 1,
 					accumulatedText: '',
-					iterationToolPositions: new Map(),
 					firstChunkReceived: false,
 					currentRequestId: requestId || '',
 					metadata: {},
 					activeToolCalls: new Map(),
 					contentBlocks: new Map(),
+					canonicalBlocks: [],
 					homeDataResults: [],
 					webSearchResults: [],
 					cancelled: false,
@@ -2199,35 +1991,77 @@ class StreamingService extends EventEmitter {
 			// --- Text Processing ---
 			if (chunk && chunk.length > 0) {
 				stream.sequence++; // Increment sequence for this chunk
-				stream.text += chunk; // Append to CURRENT iteration's text
+
+				// ORDER-PRESERVING APPEND ONLY
+				// Emitters upstream (OpenAIService) already ensure chronological block order.
+				// To preserve exact [text][tools][text][tools] sequence, always append.
+				stream.text += chunk;
 
 				// Use the standardized rebuild method for consistency
 				this._rebuildAccumulatedText(stream);
 
+				// Do not mutate canonicalBlocks here. API services (OpenAI/Claude)
+				// own canonicalBlocks using provider indices. We only rebuild
+				// accumulatedText and emit snapshots based on normalized plan.
+
 				// --- WebSocket Emit (Granular Chunk) ---
 				// Log before emitting
 				// logger.debug(`[STREAM WS Emit] Sending chunk Seq=${stream.sequence}, Size=${chunk.length} for ${messageId}`);
-				websocketService.emitStreamChunk(
+				// Append-only event (text_chunk) at a reduced frequency to avoid overhead
+				try {
+					const every = parseInt(process.env.EVENT_LOG_CHUNK_EVERY || '5');
+					if (every > 0 && (stream.sequence % every === 0)) {
+						MessageEvent.create({
+							messageId,
+							chatId,
+							eventType: 'text_chunk',
+							payload: StreamingService.sanitizeForDb({ chunk, sequence: stream.sequence }),
+							sequence: stream.sequence,
+						}).catch((e: any) => logger.warn(`[STREAM] Failed to append text_chunk event: ${e}`));
+					}
+				} catch { /* noop */ }
+                // Update snapshot for late joiners
+                try {
+                    (websocketService as any).messageSnapshots?.set?.(messageId, {
+                        chatId,
+                        text: stream.accumulatedText,
+                        sequence: stream.sequence,
+                        status: 'streaming',
+                        phase: 'response',
+                        toolCalls: stream.toolCalls,
+                        // REMOVED: toolCallPositions - canonicalBlocks is single source of truth
+                        renderPlan: (() => {
+                          const normalized = this._getNormalizedRenderPlan(stream);
+                          return Array.isArray(normalized) ? normalized : [];
+                        })(),
+                        timestamp: Date.now(),
+                    });
+                } catch { /* noop */ }
+
+                websocketService.emitStreamChunk(
 					chatId,
 					messageId,
 					chunk, // The granular chunk
 					stream.accumulatedText, // The full accumulated text for context
 					stream.sequence,
-					position,
+					index || 0, // Use API-provided index instead of calculated position
 					// stream.currentIteration // Optional
 				);
 
 				// Ensure UI hides thinking shimmer while actual text is flowing
+				// Also send a lightweight message:update with the current accumulated text for UIs that rely on it
 				try {
 					websocketService.emitMessageUpdate(chatId, messageId, {
 						status: MessageStatus.STREAMING,
 						phase: MessagePhase.RESPONSE,
-						isInterleavedThinking: false,
-						thinkingStatus: '',
+						text: stream.accumulatedText,
+						// REMOVED: toolCallPositions - canonicalBlocks is single source of truth
+						renderPlan: (() => {
+							const normalized = this._getNormalizedRenderPlan(stream);
+							return Array.isArray(normalized) ? normalized : [];
+						})(),
 					});
-				} catch {
-					// Intentionally empty - gracefully handle broadcast errors
-				}
+				} catch { /* noop */ }
 			}
 
 			// --- Database Update (Throttled) ---
@@ -2242,6 +2076,14 @@ class StreamingService extends EventEmitter {
 			) {
 				// Update DB with the FULL accumulated text
 				// logger.debug(`[STREAM DB Update] Saving ${stream.accumulatedText.length} chars (Iter ${stream.currentIteration}, Seq ${stream.sequence}) for ${messageId}`);
+				// Append status_change event for periodic persistence
+				MessageEvent.create({
+					messageId,
+					chatId,
+					eventType: 'status_change',
+					payload: StreamingService.sanitizeForDb({ sequence: stream.sequence, length: stream.accumulatedText.length }),
+					sequence: stream.sequence,
+				}).catch((e: any) => logger.warn(`[STREAM] Failed to append status_change event: ${e}`));
 				this._updateMessageContent(
 					messageId,
 					chatId,
@@ -2417,7 +2259,6 @@ class StreamingService extends EventEmitter {
 					sequence: 0,
 					text: '',
 					toolCalls: [],
-					toolCallPositions: [],
 					status: MessageStatus.THINKING,
 					phase: isInterleavedMode
 						? MessagePhase.RESPONSE
@@ -2426,13 +2267,13 @@ class StreamingService extends EventEmitter {
 					iterationHistory: [],
 					currentIteration: 1,
 					accumulatedText: '',
-					iterationToolPositions: new Map(),
 					firstChunkReceived: false,
 					currentRequestId: '',
 					metadata: {},
 					thinkingContent: '',
 					activeToolCalls: new Map(),
 					contentBlocks: new Map(),
+					canonicalBlocks: [],
 					homeDataResults: [],
 					webSearchResults: [],
 					isInterleavedThinking: isInterleavedMode,
@@ -2594,9 +2435,12 @@ class StreamingService extends EventEmitter {
 	): Promise<void> {
 		try {
 			// Limit DB update frequency if needed, or just update
-			await Message.update(
+			await this.updateWithRetry(
+				() => Message.update(
 				{ thinkingContent: StreamingService.sanitizeForDb(content), thinkingUpdatedAt: new Date() },
 				{ where: { id: messageId } },
+				),
+				'updateThinkingContent'
 			);
 			logger.debug(
 				`[STREAM] Updated thinking content in DB for ${messageId} (${content.length} chars)`,
@@ -2648,7 +2492,7 @@ class StreamingService extends EventEmitter {
 	/**
 	 * Enhanced tool call handling to maintain correct positions and iteration context
 	 */
-		handleToolCall(
+		async handleToolCall(
 		messageId: string,
 		chatId: string,
 		toolCall: ClaudeToolCall & {
@@ -2656,13 +2500,33 @@ class StreamingService extends EventEmitter {
 			contentBlockId?: string;
 		},
 		eventType: 'starting' | 'update' | 'complete',
-	): void {
+	): Promise<void> {
 		try {
 			// Get stream data
 			const stream = this.activeStreams.get(messageId);
 			if (!stream) {
 				logger.error(
 					`[STREAM] No active stream found for message ${messageId}`,
+				);
+				return;
+			}
+
+			// Global cap: prevent runaway tool call lists from flooding DB/UI
+			const MAX_TOTAL_TOOL_CALLS = Number(process.env.TOTAL_TOOL_CALLS_CAP || '30');
+			if (Array.isArray(stream.toolCalls) && stream.toolCalls.length >= MAX_TOTAL_TOOL_CALLS) {
+				if (eventType === 'starting') {
+					logger.warn(`[STREAM] Ignoring tool call ${toolCall.id} (${toolCall.name}) due to global cap ${MAX_TOTAL_TOOL_CALLS}.`);
+				}
+				// Still emit a lightweight WS update with existing calls and preserved text (no DB write)
+				this._emitToolCallWebSocketUpdate(
+					chatId,
+					messageId,
+					stream.toolCalls,
+					[], // REMOVED: toolCallPositions - canonicalBlocks is single source
+					stream.status,
+					!!stream.parallelToolsDetected,
+					Number(stream.parallelToolCount || 0),
+					stream.accumulatedText || stream.text,
 				);
 				return;
 			}
@@ -2686,17 +2550,8 @@ class StreamingService extends EventEmitter {
 				`[STREAM] Processing tool call ${toolCall.id} (${toolCall.name}) - Event: ${eventType} - Current tools in stream: ${stream.toolCalls.length}`,
 			);
 
-			// CRITICAL: Ensure accumulated text is current before tool call processing
-			this._rebuildAccumulatedText(stream);
-
-			// Get tool position, defaulting to end of current text if not provided
-			const toolPosition =
-				toolCall.position !== undefined
-					? toolCall.position
-					: stream.text?.length || 0;
-
-			// Track tool position in the current iteration
-			stream.iterationToolPositions.set(toolCall.id, toolPosition);
+			// REMOVED: All position calculation and tracking
+			// canonicalBlocks is now the single source of truth for ordering
 
 			// Update tool call in collection
 			const existingToolCallIndex = stream.toolCalls.findIndex(
@@ -2704,46 +2559,86 @@ class StreamingService extends EventEmitter {
 			);
 
 			if (existingToolCallIndex >= 0) {
-				// Update existing tool call
+				// Update existing tool call (no position data)
+				const prevTc = stream.toolCalls[existingToolCallIndex];
+				const terminal = new Set(['ready','complete','error','failed']);
+				const running = new Set(['in_progress','starting','running']);
+				const prevStatus = String(prevTc.status || '').toLowerCase();
+				const incomingStatus = String(toolCall.status || (eventType === 'complete' ? 'ready' : 'in_progress')).toLowerCase();
+				let mergedStatus: 'ready' | 'complete' | 'error' | 'in_progress' | 'starting' | 'input_complete' | 'ready_for_execution' = (toolCall.status as any) || (eventType === 'complete' ? 'ready' : 'in_progress');
+				if (terminal.has(prevStatus) && running.has(incomingStatus)) {
+					mergedStatus = (prevTc.status as any) || mergedStatus;
+				} else if (terminal.has(incomingStatus)) {
+					mergedStatus = ((toolCall.status as any) || 'ready');
+				}
 				stream.toolCalls[existingToolCallIndex] = {
-					...stream.toolCalls[existingToolCallIndex],
+					...prevTc,
 					...toolCall,
-					position: toolPosition,
-					status: eventType === 'complete' ? 'ready' : 'in_progress',
+					status: mergedStatus,
 					iteration: stream.currentIteration, // Store which iteration this belongs to
 				};
 			} else {
-				// Add new tool call
+				// Add new tool call (no position data)
+				const status = eventType === 'complete' ? 'ready' : (toolCall.status || 'in_progress');
 				stream.toolCalls.push({
 					...toolCall,
-					position: toolPosition,
-					status: eventType === 'complete' ? 'ready' : 'in_progress',
+					status,
 					iteration: stream.currentIteration,
 				});
 			}
 
-			// Update the tool call position in the positions array
-			const positionIndex = stream.toolCallPositions.findIndex(
-				(pos) => pos.id === toolCall.id,
-			);
+			// REMOVED: All position array management - canonicalBlocks is single source of truth
 
-			if (positionIndex >= 0) {
-				// Update existing position
-				stream.toolCallPositions[positionIndex] = {
-					...stream.toolCallPositions[positionIndex],
-					position: toolPosition,
-					iteration: stream.currentIteration,
-				};
-			} else {
-				// Add new position
-				stream.toolCallPositions.push({
-					id: toolCall.id,
-					name: toolCall.name,
-					position: toolPosition,
-					placeholder: `[TOOL_CALL:${toolCall.id}]`,
-					iteration: stream.currentIteration,
-				});
-			}
+			// REMOVED: Position-based canonicalBlocks manipulation
+			// canonicalBlocks should be built directly from API ordering, not manipulated here
+			// The API services (OpenAI/Claude) are responsible for creating canonicalBlocks
+
+			// Ensure tool_use appears in render plan as a resilience fallback
+			try {
+				if (eventType === 'starting') {
+					const cb: any[] = Array.isArray((stream as any).canonicalBlocks) ? (stream as any).canonicalBlocks : [];
+					const exists = cb.some((b: any) => b && b.type === 'tool_use' && ((b.tool?.id || b.toolCall?.id) === toolCall.id));
+					if (!exists) {
+						// Append at the end with minimal fields; normalization will reindex
+						const fallbackBlock = { index: cb.length, type: 'tool_use', tool: { id: toolCall.id, name: toolCall.name, input: toolCall.input, status: toolCall.status || 'in_progress' } };
+						(stream as any).canonicalBlocks = [...cb, fallbackBlock];
+					}
+				} else if (eventType === 'complete') {
+					const cb: any[] = Array.isArray((stream as any).canonicalBlocks) ? (stream as any).canonicalBlocks : [];
+					(stream as any).canonicalBlocks = cb.map((b: any) => {
+					if (b && b.type === 'tool_use') {
+							const t = (b as any).tool || (b as any).toolCall;
+							if (t?.id === toolCall.id) {
+								const merged = { ...t, status: (toolCall.status as any) || 'ready' };
+								return { ...b, tool: merged };
+							}
+						}
+						return b;
+					});
+				}
+			} catch { /* noop */ }
+
+			// --- Aggregate summary stats for header ---
+			try {
+				stream.metadata = stream.metadata || {};
+				const stats = stream.metadata.summaryStats || { totalTools: 0, webTools: 0, durations: {}, startedAt: stream.connectionStartTime || Date.now() };
+				if (eventType === 'starting') {
+					stats.totalTools = (stats.totalTools || 0) + 1;
+					const n = String(toolCall.name || '').toLowerCase();
+					if (n.includes('openai_web_search') || (n.includes('tavily') && n.includes('search')) || n.includes('web_search')) stats.webTools = (stats.webTools || 0) + 1;
+				}
+				if (eventType === 'complete') {
+					const t: any = toolCall as any;
+					const d = typeof t.durationMs === 'number' ? t.durationMs : (t.startedAt && t.endedAt ? (new Date(t.endedAt).getTime() - new Date(t.startedAt).getTime()) : undefined);
+					if (typeof d === 'number' && d >= 0) {
+						stats.durations[toolCall.id] = d;
+					}
+				}
+				stream.metadata.summaryStats = stats;
+				this.activeStreams.set(messageId, stream);
+				// Persist lightweight stats now (non-blocking)
+				Message.update({ metadata: StreamingService.sanitizeForDb({ ...(stream.metadata || {}) }) }, { where: { id: messageId } }).catch(() => {});
+			} catch { /* noop */ }
 
 			// Check for parallel tools
 			if (stream.toolCalls.length > 1 && !stream.parallelToolsDetected) {
@@ -2756,19 +2651,49 @@ class StreamingService extends EventEmitter {
 
 			// Log what we're sending to database
 			logger.info(`[STREAM] Sending to DB - Tool calls: [${stream.toolCalls.map(tc => `${tc.id}(${tc.name})`).join(', ')}]`);
+
+			// Append-only event log for tool updates (fire-and-forget)
+			MessageEvent.create({
+				messageId,
+				chatId,
+				eventType: 'tool_update',
+				payload: StreamingService.sanitizeForDb({ toolCall, status: eventType }),
+				sequence: stream.sequence || 0,
+			}).catch((e: any) => logger.warn(`[STREAM] Failed to append tool_update event: ${e}`));
 			
-			// Update database with proper text preservation
+			// Update database with proper text preservation (rate-limited sanitization applied inside)
 			this._updateMessageWithToolCall(
 				messageId,
 				chatId,
 				stream.toolCalls,
-				stream.toolCallPositions,
+				[], // REMOVED: toolCallPositions - canonicalBlocks is single source
 				toolCall,
 				stream.status,
 				stream.parallelToolsDetected,
 				stream.parallelToolCount,
 				stream.accumulatedText || stream.text, // FIXED: Pass accumulated text to preserve content
 			);
+
+			// NEW: On web-search completion, append web results for immediate frontend use (resilient to rate-limit cuts)
+			try {
+				if (eventType === 'complete') {
+					const toolName = String(toolCall?.name || '').toLowerCase();
+					const isWebTool = toolName.includes('tavily') || toolName.includes('web_search');
+					if (isWebTool) {
+						let parsed: any = undefined;
+						try { parsed = typeof (toolCall as any).output === 'string' ? JSON.parse((toolCall as any).output) : (toolCall as any).output; } catch {}
+						const resultsArr: any[] = Array.isArray(parsed?.results) ? parsed.results : [];
+						if (resultsArr.length > 0) {
+							const batch = {
+								queryUsed: parsed?.query || parsed?.queryUsed || '',
+								results: resultsArr.map((r: any) => ({ title: r?.title, url: r?.url, content: r?.content, score: r?.score })),
+								timestamp: new Date().toISOString(),
+							};
+							await this.appendWebSearchResults(messageId, chatId, batch);
+						}
+					}
+				}
+			} catch { /* noop */ }
 
 			// Update stream in cache
 			this.activeStreams.set(messageId, stream);
@@ -2855,6 +2780,15 @@ class StreamingService extends EventEmitter {
 		);
 
 		try {
+			// SAFETY GATE: If message has been cancelled, skip finalization to avoid overriding CANCELLED state
+			try {
+				const msg = await Message.findByPk(messageId, { attributes: ['status', 'cancellationRequested'] });
+				if (msg && msg.status === MessageStatus.CANCELLED) {
+					logger.info(`[STREAM] Skipping completeStream for ${messageId} because status is CANCELLED.`);
+					return;
+				}
+			} catch { /* noop */ }
+
 			const stream = this.activeStreams.get(messageId);
 
 			if (!stream && !preserveStream) {
@@ -2953,26 +2887,7 @@ class StreamingService extends EventEmitter {
 			// --- Prepare Final Update Data ---
 			const finalToolCalls = stream?.toolCalls || [];
 			
-			// CRITICAL FIX: Ensure all tool calls have valid positions before final WebSocket update
-			let finalToolPositions = stream?.toolCallPositions || [];
-			if (finalToolCalls.length > 0) {
-				// Recalculate positions to ensure all tool calls have valid position data
-				finalToolPositions = this.calculateToolCallPositions(
-					messageId,
-					finalMessageText,
-					finalToolCalls
-				);
-				
-				// Update the stream cache with the calculated positions
-				if (stream) {
-					stream.toolCallPositions = finalToolPositions;
-					this.activeStreams.set(messageId, stream);
-				}
-				
-				logger.info(
-					`[STREAM FINAL] Calculated positions for ${finalToolCalls.length} tool calls: [${finalToolPositions.map(p => `${p.id}:${p.position}`).join(', ')}]`
-				);
-			}
+			// POSITIONING COMPLETELY REMOVED: canonicalBlocks is the single source of truth
 			
 			logger.info(`[STREAM FINAL] Stream cache contains ${stream?.toolCalls?.length || 0} tool calls: [${(stream?.toolCalls || []).map(tc => `${tc.id}(${tc.name}):${tc.status}`).join(', ')}]`);
 			const finalIterationCount = stream?.currentIteration || 1;
@@ -3002,7 +2917,11 @@ class StreamingService extends EventEmitter {
 					processingComplete: finalProcessingComplete,
 					toolResults: StreamingService.sanitizeForDb(toolResults),
 					toolCalls: StreamingService.sanitizeForDb(finalToolCalls),
-					toolCallPositions: StreamingService.sanitizeForDb(finalToolPositions),
+					// Persist normalized render plan for refresh rehydration
+					renderPlan: (() => {
+						const normalized = this._getNormalizedRenderPlan(stream);
+						return Array.isArray(normalized) ? normalized : [];
+					})(),
 					uiControls: uiControls,
 					gatheredKnowledge:
 						StreamingService.sanitizeForDb(gatheredKnowledge || stream?.gatheredKnowledge || null),
@@ -3042,20 +2961,14 @@ class StreamingService extends EventEmitter {
 					}),
 				};
 
-				await Message.update(updateObject, {
-					where: { id: messageId },
-					transaction,
-				});
+            await this.safeMessageUpdate(updateObject, { where: { id: messageId }, transaction }, 'finalMessageUpdate');
 
 				if (!preserveStream) {
-					await Chat.update(
-						{
-							activeStreamingId: null,
-							lastMessage: StreamingService.sanitizeForDb(finalMessageText).substring(0, 255),
-							lastActivity: new Date(),
-						},
-						{ where: { id: chatId }, transaction },
-					);
+                    await this.safeChatUpdate({
+                        activeStreamingId: null,
+                        lastMessage: StreamingService.sanitizeForDb(finalMessageText).substring(0, 255),
+                        lastActivity: new Date(),
+                    }, { where: { id: chatId }, transaction }, 'finalChatUpdate');
 				}
 
 				await transaction?.commit();
@@ -3073,11 +2986,14 @@ class StreamingService extends EventEmitter {
 			}
 
 			// --- Cleanup and Final Emit ---
-			if (!preserveStream) {
+            if (!preserveStream) {
 				logger.info(
 					`[STREAM] Cleaning up resources for ${messageId} (final completion)`,
 				);
 				this.cleanupStreamingResources(messageId);
+
+                // Clear snapshot on completion
+                try { (websocketService as any).messageSnapshots?.delete?.(messageId); } catch { /* noop */ }
 
 				websocketService.emitMessageUpdate(chatId, messageId, {
 					status: MessageStatus.SENT,
@@ -3085,7 +3001,6 @@ class StreamingService extends EventEmitter {
 					text: finalMessageText,
 					toolResults: toolResults,
 					toolCalls: finalToolCalls,
-					toolCallPositions: finalToolPositions,
 					uiControls: uiControls,
 					complete: true,
 					totalIterations: finalIterationCount,
@@ -3127,7 +3042,6 @@ class StreamingService extends EventEmitter {
 					text: finalMessageText,
 					toolResults: toolResults,
 					toolCalls: finalToolCalls,
-					toolCallPositions: finalToolPositions,
 					homeDataResults: finalProperties,
 					webSearchResults: finalWebSearches,
 					complete: false,
@@ -3414,7 +3328,7 @@ class StreamingService extends EventEmitter {
 		chatId: string,
 		messageId: string,
 		toolCalls: ClaudeToolCall[],
-		toolCallPositions: ToolCallPosition[],
+		toolCallPositions: [], // REMOVED: ToolCallPosition[] - canonicalBlocks is single source
 		status: MessageStatus,
 		parallelToolsDetected: boolean,
 		parallelToolCount: number,
@@ -3433,17 +3347,71 @@ class StreamingService extends EventEmitter {
 			// Intentionally empty - defensive check
 		}
 		
+		// Prepare normalized render plan to prevent duplication across iterations
+		const normalizedPlan = this._getNormalizedRenderPlan(stream);
+		
 		const wsPayload: any = {
 			status: status,
 			toolCalls: toolCalls,
-			toolCallPositions: toolCallPositions,
+			// REMOVED: toolCallPositions - canonicalBlocks is single source of truth
 			parallelToolsDetected: parallelToolsDetected,
 			parallelToolCount: parallelToolCount,
 			currentIteration: stream?.currentIteration,
 			text: textToEmit
 		};
+		// Attach canonical render plan if available
+		try {
+			if (Array.isArray(normalizedPlan)) {
+				(wsPayload as any).renderPlan = normalizedPlan;
+			}
+		} catch { /* noop */ }
 		
 		websocketService.emitMessageUpdate(chatId, messageId, wsPayload);
+	}
+
+	/**
+	 * Normalize canonicalBlocks to avoid duplicate text/tool blocks across iterations.
+	 * - Coalesces consecutive text blocks per original provider index (delta-only)
+	 * - Keeps latest tool_use per tool.id
+	 * - Preserves provider indices (no reindexing)
+	 */
+	private _getNormalizedRenderPlan(stream?: any): any[] | undefined {
+		try {
+			const blocks: any[] = Array.isArray(stream?.canonicalBlocks)
+				? (stream.canonicalBlocks as any[]).slice().sort((a, b) => (Number(a?.index) || 0) - (Number(b?.index) || 0))
+				: [];
+			if (blocks.length === 0) return blocks;
+			// Build by provider index order; compute deltas per index and preserve indices
+			const result: any[] = [];
+			const toolIdToResultPos = new Map<string, number>();
+			const lastTextByIndex = new Map<number, string>();
+			for (const blk of blocks) {
+				if (!blk) continue;
+				if (blk.type === 'text') {
+					const idx = Number((blk as any).index) || 0;
+					const incoming = String((blk as any).text || '');
+					const prev = lastTextByIndex.get(idx) || '';
+					const delta = incoming.startsWith(prev) ? incoming.substring(prev.length) : incoming;
+					if (delta) {
+						result.push({ index: idx, type: 'text', text: delta });
+					}
+					lastTextByIndex.set(idx, incoming);
+				} else if (blk.type === 'tool_use') {
+					const idx = Number((blk as any).index) || 0;
+					const tool = (blk as any).tool || (blk as any).toolCall;
+					const tid = tool?.id;
+					if (!tid) continue;
+					if (toolIdToResultPos.has(tid)) {
+						const pos = toolIdToResultPos.get(tid)!;
+						result[pos] = { index: result[pos]?.index ?? idx, type: 'tool_use', tool };
+					} else {
+						toolIdToResultPos.set(tid, result.length);
+						result.push({ index: idx, type: 'tool_use', tool });
+					}
+				}
+			}
+			return result;
+		} catch { return undefined; }
 	}
 
 	/**
@@ -3594,7 +3562,7 @@ class StreamingService extends EventEmitter {
 		messageId: string,
 		chatId: string,
 		toolCalls: ClaudeToolCall[],
-		toolCallPositions: ToolCallPosition[],
+		toolCallPositions: [], // REMOVED: ToolCallPosition[] - canonicalBlocks is single source
 		toolCall: ClaudeToolCall,
 		status: MessageStatus,
 		parallelToolsDetected: boolean = false,
@@ -3617,7 +3585,7 @@ class StreamingService extends EventEmitter {
 						chatId, 
 						messageId, 
 						toolCalls, 
-						toolCallPositions, 
+						[], // REMOVED: toolCallPositions - canonicalBlocks is single source
 						status, 
 						parallelToolsDetected, 
 						parallelToolCount,
@@ -3662,30 +3630,36 @@ class StreamingService extends EventEmitter {
 
 			// Ensure we never drop previously saved tool calls due to race conditions
 			let mergedToolCalls = toolCalls;
-			let mergedToolCallPositions = toolCallPositions;
+			// REMOVED: mergedToolCallPositions - canonicalBlocks is single source of truth
 			try {
-				const existing = await Message.findByPk(messageId, { attributes: ['toolCalls', 'toolCallPositions', 'text'] });
+				const existing = await Message.findByPk(messageId, { attributes: ['toolCalls', 'text'] });
 				if (existing) {
 					const existingCalls: any[] = (existing as any).toolCalls || [];
-					const existingPositions: any[] = (existing as any).toolCallPositions || [];
+					// REMOVED: existingPositions - canonicalBlocks is single source of truth
 
 					// Merge tool calls by id
 					const byId = new Map<string, any>();
 					for (const c of existingCalls) byId.set(c.id, c);
-					for (const c of toolCalls) byId.set(c.id, { ...(byId.get(c.id) || {}), ...c });
+					for (const c of toolCalls) {
+						const prev = byId.get(c.id) || {};
+						const terminal = new Set(['ready','complete','error','failed']);
+						const running = new Set(['in_progress','starting','running']);
+						const prevStatus = String(prev.status || '').toLowerCase();
+						const incStatus = String(c.status || '').toLowerCase();
+						let mergedStatus: 'ready' | 'complete' | 'error' | 'in_progress' | 'starting' | 'input_complete' | 'ready_for_execution' = (c.status as any) || 'ready';
+						if (terminal.has(prevStatus) && running.has(incStatus)) {
+							mergedStatus = (prev.status as any) || mergedStatus;
+						} else if (terminal.has(incStatus)) {
+							mergedStatus = (c.status as any) || mergedStatus;
+						}
+						byId.set(c.id, { ...prev, ...c, status: mergedStatus });
+					}
 					mergedToolCalls = Array.from(byId.values());
 					
 					logger.info(`[STREAM] Tool call merge: existing=${existingCalls.length}, incoming=${toolCalls.length}, merged=${mergedToolCalls.length}`);
 					logger.info(`[STREAM] Merged tool call IDs: ${mergedToolCalls.map(tc => `${tc.id}(${tc.name})`).join(', ')}`);
 
-					// Merge positions by id (prefer latest numeric position)
-					const posById = new Map<string, any>();
-					for (const p of existingPositions) posById.set(p.id, p);
-					for (const p of toolCallPositions) {
-						const prev = posById.get(p.id);
-						posById.set(p.id, { ...(prev || {}), ...p, position: typeof p.position === 'number' ? p.position : prev?.position });
-					}
-					mergedToolCallPositions = Array.from(posById.values());
+					// REMOVED: Position merging - canonicalBlocks is single source of truth
 
 					// Monotonic text guard against DB as well
 					const dbLen = existing?.get('text') ? String(existing.get('text')).length : 0;
@@ -3704,17 +3678,23 @@ class StreamingService extends EventEmitter {
 				`[STREAM DB UPDATE] Saving ${mergedToolCalls.length} tool calls for ${messageId}: [${mergedToolCalls.map(tc => `${tc.id}(${tc.name}):${tc.status}`).join(', ')}]`,
 			);
 			
-			const updateResult = await Message.update(
+			const updateResult = await this.safeMessageUpdate(
 				{
 					toolCalls: StreamingService.sanitizeForDb(mergedToolCalls),
-					toolCallPositions: StreamingService.sanitizeForDb(mergedToolCallPositions),
+					// REMOVED: toolCallPositions - canonicalBlocks is single source of truth
 					status: status,
 					// Only include text if it's not shrinking; textToSave already guarded above
 					text: StreamingService.sanitizeForDb(textToSave),
 					parallelToolsUsed: parallelToolsDetected,
 					parallelToolCount: parallelToolCount,
+					// Persist normalized renderPlan for refresh rehydration
+					renderPlan: (() => {
+						const normalized = this._getNormalizedRenderPlan(stream);
+						return Array.isArray(normalized) ? normalized : [];
+					})(),
 				},
 				{ where: { id: messageId } },
+				'toolCallUpdate'
 			);
 			
 			logger.info(`[STREAM DB UPDATE] Database update completed for ${messageId}. Rows affected: ${updateResult[0]}`);
@@ -3742,11 +3722,38 @@ class StreamingService extends EventEmitter {
 			const wsPayload: any = {
 				status: status,
 				toolCalls: mergedToolCalls,
-				toolCallPositions: mergedToolCallPositions,
+				// REMOVED: toolCallPositions - canonicalBlocks is single source of truth
 				parallelToolsDetected: parallelToolsDetected,
 				parallelToolCount: parallelToolCount,
 				currentIteration: stream?.currentIteration,
+				streamSequence: stream?.sequence ?? 0,
 			};
+			// Attach canonical render plan if available
+			try {
+				const normalized = this._getNormalizedRenderPlan(stream);
+				if (Array.isArray(normalized)) {
+					wsPayload.renderPlan = normalized;
+				}
+			} catch { /* noop */ }
+			// Attach compact mutation info for chat working memory when available
+			try {
+				const t: any = toolCall;
+				const isCompleteEvent = String(t?.status || '').toLowerCase() === 'ready' || String(t?.eventType || '') === 'complete';
+				if (isCompleteEvent && t?.name === 'manage_client_information') {
+					let parsed: any = undefined;
+					try { parsed = typeof t.output === 'string' ? JSON.parse(t.output) : t.output; } catch {}
+					if (parsed && parsed.updatedFields && parsed.updatedValues) {
+						wsPayload.mutation = {
+							type: 'client_field_change',
+							clientId: parsed.updatedValues?.clientId || (stream as any)?.clientId || undefined,
+							fields: parsed.updatedFields,
+							values: parsed.updatedValues,
+							previous: parsed.previousValues || {},
+							ts: Date.now(),
+						};
+					}
+				}
+			} catch { /* noop */ }
 			const lastLen = Number(stream?.metadata?.lastSavedTextLength || 0);
 			if (!lastLen || textToSave.length >= lastLen) {
 				wsPayload.text = textToSave;
@@ -4258,6 +4265,12 @@ class StreamingService extends EventEmitter {
 		const userId = context?.userId || 'unknown';
 		const source = context?.source || 'direct';
 
+		// In-process duplicate prevention on this node
+		if (!this.beginStopRequest(messageId)) {
+			logger.warn(`[@CANCEL] [${requestId}] Duplicate in-process stop request for ${messageId} ignored`);
+			return;
+		}
+
 		// CRITICAL FIX: Signal cancellation to response generator FIRST
 		// This prevents new requests from starting and signals existing ones to stop
 		try {
@@ -4356,7 +4369,8 @@ class StreamingService extends EventEmitter {
 				logger.warn(
 					`[STREAM] [${requestId}] Duplicate stop request detected for message ${messageId} from ${source} (user: ${userId}) after ${duration}ms. Already requested by: ${message.cancellationRequestId}`,
 				);
-				throw new Error(`Stop request already in progress for message ${messageId}`);
+				// Treat as idempotent success
+				return;
 			} else {
 				logger.info(
 					`[STREAM] [${requestId}] No-op: Message ${messageId} already completed with status ${message?.status} after ${duration}ms`,
@@ -4484,6 +4498,7 @@ class StreamingService extends EventEmitter {
 			? currentStream.text
 			: (typeof message.text === 'string' ? message.text : '');
 
+			// CRITICAL FIX: Clear thinking state when cancelling
 			const updateData: any = {
 				status: MessageStatus.CANCELLED,
 				streamComplete: true,
@@ -4492,6 +4507,9 @@ class StreamingService extends EventEmitter {
 				cancelledAt: new Date(),
 				content: preservedContent, // Preserve any accumulated content
 				text: preservedContent, // Ensure both fields are updated
+				// Clear thinking state on cancellation
+				thinkingStatus: 'thinking_complete',
+				thinkingProgress: 100,
 			};
 
 			// RACE CONDITION FIX 6: Atomic status update with proper WHERE conditions
@@ -4581,6 +4599,41 @@ class StreamingService extends EventEmitter {
 
 			// RACE CONDITION FIX 8: Ordered cleanup to prevent resource conflicts
 			try {
+				// CRITICAL FIX: Clear thinking state and emit completion event
+				if (currentStream && (currentStream.thinkingProgress !== undefined || currentStream.thinkingStatus)) {
+					// Clear thinking state in the stream
+					currentStream.thinkingStatus = 'thinking_complete';
+					currentStream.thinkingProgress = 100;
+					this.activeStreams.set(messageId, currentStream);
+					
+					// Clear any OpenAI thinking heartbeat
+					try {
+						const { openaiService } = await import('./ai/openai/OpenAIService');
+						if (openaiService && currentStream.currentRequestId) {
+							const openAIStream = (openaiService as any).activeStreams?.get(currentStream.currentRequestId);
+							if (openAIStream?.thinkingHeartbeat) {
+								clearInterval(openAIStream.thinkingHeartbeat);
+								openAIStream.thinkingHeartbeat = undefined;
+								(openaiService as any).activeStreams?.set(currentStream.currentRequestId, openAIStream);
+								logger.debug(`[STREAM] [${requestId}] Cleared OpenAI thinking heartbeat for request ${currentStream.currentRequestId}`);
+							}
+						}
+					} catch (e) {
+						// Ignore errors clearing heartbeat
+					}
+					
+					// Emit thinking complete event to clear UI indicator
+					websocketService.emitMessageUpdate(chatId, messageId, {
+						thinkingStatus: 'thinking_complete',
+						thinkingProgress: 100,
+						thinkingComplete: true,
+					});
+					
+					logger.debug(
+						`[STREAM] [${requestId}] Cleared thinking state for message ${messageId} on cancellation`,
+					);
+				}
+				
 				// First, signal knowledge completion to prevent deadlocks
 				if (this.knowledgeCompletionResolvers.has(messageId)) {
 					await this.signalKnowledgeCompletion(messageId, false);
@@ -4627,6 +4680,10 @@ class StreamingService extends EventEmitter {
 						cancellationReason: updateData.cancellationReason,
 						cancelledAt: updateData.cancelledAt,
 						preservedContent: preservedContent,
+						// Include thinking complete status in cancellation
+						thinkingStatus: 'thinking_complete',
+						thinkingProgress: 100,
+						thinkingComplete: true,
 						requestId,
 						userId,
 						source,
@@ -4837,6 +4894,8 @@ class StreamingService extends EventEmitter {
 
 			throw error;
 		} finally {
+			// Always clear in-process duplicate guard
+			this.endStopRequest(messageId);
 			// RACE CONDITION FIX 11: Always clean up request tracking atomically
 			// This ensures no matter what happens, we don't leave stale tracking
 			try {
@@ -5203,5 +5262,37 @@ class StreamingService extends EventEmitter {
 // Create a singleton instance
 const streamingService = new StreamingService();
 export default streamingService;
+/**
+ * Append web search results to the in-memory stream and persist to DB and clients.
+ * Safe to call multiple times; merges batches.
+ */
+export async function appendWebSearchResults(
+    messageId: string,
+    chatId: string,
+    batch: WebSearchBatchResult,
+): Promise<void> {
+    try {
+        const stream = streamingService.activeStreams.get(messageId);
+        if (stream) {
+            const current = Array.isArray(stream.webSearchResults) ? stream.webSearchResults : [];
+            const merged = current.concat([batch]);
+            stream.webSearchResults = merged;
+            streamingService.activeStreams.set(messageId, stream);
+        }
+
+        // Persist to DB (non-blocking)
+        Message.update(
+            { webSearchResults: stream?.webSearchResults || [batch] },
+            { where: { id: messageId } },
+        ).catch(() => {});
+
+        // Emit incremental update so UI can render chips immediately
+        try {
+            websocketService.emitMessageUpdate(chatId, messageId, {
+                webSearchResults: stream?.webSearchResults || [batch],
+            });
+        } catch { /* noop */ }
+    } catch { /* noop */ }
+}
 // Provide a named export for the sanitizer so other modules can import without needing the class
 export const sanitizeForDb = StreamingService.sanitizeForDb;

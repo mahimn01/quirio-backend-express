@@ -2138,21 +2138,21 @@ export class ClaudeService {
 			onContentBlock = (contentBlock: any) => {
 				// Track positions for tool use blocks
 				if (contentBlock.type === 'tool_use') {
-					// Store the block index as the position
-					const toolCallWithPosition = {
+					// REMOVED: position conversion - use API ordering directly
+					const toolCallWithIndex = {
 						...contentBlock,
-						position: contentBlock.index, // Use index from Claude as position
+						// REMOVED: position field - canonicalBlocks handles ordering
 					};
 
-					// Keep track of tool calls and their positions
+					// Keep track of tool calls (no position data)
 					this.toolCallsMap.set(
 						contentBlock.id,
-						toolCallWithPosition,
+						toolCallWithIndex,
 					);
 
 					// Notify via callback
 					if (options.onContentBlock) {
-						options.onContentBlock(toolCallWithPosition);
+						options.onContentBlock(toolCallWithIndex);
 					}
 				} else if (options.onContentBlock) {
 					// For non-tool blocks, just pass through
@@ -2162,11 +2162,7 @@ export class ClaudeService {
 
 			// Then update the onToolCall callback:
 			onToolCall = (toolCall: any) => {
-				// Add position information from content blocks if available
-				const storedToolCall = this.toolCallsMap.get(toolCall.id);
-				if (storedToolCall && storedToolCall.position !== undefined) {
-					toolCall.position = storedToolCall.position;
-				}
+				// REMOVED: position assignment - canonicalBlocks handles ordering
 
 				// Track tool iterations and enforce limits
 				try {
@@ -2277,15 +2273,17 @@ export class ClaudeService {
 			if (this.isComplexQueryNeedingMultipleTools(lastMessageContent)) {
 				const parallelToolInstructions = `
   # PARALLEL TOOL USE INSTRUCTIONS
-  When appropriate, you should make multiple tool calls at once to gather information efficiently. Specifically:
+  When appropriate, you may make multiple tool calls at once to gather information efficiently, but avoid excessive parallelization. Specifically:
   
-  1. If a user query requires data from multiple sources, make all necessary tool calls simultaneously in your first response.
-  2. Do not wait for the result of one tool call before deciding to make another related call.
-  3. Generate all the tool calls you need in a single response when they address different aspects of the query.
+  1. If a user query requires data from multiple sources, make the minimum necessary tool calls simultaneously in your first response.
+  2. Do not serialize calls unnecessarily, but also do not exceed the cap or duplicate effort.
+  3. Generate only the tool calls you need in a single response when they address different aspects of the query.
   4. If using retrieve_real_estate_knowledge, create multiple specialized calls rather than one general call.
   5. When analyzing data with multiple components, call tools for each component in parallel.
   
-  Think carefully about what combination of tool calls would most efficiently address the user's needs.`;
+  Think carefully about what combination of tool calls would most efficiently address the user's needs.
+  
+  SOFT CAP: You should remain under the total tool-call cap for this turn.`;
 
 				params.system = `${params.system}\n\n${parallelToolInstructions}`;
 
@@ -3607,7 +3605,8 @@ export class ClaudeService {
 					// Clean up tool iteration tracking for successful request
 					this.cleanupToolIterations(requestId);
 
-					// Call onComplete callback
+					// Call onComplete callback (attach provider request id for iteration tracking)
+					try { (fullMessage as any).streamProviderRequestId = requestId; } catch { /* noop */ }
 					onComplete(fullMessage);
 
 					logger.info(

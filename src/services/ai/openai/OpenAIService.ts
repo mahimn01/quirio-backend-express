@@ -8,6 +8,7 @@ import {
 	ClaudeToolCall,
 } from '../types';
 import { circuitBreakerManager, CIRCUIT_BREAKER_CONFIGS } from '../../circuitBreaker';
+import redisClient from '../../../lib/redisClient';
 
 type AnyTool = any;
 type AnyMessage = any;
@@ -90,6 +91,79 @@ export class OpenAIService {
 			'OPENAI_API',
 			CIRCUIT_BREAKER_CONFIGS.CLAUDE_API, // Reuse sane defaults
 		);
+	}
+
+	// --- Global GPT-5 rate guards (RPM + concurrency) ---
+	private async acquireGpt5RateSlot(model: string, estimatedTokens: number = 0): Promise<() => Promise<void>> {
+		const isGpt5 = typeof model === 'string' && model.toLowerCase().includes('gpt-5');
+		if (!isGpt5) {
+			return async () => { /* noop */ };
+		}
+		const concLimit = parseInt(process.env.OPENAI_GPT5_GLOBAL_CONCURRENCY || '2', 10);
+		const rpmLimit = parseInt(process.env.OPENAI_GPT5_RPM || '90', 10);
+		const tpmLimit = parseInt(process.env.OPENAI_GPT5_TPM || '420000', 10);
+		const enqueueTimeoutMs = parseInt(process.env.OPENAI_GPT5_ENQUEUE_TIMEOUT_MS || '8000', 10);
+		const pollIntervalMs = 150;
+		const start = Date.now();
+
+		const concKey = 'openai:gpt5:active';
+		let reservedConcurrency = false;
+
+		function minuteBucket(ts: number): number { return Math.floor(ts / 60000); }
+
+		while (Date.now() - start < enqueueTimeoutMs) {
+			try {
+				const now = Date.now();
+				const bucketKey = `openai:gpt5:rpm:${minuteBucket(now)}`;
+				const tpmKey = `openai:gpt5:tpm:${minuteBucket(now)}`;
+				const [activeStr, rpmStr, tpmStr] = await Promise.all([
+					redisClient.get(concKey),
+					redisClient.get(bucketKey),
+					redisClient.get(tpmKey),
+				]);
+				const active = activeStr ? parseInt(activeStr, 10) || 0 : 0;
+				const rpm = rpmStr ? parseInt(rpmStr, 10) || 0 : 0;
+				const tpmUsed = tpmStr ? parseInt(tpmStr, 10) || 0 : 0;
+				const est = Math.max(0, Math.floor(estimatedTokens || 0));
+				if (active < concLimit && rpm < rpmLimit && (tpmUsed + est) <= tpmLimit) {
+					await redisClient.incr(concKey);
+					await redisClient.pexpire(concKey, 120000);
+					reservedConcurrency = true;
+					await redisClient.incr(bucketKey);
+					await redisClient.pexpire(bucketKey, 70000);
+					if (est > 0) {
+						try {
+							const cur = (await redisClient.get(tpmKey)) || '0';
+							const next = (parseInt(cur, 10) || 0) + est;
+							await redisClient.set(tpmKey, String(next), 70);
+						} catch { /* noop */ }
+					}
+					return async () => { try { if (reservedConcurrency) await redisClient.decr(concKey); } catch { /* noop */ } };
+				}
+			} catch { /* noop */ }
+			await new Promise((r) => setTimeout(r, pollIntervalMs + Math.floor(Math.random() * 100)));
+		}
+		return async () => { /* noop */ };
+	}
+
+	private estimateTokensForResponsesBody(body: any): number {
+		try {
+			let chars = 0;
+			const add = (s: string) => { if (s) chars += s.length; };
+			const input = (body && (body.input ?? body.messages)) as any;
+			if (typeof input === 'string') add(input);
+			else if (Array.isArray(input)) {
+				for (const m of input) {
+					const c = (m && (m.content ?? m.text)) as any;
+					if (typeof c === 'string') add(c);
+					else if (Array.isArray(c)) for (const p of c) add(typeof p === 'string' ? p : (p?.text || ''));
+					else if (c && typeof c === 'object') add(JSON.stringify(c));
+				}
+			} else if (input && typeof input === 'object') add(JSON.stringify(input));
+			const approxInput = Math.ceil(chars / 4);
+			const maxOut = Number((body && (body.max_output_tokens || body.max_tokens)) || 0) || 0;
+			return Math.max(0, approxInput + maxOut + 200);
+		} catch { return 0; }
 	}
 
 	/**
@@ -177,10 +251,29 @@ export class OpenAIService {
 								out.push({ role: 'user', content: accumulatedUserText.join('\n') });
 								accumulatedUserText = [];
 							}
-							// Then output a tool message
+							// Then output a tool message with the RESULT content
 							const toolCallId = block.tool_use_id || block.tool_call_id || uuidv4();
-							const toolContent = typeof block.content === 'string' ? block.content : JSON.stringify(block.content);
-							out.push({ role: 'tool', tool_call_id: toolCallId, content: toolContent });
+							let toolContentStr: string = '';
+							try {
+								if (typeof (block as any).content === 'string') {
+									toolContentStr = (block as any).content as string;
+								} else if (Array.isArray((block as any).content)) {
+									// If content is an array of text/image blocks, stringify conservatively
+									toolContentStr = (block as any).content
+										.map((c: any) => (c?.type === 'text' ? String(c.text || '') : JSON.stringify(c)))
+										.join('\n');
+								} else if ((block as any).output !== undefined) {
+									// Some upstream builders name it 'output'
+									toolContentStr = typeof (block as any).output === 'string'
+										? (block as any).output
+										: JSON.stringify((block as any).output);
+								} else {
+									toolContentStr = JSON.stringify(block);
+								}
+							} catch {
+								toolContentStr = JSON.stringify(block);
+							}
+							out.push({ role: 'tool', tool_call_id: toolCallId, content: toolContentStr });
 						}
 					}
 					if (accumulatedUserText.length > 0) {
@@ -201,11 +294,27 @@ export class OpenAIService {
 					for (const block of content) {
 						if (block?.type === 'text') {
 							assistantText.push(block.text || '');
-						} else if (block?.type === 'tool_use') {
-							const id = block.id || uuidv4();
-							const name = block.name || 'unknown_tool';
-							const args = JSON.stringify(block.input || {});
-							tool_calls.push({ id, type: 'function', function: { name, arguments: args } });
+						} else if (block?.type === 'tool_use' && role === 'assistant') {
+							// Restore tool_use for assistant so next user tool_result can pair by id
+							try {
+								const id = (block as any).id || (block as any).tool_call_id || uuidv4();
+								const name = (block as any).name || 'unknown_tool';
+								const inputObj = (block as any).input || {};
+								tool_calls.push({ id, type: 'function', function: { name, arguments: inputObj } });
+							} catch {
+								// ignore malformed tool_use
+							}
+						} else if (block?.type === 'tool_result' && role === 'user') {
+							// Provide proper tool_result for user role so pairing works
+							try {
+								const toolUseId = (block as any).tool_use_id || (block as any).tool_call_id || 'unknown';
+								const contentAny = (block as any).content ?? (block as any).output;
+								const contentVal = typeof contentAny === 'string' ? contentAny : JSON.stringify(contentAny);
+								tool_calls.push({ id: toolUseId, type: 'function', function: { name: 'tool_result', arguments: contentVal } });
+							} catch {
+								const txt = JSON.stringify(block);
+								tool_calls.push({ id: 'unknown', type: 'function', function: { name: 'tool_result', arguments: txt } });
+							}
 						}
 					}
 					const base: any = { role: 'assistant' };
@@ -272,10 +381,26 @@ export class OpenAIService {
 
 		try {
 			const openaiTools = this.convertClaudeToolsToOpenAI(params.tools);
-			const openaiMessages = this.convertMessagesClaudeToOpenAI(
+			let openaiMessages = this.convertMessagesClaudeToOpenAI(
 				params.messages,
 				params.system,
 			);
+
+			// ENTERPRISE: Enforce input token/content budget by trimming large history segments
+			try {
+				const maxMsgs = parseInt(process.env.GPT5_MAX_MESSAGES || '40');
+				const maxChars = parseInt(process.env.GPT5_MAX_INPUT_CHARS || '120000');
+				// Keep system + last N most recent messages; approximate char budget cap
+				const sys = openaiMessages.filter((m: any) => m.role === 'system');
+				const nonSys = openaiMessages.filter((m: any) => m.role !== 'system');
+				const trimmed = nonSys.slice(-maxMsgs);
+				let total = JSON.stringify([...sys, ...trimmed]).length;
+				while (total > maxChars && trimmed.length > 1) {
+					trimmed.shift();
+					total = JSON.stringify([...sys, ...trimmed]).length;
+				}
+				openaiMessages = [...sys, ...trimmed];
+			} catch { /* noop */ }
 
 			// Branch streaming implementation by model
 			const model = params.model || process.env.OPENAI_MODEL || 'gpt-5';
@@ -285,8 +410,8 @@ export class OpenAIService {
 			onStart();
 			logger.info(`[OpenAIService] Starting stream (model=${model}, requestId=${requestId})`);
 			
-			// Enhanced thinking tracking for GPT-5 (also when interleaved thinking is requested)
-			const interleavedEnabled = (options as any).enableInterleavedThinking === true;
+			// TEMP: Disable thinking for GPT-5 to simplify streaming until positioning is perfect
+			const interleavedEnabled = false;
             if (isGpt5 && (options.enableExtendedThinking || interleavedEnabled)) {
                 onThinkingProgress({ status: 'thinking_started', progress: 0 });
                 const stream0 = this.activeStreams.get(requestId) || { controller: new AbortController(), requestId, startTime: Date.now(), lastActivity: Date.now() } as any;
@@ -306,10 +431,12 @@ export class OpenAIService {
 				if ((options as any).messageId) {
 					this.messageIdToRequestId.set((options as any).messageId!, requestId);
 				}
-			} catch {}
+			} catch (e) { /* noop */ }
 
 			const toolCallsByIndex = new Map<number, ClaudeToolCall & { rawArgs?: string }>();
 			let textPosition = 0;
+			// Track web search start times per index for duration calculation
+			const webSearchStartTimeByIndex = new Map<number, number>();
 
 			// GPT-5 SPECIFIC FIX: INDEX-BASED CONTENT ORDERING SYSTEM
 			// PROBLEM: GPT-5 streams can send tool calls out of order, causing them to appear
@@ -317,151 +444,195 @@ export class OpenAIService {
 			// SOLUTION: Store all content by index, then emit in sequential order only.
 			// This matches Claude's proven content block system.
 			// CRITICAL: NO direct callbacks from event handlers - only emit through emitReadyContent()!
-			interface IndexedContent {
+            interface IndexedContent {
 				index: number;
-				type: 'text' | 'tool_call';
+				type: 'text' | 'tool_use';
 				content?: string; // For text blocks
 				toolCall?: ClaudeToolCall & { rawArgs?: string }; // For tool blocks
 			}
 			
 			const indexedContent = new Map<number, IndexedContent>(); // All content blocks by index
-			let highestProcessedIndex = -1; // Track what we've emitted so far
 			const completedToolCalls = new Set<string>(); // Track which tool calls we've marked complete
 			const initializedToolCalls = new Set<string>(); // Track which tool calls we've initialized
 			const emittedTextLength = new Map<number, number>(); // Track how much text we've emitted for each index
-
-			// DEBUGGING: Add comprehensive logging
-			logger.info(`[GPT-5 POSITIONING DEBUG] Starting stream with index-based positioning for requestId=${requestId}`);
-
-			/**
-			 * PROPER INDEX-BASED POSITIONING (Like Claude!)
-			 * Uses OpenAI's output_index to determine exact positions
-			 */
-			const calculateTextPositionFromIndex = (targetIndex: number): number => {
-				let textPosition = 0;
-				
-				// Sum up all text content from blocks with lower indexes
-				for (let i = 0; i < targetIndex; i++) {
-					const block = indexedContent.get(i);
-					if (block?.type === 'text' && block.content) {
-						textPosition += block.content.length;
-					}
-				}
-				
-				return textPosition;
+			const canonicalBlocks: any[] = []; // Append-only ordered render plan [{index,type,text|tool}]
+			const ensureCanonicalBlock = (index: number, type: 'text'|'tool_use') => {
+				const exists = canonicalBlocks.find((b) => b.index === index && b.type === type);
+				if (!exists) canonicalBlocks.push({ index, type });
 			};
+
+			// SINGLE SOURCE OF TRUTH: Build canonicalBlocks directly from API ordering
+			logger.info(`[GPT-5 CANONICAL DEBUG] Starting stream with canonicalBlocks for requestId=${requestId}`);
+			// REMOVED: calculateTextPositionFromIndex - canonicalBlocks is single source of truth
 
 			/**
 			 * EMIT CONTENT IN CORRECT INDEX ORDER
 			 * Process and emit any content blocks that are ready
 			 * THIS IS THE ONLY PLACE WHERE CALLBACKS SHOULD BE CALLED!
 			 */
-			const emitReadyContent = () => {
-				// Process content blocks in order starting from where we left off
-				let currentIndex = highestProcessedIndex + 1;
-				const emittedItems: string[] = [];
-				
-				while (indexedContent.has(currentIndex)) {
-					const block = indexedContent.get(currentIndex)!;
-					
-					if (block.type === 'text' && block.content) {
-						// Check how much of this text block we've already emitted
-						const previouslyEmittedLength = emittedTextLength.get(currentIndex) || 0;
-						const newContent = block.content.substring(previouslyEmittedLength);
-						
-						if (newContent.length > 0) {
-							// Emit only the new portion of text
-							const position = calculateTextPositionFromIndex(currentIndex) + previouslyEmittedLength;
-							onChunk(newContent, null, false, position, requestId);
-							emittedTextLength.set(currentIndex, block.content.length);
-							emittedItems.push(`text[${currentIndex}]@pos${position}:"${newContent.substring(0, 30)}${newContent.length > 30 ? '...' : ''}"`);
-						}
-						
-					} else if (block.type === 'tool_call' && block.toolCall) {
-						// Calculate correct position for this tool call
-						const position = calculateTextPositionFromIndex(currentIndex);
-						const toolCallWithPosition = {
-							...block.toolCall,
-							position
-						};
-						
-						// Check if this is the first time we're emitting this tool call
-						if (!initializedToolCalls.has(toolCallWithPosition.id)) {
-							initializedToolCalls.add(toolCallWithPosition.id);
-							// First time seeing this tool call - initialize it
-							onToolCall(toolCallWithPosition);
-							emittedItems.push(`tool_init[${currentIndex}]@pos${position}:${block.toolCall.name}`);
-						}
-						
-						// Always emit updates for streaming arguments
-						onToolCallUpdate(toolCallWithPosition);
-						
-						// Check if tool call is complete and we haven't marked it yet
-						if (toolCallWithPosition.status === 'ready' && !completedToolCalls.has(toolCallWithPosition.id)) {
-							completedToolCalls.add(toolCallWithPosition.id);
-							onToolCallComplete(toolCallWithPosition);
-							emittedItems.push(`tool_complete[${currentIndex}]@pos${position}:${block.toolCall.name}`);
-						}
-					}
-					
-					highestProcessedIndex = currentIndex;
-					currentIndex++;
-				}
-				
-				if (emittedItems.length > 0) {
-					logger.debug(`[GPT-5 POSITIONING DEBUG] Emitted content: ${emittedItems.join(', ')}`);
-				}
-			};
+            const emitReadyContent = () => {
+                // Process content blocks in sorted index order, not assuming contiguous from 0
+                const indices = Array.from(indexedContent.keys()).sort((a, b) => a - b);
+                // Sync canonical blocks to streaming cache BEFORE emitting chunks so WS 'message:chunk' can include renderPlan
+                try {
+                    /* eslint-disable @typescript-eslint/no-var-requires */
+                    /* eslint-disable global-require */
+                    const streamingModule = require('../../streamingService');
+                    const streamingSvc = streamingModule.default || streamingModule;
+                    const msgId = (options as any).messageId;
+                    if (msgId && streamingSvc?.activeStreams?.get) {
+                        const stream: any = streamingSvc.activeStreams.get(msgId) || {};
+                        const existing: any[] = Array.isArray(stream.canonicalBlocks) ? stream.canonicalBlocks : [];
+                        const maxExisting = existing.length > 0 ? Math.max(...existing.map((b: any) => Number(b.index) || 0)) : -1;
+                        const baseByReq = (stream.indexBaseByRequest || {}) as Record<string, number>;
+                        const base = typeof baseByReq[requestId] === 'number' ? baseByReq[requestId] : (maxExisting + 1);
+                        baseByReq[requestId] = base;
+                        const orderedLocal = Array.from(indexedContent.keys()).sort((a,b)=>a-b).map((idx) => {
+                            const b = indexedContent.get(idx)!;
+                            const globalIdx = base + idx;
+                            if (b.type === 'text') return { index: globalIdx, type: 'text', text: b.content || '' };
+                            return { index: globalIdx, type: 'tool_use', tool: toolCallsByIndex.get(idx) };
+                        });
+                        const mergedByIndex = new Map<number, any>(existing.map((b: any) => [Number(b.index) || 0, b]));
+                        for (const b of orderedLocal) mergedByIndex.set(Number(b.index) || 0, b);
+                        stream.canonicalBlocks = Array.from(mergedByIndex.values()).sort((a: any, b: any) => (Number(a.index) || 0) - (Number(b.index) || 0));
+                        stream.indexBaseByRequest = baseByReq;
+                        streamingSvc.activeStreams.set(msgId, stream);
+                    }
+                    /* eslint-enable global-require */
+                    /* eslint-enable @typescript-eslint/no-var-requires */
+                } catch { /* noop */ }
+                const emittedItems: string[] = [];
+                for (const currentIndex of indices) {
+                    const block = indexedContent.get(currentIndex)!;
+                    if (block.type === 'text' && block.content) {
+                        // Emit only the delta since last emission for this index
+                        const previouslyEmittedLength = emittedTextLength.get(currentIndex) || 0;
+                        const newContent = block.content.substring(previouslyEmittedLength);
+                        if (newContent.length > 0) {
+                            // REMOVED: position calculation - canonicalBlocks handles ordering
+                            onChunk(newContent, null, false, currentIndex, requestId); // Use index instead of position
+                            emittedTextLength.set(currentIndex, block.content.length);
+                            emittedItems.push(`text[${currentIndex}]:"${newContent.substring(0, 30)}${newContent.length > 30 ? '...' : ''}"`);
+                        }
+                    } else if (block.type === 'tool_use' && block.toolCall) {
+                        // REMOVED: position calculation - canonicalBlocks handles ordering
+                        const toolCallWithIndex = { ...block.toolCall }; // No position field
+                        if (!initializedToolCalls.has(toolCallWithIndex.id)) {
+                            initializedToolCalls.add(toolCallWithIndex.id);
+                            onToolCall(toolCallWithIndex);
+                            emittedItems.push(`tool_init[${currentIndex}]:${block.toolCall.name}`);
+                        }
+                        // Always send updates so UIs can reflect progress
+                        onToolCallUpdate(toolCallWithIndex);
+                        if (toolCallWithIndex.status === 'ready' && !completedToolCalls.has(toolCallWithIndex.id)) {
+                            completedToolCalls.add(toolCallWithIndex.id);
+                            onToolCallComplete(toolCallWithIndex);
+                            emittedItems.push(`tool_complete[${currentIndex}]:${block.toolCall.name}`);
+                        }
+                    }
+                }
+                if (emittedItems.length > 0) {
+                    logger.debug(`[GPT-5 CANONICAL DEBUG] Emitted content: ${emittedItems.join(', ')}`);
+                }
+                // Sync current canonical blocks to streaming cache for live renderPlan
+                try {
+                    (async () => {
+                        const streamingModule = await import('../../streamingService');
+                        const streamingSvc: any = (streamingModule as any).default || (streamingModule as any);
+                        const msgId = (options as any).messageId;
+                        if (msgId && streamingSvc?.activeStreams?.get) {
+                            const stream: any = streamingSvc.activeStreams.get(msgId);
+                            if (stream) {
+                                // Compute a stable global index base per requestId so subsequent iterations don't overwrite earlier blocks
+                                const existing: any[] = Array.isArray(stream.canonicalBlocks) ? stream.canonicalBlocks : [];
+                                const maxExisting = existing.length > 0 ? Math.max(...existing.map((b: any) => Number(b.index) || 0)) : -1;
+                                const baseByReq = ((stream as any).indexBaseByRequest || {}) as Record<string, number>;
+                                const base = typeof baseByReq[requestId] === 'number' ? baseByReq[requestId] : (maxExisting + 1);
+                                baseByReq[requestId] = base;
+
+                                // Merge current iteration blocks with global indices
+                                const orderedLocal = Array.from(indexedContent.keys()).sort((a,b)=>a-b).map((idx) => {
+                                    const b = indexedContent.get(idx)!;
+                                    const globalIdx = base + idx;
+                                    if (b.type === 'text') return { index: globalIdx, type: 'text', text: b.content || '' };
+                                    return { index: globalIdx, type: 'tool_use', tool: toolCallsByIndex.get(idx) };
+                                });
+                                const mergedByIndex = new Map<number, any>(existing.map((b: any) => [Number(b.index) || 0, b]));
+                                for (const b of orderedLocal) mergedByIndex.set(Number(b.index) || 0, b);
+                                stream.canonicalBlocks = Array.from(mergedByIndex.values()).sort((a: any, b: any) => (Number(a.index) || 0) - (Number(b.index) || 0));
+                                stream.indexBaseByRequest = baseByReq;
+                                streamingSvc.activeStreams.set(msgId, stream);
+                            }
+                        }
+                    })();
+                } catch { /* noop */ }
+            };
 
 			if (isGpt5) {
 				// Responses API streaming for GPT-5
 				const maxOut = (params as any).max_completion_tokens ?? params.max_tokens;
-                // Always enable reasoning for GPT-5; modulate effort dynamically
-                const enableReasoning = true;
+                // Disable reasoning for GPT-5 temporarily
+                const enableReasoning = false;
                 const effort: 'low' | 'medium' | 'high' = (options as any).reasoningEffort || ((options.enableExtendedThinking || (options as any).thinkingBudget) ? 'medium' : 'low');
 				// Build Responses API input from Claude-style messages
 				const responsesInput: any[] = [];
 				for (const m of (params.messages || [])) {
-					const role = m?.role || 'user';
-					// For Responses API, carry forward only user-originated content; top-level 'instructions' carries system prompt
-					if (role !== 'user') continue;
+					const roleRaw = m?.role || 'user';
+					const role = roleRaw === 'system' ? 'system' : (roleRaw === 'assistant' ? 'assistant' : 'user');
+					// Skip system messages here; put system prompt in instructions instead
+					if (role === 'system') continue;
 					const content = m?.content;
 					const parts: any[] = [];
 					if (typeof content === 'string') {
-						if (content.trim()) parts.push({ type: 'input_text', text: content });
-                    } else if (Array.isArray(content)) {
-                        for (const block of content) {
-                            if (block?.type === 'text' && block.text) {
-                                parts.push({ type: 'input_text', text: block.text });
-                            } else if (block?.type === 'image' && block?.source) {
-                                // Images -> input_image
-                                try {
-                                    let url: string | undefined;
-                                    if (block.source.type === 'url' && typeof block.source.url === 'string') {
-                                        url = block.source.url;
-                                    } else if (block.source.type === 'base64' && block.source.data && block.source.media_type) {
-                                        url = `data:${block.source.media_type};base64,${block.source.data}`;
-                                    }
-                                    // OpenAI Responses expects image_url to be a string (HTTPS or data URL)
-                                    if (url) parts.push({ type: 'input_image', image_url: url });
-                                } catch {
-                                    logger.warn('[OpenAIService] Skipped invalid image block in responses input');
-                                }
-                            } else if (block?.type === 'document' && block?.source) {
-                                // Skip PDF/document blocks for OpenAI; extracted text/images are already included.
-                                // This avoids wasting context with non-consumable binary blocks.
-                                // Intentionally no-op here.
-                            } else if (block?.type === 'tool_result') {
-                                const txt = typeof block.content === 'string' ? block.content : JSON.stringify(block.content);
-                                parts.push({ type: 'input_text', text: `Tool result (${block.tool_use_id || 'unknown'}): ${txt}` });
-                            }
-                        }
-                    }
-                    if (parts.length > 0) {
-                        // As a final safety, drop any stray document blocks here too
-                        const sanitized = parts.filter((p: any) => p?.type !== 'input_document' && p?.type !== 'document');
-                        responsesInput.push({ role, content: sanitized });
-                    }
+						if (content.trim()) parts.push({ type: role === 'assistant' ? 'output_text' : 'input_text', text: content });
+					} else if (Array.isArray(content)) {
+						for (const block of content) {
+							if (block?.type === 'text' && block.text) {
+								parts.push({ type: role === 'assistant' ? 'output_text' : 'input_text', text: block.text });
+							} else if (block?.type === 'image' && block?.source && role === 'user') {
+								try {
+									let url: string | undefined;
+									if (block.source.type === 'url' && typeof block.source.url === 'string') {
+										url = block.source.url;
+									} else if (block.source.type === 'base64' && block.source.data && block.source.media_type) {
+										url = `data:${block.source.media_type};base64,${block.source.data}`;
+									}
+									if (url) parts.push({ type: 'input_image', image_url: url });
+								} catch {
+									logger.warn('[OpenAIService] Skipped invalid image block in responses input');
+								}
+							} else if (block?.type === 'document' && block?.source) {
+								// Skip binary document blocks
+							} else if (block?.type === 'tool_use') {
+								// Responses input does not support tool_use parts; omit
+								continue;
+							} else if (block?.type === 'tool_result') {
+								// Map tool_result to supported input_text with clear prefix
+								try {
+									const toolUseId = (block as any).tool_use_id || (block as any).tool_call_id || 'unknown';
+									const contentAny = (block as any).content ?? (block as any).output;
+									const contentVal = typeof contentAny === 'string' ? contentAny : JSON.stringify(contentAny);
+									// Prepend sentinel for NO_RESULTS to encourage plan adaptation
+									let textPayload = `Tool result (${toolUseId}): ${contentVal}`;
+									try {
+										const parsed = JSON.parse(contentVal);
+										if (parsed && parsed.errorType === 'NO_RESULTS') {
+											textPayload = `NO_RESULTS: ${textPayload}`;
+										}
+									} catch { /* not JSON, keep as-is */ }
+									parts.push({ type: role === 'assistant' ? 'output_text' : 'input_text', text: textPayload });
+								} catch {
+									const txt = JSON.stringify(block);
+									parts.push({ type: role === 'assistant' ? 'output_text' : 'input_text', text: `Tool result: ${txt}` });
+								}
+							}
+						}
+					}
+					if (parts.length > 0) {
+						const sanitized = parts.filter((p: any) => p?.type !== 'input_document' && p?.type !== 'document');
+						responsesInput.push({ role, content: sanitized });
+					}
 				}
 
 				// Determine if we can send a simple string input for better streaming
@@ -491,79 +662,114 @@ export class OpenAIService {
 					}
 				} catch { /* noop */ }
                 const responsesBody: any = {
-					model,
+                    model,
                     // Prefer structured input to preserve images; fallback to simple string only if we have no non-text parts
                     input: (() => {
                         const hasNonText = Array.isArray(responsesInput) && responsesInput.some((m: any) => Array.isArray(m?.content) && m.content.some((p: any) => p?.type !== 'input_text'));
                         return hasNonText ? responsesInput : (simpleInputText || responsesInput);
                     })(),
-					tools: this.convertOpenAIToolsToResponsesFormat(openaiTools) as any,
+                    tools: (() => {
+                        const mapped = this.convertOpenAIToolsToResponsesFormat(openaiTools) as any;
+                        const enableWeb = (process.env.OPENAI_WEB_SEARCH_ENABLED || 'true').toLowerCase() !== 'false';
+                        if (enableWeb && isGpt5) {
+                            const webTool: any = { type: 'web_search_preview' };
+                            // Optional search context size (low|medium|high). Default to 'medium' if unspecified.
+                            const ctxRaw = process.env.OPENAI_WEB_SEARCH_CONTEXT;
+                            const ctx = (ctxRaw && ctxRaw.toLowerCase()) || 'medium';
+                            if (ctx === 'low' || ctx === 'medium' || ctx === 'high') webTool.search_context_size = ctx;
+                            // Approximate user location: default to Texas region if unspecified
+                            const country = process.env.OPENAI_WEB_SEARCH_COUNTRY || 'US';
+                            const city = process.env.OPENAI_WEB_SEARCH_CITY || 'Austin';
+                            const region = process.env.OPENAI_WEB_SEARCH_REGION || 'Texas';
+                            webTool.user_location = { type: 'approximate', country, city, region };
+                            return Array.isArray(mapped) ? [...mapped, webTool] : [webTool];
+                        }
+                        return mapped;
+                    })(),
                     reasoning: enableReasoning ? { effort } : undefined,
-					text: { verbosity: 'medium' },
-					instructions: typeof params.system === 'string' ? params.system : undefined,
-					store: false,
-					stream: true,
-				};
-				// Optional: structured outputs if caller requests; map to text.format (json_schema only)
-				if ((params as any).response_format) {
-					try {
-						const rf = (params as any).response_format;
-						responsesBody.text = responsesBody.text || {};
-						if (rf && typeof rf === 'object' && rf.type === 'json_schema') {
-							responsesBody.text.format = rf; // pass through valid json_schema object
-						} else if (typeof rf === 'string' && rf.toLowerCase().includes('json')) {
-							// Map simple 'json' request to permissive json_schema
-							responsesBody.text.format = {
-								type: 'json_schema',
-								json_schema: {
-									name: 'auto_schema',
-									schema: { type: 'object', additionalProperties: true },
-								},
-							};
-						}
-					} catch { /* noop */ }
-				}
-				// Do NOT set text.format by default for plain text; omit unless structured output requested
-				if (typeof maxOut === 'number') responsesBody.max_output_tokens = maxOut;
+                    text: { verbosity: 'medium' },
+                    instructions: typeof params.system === 'string' ? params.system : undefined,
+                    store: false,
+                    stream: true,
+                };
+                // Optional: structured outputs if caller requests; map to text.format (json_schema only)
+                if ((params as any).response_format) {
+                    try {
+                        const rf = (params as any).response_format;
+                        responsesBody.text = responsesBody.text || {};
+                        if (rf && typeof rf === 'object' && rf.type === 'json_schema') {
+                            responsesBody.text.format = rf; // pass through valid json_schema object
+                        } else if (typeof rf === 'string' && rf.toLowerCase().includes('json')) {
+                            // Map simple 'json' request to permissive json_schema
+                            responsesBody.text.format = {
+                                type: 'json_schema',
+                                json_schema: {
+                                    name: 'auto_schema',
+                                    schema: { type: 'object', additionalProperties: true },
+                                },
+                            };
+                        }
+                    } catch { /* noop */ }
+                }
+                // Optionally force web_search tool_choice for consistency/latency
+                try {
+                    const forceWeb = (process.env.OPENAI_WEB_SEARCH_FORCE || 'false').toLowerCase() === 'true';
+                    if (forceWeb && isGpt5) {
+                        (responsesBody as any).tool_choice = { type: 'web_search_preview' } as any;
+                    }
+                } catch { /* noop */ }
+                // Do NOT set text.format by default for plain text; omit unless structured output requested
+                if (typeof maxOut === 'number') responsesBody.max_output_tokens = maxOut;
 
-				const responsesStream = await this.circuitBreaker.execute(async () => {
+				// Acquire global GPT-5 slot (TPM + RPM + concurrency)
+				const releaseSlot = await this.acquireGpt5RateSlot(model, this.estimateTokensForResponsesBody(responsesBody));
+				let responsesStream: any;
+				let lastErr: any;
+				for (let attempt = 0; attempt < 3; attempt++) {
 					try {
-						const streamObj: any = await (this.client as any).responses.stream(responsesBody, { signal: abortController.signal });
-						// Capture response id for cancellation if available
-						try {
-							const rid = streamObj?.response?.id || streamObj?.id || streamObj?.response_id;
-							if (rid) {
-								const current = this.activeStreams.get(requestId) || { controller: abortController, requestId, startTime: Date.now(), lastActivity: Date.now() } as any;
-								current.responseId = rid;
-								this.activeStreams.set(requestId, current);
-								// If a cancellation has already been requested for this message, proactively cancel the response
-								try {
-									const msgId = (options as any).messageId;
-									if (msgId) {
-										const streamingModule = await import('../../streamingService');
-										const streamingSvc = (streamingModule as any).default || (streamingModule as any);
-										const active = streamingSvc?.activeStreams?.get?.(msgId);
-										if (active?.cancelled) {
-											try { await (this.client as any).responses.cancel(rid); } catch {}
-											if (abortController && !abortController.signal.aborted) abortController.abort('cancelled');
-											logger.info(`[OpenAIService] Proactively cancelled response ${rid} due to prior cancellation flag`);
+						responsesStream = await this.circuitBreaker.execute(async () => {
+							const streamObj: any = await (this.client as any).responses.stream(responsesBody, { signal: abortController.signal });
+							// Capture response id for cancellation if available
+							try {
+								const rid = streamObj?.response?.id || streamObj?.id || streamObj?.response_id;
+								if (rid) {
+									const current = this.activeStreams.get(requestId) || { controller: abortController, requestId, startTime: Date.now(), lastActivity: Date.now() } as any;
+									current.responseId = rid;
+									this.activeStreams.set(requestId, current);
+									// If a cancellation has already been requested for this message, proactively cancel the response
+									try {
+										const msgId = (options as any).messageId;
+										if (msgId) {
+											const streamingModule = await import('../../streamingService');
+											const streamingSvc = (streamingModule as any).default || (streamingModule as any);
+											const active = streamingSvc?.activeStreams?.get?.(msgId);
+											if (active?.cancelled) {
+												try { await (this.client as any).responses.cancel(rid); } catch (cancelErr) { /* noop */ }
+												if (abortController && !abortController.signal.aborted) abortController.abort('cancelled');
+												logger.info(`[OpenAIService] Proactively cancelled response ${rid} due to prior cancellation flag`);
+											}
 										}
-									}
-								} catch {}
-							}
-						} catch (e) { /* noop */ }
-						return streamObj;
-					} catch (streamError: any) {
-						// Handle ResponseStream creation errors (including AbortError)
-						if (streamError.name === 'AbortError' || streamError.message?.includes('abort') || streamError.code === 'ABORT_ERR') {
-							logger.info(`[OpenAIService] Stream ${requestId} creation aborted gracefully: ${streamError.message}`);
-							isCancelled = true;
-							// Don't re-throw for abort errors - handle gracefully
-							throw new Error('REQUEST_CANCELLED');
+									} catch (idErr) { /* noop */ }
+								}
+							} catch (e) { /* noop */ }
+							return streamObj;
+						});
+						break; // success
+					} catch (err: any) {
+						lastErr = err;
+						const msg = (err && (err.message || String(err))) || '';
+						if (/rate limit|tpm|rpm|429/i.test(msg)) {
+							const backoff = 600 + attempt * 900 + Math.floor(Math.random() * 400);
+							await new Promise((r) => setTimeout(r, backoff));
+							continue;
 						}
-						throw streamError;
+						throw err;
 					}
-				});
+				}
+				if (!responsesStream) { try { await releaseSlot(); } catch (releaseErr) { /* noop */ } throw lastErr || new Error('Failed to create response stream'); }
+
+				// Ensure release when stream completes/errs
+				const __release = async () => { try { await releaseSlot(); } catch { /* noop */ } };
 
 				let encryptedReasoning: string | undefined;
 				let reasoningSignature: string | undefined;
@@ -642,6 +848,7 @@ export class OpenAIService {
 										content: delta
 									});
 								}
+								ensureCanonicalBlock(outputIndex, 'text');
 								
 								textPosition = fullText.length;
 								if (snapshot) lastTextSnapshot = snapshot;
@@ -677,17 +884,18 @@ export class OpenAIService {
 							
 							// IMPORTANT: Only update the tool call, don't replace the entire block (preserve any existing data)
 							const existingBlock = indexedContent.get(idx);
-							if (existingBlock?.type === 'tool_call') {
+							if (existingBlock?.type === 'tool_use') {
 								// Update existing tool call block
 								existingBlock.toolCall = assembled;
 							} else {
 								// Create new tool call block
 								indexedContent.set(idx, {
 									index: idx,
-									type: 'tool_call',
+									type: 'tool_use',
 									toolCall: assembled
 								});
 							}
+							ensureCanonicalBlock(idx, 'tool_use');
 							
 							// INDEX-BASED POSITIONING: Emit content in proper order (EVENT PATH)
 							emitReadyContent();
@@ -705,12 +913,12 @@ export class OpenAIService {
 								// INDEX-BASED POSITIONING: Update the tool call in the indexed content (EVENT PATH)
 								logger.debug(`[GPT-5 POSITIONING DEBUG] Tool call ${call.name} completed at index ${idx}`);
 								const existingBlock = indexedContent.get(idx);
-								if (existingBlock?.type === 'tool_call') {
+								if (existingBlock?.type === 'tool_use') {
 									existingBlock.toolCall = finalized;
 								} else {
 									indexedContent.set(idx, {
 										index: idx,
-										type: 'tool_call',
+										type: 'tool_use',
 										toolCall: finalized
 									});
 								}
@@ -747,13 +955,74 @@ export class OpenAIService {
 									logger.debug(`[GPT-5 POSITIONING DEBUG] Tool call ${name} added at index ${idx}`);
 									indexedContent.set(idx, {
 										index: idx,
-										type: 'tool_call',
+										type: 'tool_use',
 										toolCall: assembled
 									});
-									
-									// NO DIRECT CALLBACKS! Only emit through emitReadyContent
-									// INDEX-BASED POSITIONING: Emit content in proper order (EVENT PATH)
-									emitReadyContent();
+									ensureCanonicalBlock(idx, 'tool_use');
+								} else if (item?.type === 'web_search_call') {
+									// Synthesize a tool call for OpenAI web search so UI can reflect state
+									const idx = typeof event?.output_index === 'number' ? event.output_index : 0;
+									const id = item?.id || uuidv4();
+									const name = 'openai_web_search';
+									webSearchStartTimeByIndex.set(idx, Date.now());
+									const assembled: any = {
+										id,
+										name,
+										input: {},
+										type: 'tool_use',
+										status: 'in_progress',
+										// REMOVED: position - canonicalBlocks handles ordering
+										sequence: idx,
+										startedAt: new Date(),
+									};
+									toolCallsByIndex.set(idx, assembled);
+									// REMOVED: position calculation - canonicalBlocks handles ordering
+									indexedContent.set(idx, { index: idx, type: 'tool_use', toolCall: assembled });
+									// Emit init/update so UI shows placeholder and footer reflects activity
+									onToolCall(assembled); // No position field
+									onToolCallUpdate(assembled); // No position field
+								}
+							} catch { /* noop */ }
+						};
+
+						const onOutputItemCompleted = async (event: any) => {
+							try {
+								const item = event?.item;
+								if (item?.type === 'web_search_call') {
+									const idx = typeof event?.output_index === 'number' ? event.output_index : 0;
+									const existing = toolCallsByIndex.get(idx) as any;
+									if (existing) {
+										const started = webSearchStartTimeByIndex.get(idx);
+										const ended = Date.now();
+										const finalized: any = {
+											...existing,
+											status: 'ready',
+											startedAt: started ? new Date(started) : undefined,
+											endedAt: new Date(ended),
+											durationMs: started ? (ended - started) : undefined,
+										};
+										// REMOVED: position calculation - canonicalBlocks handles ordering
+										indexedContent.set(idx, { index: idx, type: 'tool_use', toolCall: finalized });
+										onToolCallUpdate(finalized); // No position field
+										onToolCallComplete(finalized); // No position field
+										// NEW: persist partial web search results immediately to message.webSearchResults via streaming service
+										try {
+											const streamingModule = await import('../../streamingService');
+											const streamingSvc = (streamingModule as any).default || (streamingModule as any);
+											const msgId = (options as any).messageId;
+											const chatId = (options as any).chatId;
+											if (streamingSvc && msgId && chatId && Array.isArray((item?.results || []))) {
+												const results = (item.results || []).map((r: any) => ({
+													title: r?.title,
+													url: r?.url,
+													content: r?.content,
+													score: r?.score
+												}));
+												const batch = { queryUsed: item?.query || '', results, timestamp: new Date().toISOString() };
+												try { await (streamingSvc as any).appendWebSearchResults?.(msgId, chatId, batch); } catch (e) { /* noop */ }
+											}
+										} catch { /* noop */ }
+									}
 								}
 							} catch { /* noop */ }
 						};
@@ -865,9 +1134,12 @@ export class OpenAIService {
 						s.on('response.function_call_arguments.done', onFuncDone);
 						s.on('response.content_part.added', onContentPartAdded);
 						s.on('response.output_item.added', onOutputItemAdded);
-						s.on('response.reasoning.delta', onReasoningDelta);
-						s.on('response.reasoning.completed', onReasoningCompleted);
-						s.on('response.reasoning.summary', onReasoningSummary);
+						s.on('response.output_item.completed', onOutputItemCompleted);
+						if (enableReasoning) {
+							s.on('response.reasoning.delta', onReasoningDelta);
+							s.on('response.reasoning.completed', onReasoningCompleted);
+							s.on('response.reasoning.summary', onReasoningSummary);
+						}
 						// Backup: some SDK/event sources may use 'response.text.delta'
 						s.on('response.text.delta', onTextDelta);
 						s.on('response.completed', onCompleted);
@@ -881,7 +1153,72 @@ export class OpenAIService {
 							}
 							safeReject(err instanceof Error ? err : new Error(String(err)));
 						});
-						s.on('end', onCompleted);
+						s.on('end', async () => {
+							try {
+								// Finalize any pending reasoning
+								if (enableReasoning) {
+									onThinkingProgress({ status: 'thinking_complete', progress: 100 });
+								}
+
+								// Emit final onComplete
+								// Assemble Claude-style content blocks from indexed content for downstream extraction
+								const finalContentBlocks: any[] = Array.from(indexedContent.keys())
+									.sort((a, b) => a - b)
+									.map((idx) => {
+										const blk = indexedContent.get(idx)!;
+										if (blk.type === 'text') {
+											return { type: 'text', text: blk.content || '' };
+										}
+										const tc = toolCallsByIndex.get(idx);
+										// Ensure minimal required fields
+										return tc
+											? { type: 'tool_use', id: tc.id, name: tc.name, input: tc.input }
+											: { type: 'tool_use', id: `tool-${idx}`, name: 'unknown_tool', input: {} };
+									});
+
+								onComplete({
+									id: requestId,
+									role: 'assistant',
+									content: finalContentBlocks,
+									stop_reason: 'end',
+									// Provide provider stream request id for iteration tracking
+									streamProviderRequestId: requestId as any,
+								} as any);
+
+								// Attach canonical blocks to streaming service cache for WS renderPlan
+								try {
+									const streamingModule = await import('../../streamingService');
+									const streamingSvc = (streamingModule as any).default || (streamingModule as any);
+									const msgId = (options as any).messageId;
+									if (msgId && streamingSvc?.activeStreams?.get) {
+										const stream: any = streamingSvc.activeStreams.get(msgId);
+										if (stream) {
+											const existing: any[] = Array.isArray((stream as any).canonicalBlocks) ? (stream as any).canonicalBlocks : [];
+											const maxExisting = existing.length > 0 ? Math.max(...existing.map((b: any) => Number(b.index) || 0)) : -1;
+											const baseByReq = ((stream as any).indexBaseByRequest || {}) as Record<string, number>;
+											const base = typeof baseByReq[requestId] === 'number' ? baseByReq[requestId] : (maxExisting + 1);
+											baseByReq[requestId] = base;
+											const orderedLocal = Array.from(indexedContent.keys()).sort((a,b)=>a-b).map((idx) => {
+												const b = indexedContent.get(idx)!;
+												const globalIdx = base + idx;
+												if (b.type === 'text') return { index: globalIdx, type: 'text', text: b.content || '' };
+												return { index: globalIdx, type: 'tool_use', tool: toolCallsByIndex.get(idx) };
+											});
+											const mergedByIndex = new Map<number, any>(existing.map((b: any) => [Number(b.index) || 0, b]));
+											for (const b of orderedLocal) mergedByIndex.set(Number(b.index) || 0, b);
+											(stream as any).canonicalBlocks = Array.from(mergedByIndex.values()).sort((a: any, b: any) => (Number(a.index) || 0) - (Number(b.index) || 0));
+											(stream as any).indexBaseByRequest = baseByReq;
+											streamingSvc.activeStreams.set(msgId, stream);
+										}
+									}
+								} catch { /* noop */ }
+								await __release();
+								resolve();
+							} catch (streamEndErr) {
+								await __release();
+								reject(streamEndErr);
+							}
+						});
 						// Debug: surface unexpected events during integration
 						s.on('event', (evt: any) => {
 							if (evt?.type && !String(evt.type).includes('response.')) {
@@ -923,6 +1260,7 @@ export class OpenAIService {
 										content: delta
 									});
 								}
+								ensureCanonicalBlock(outputIndex, 'text');
 								
 								textPosition = fullText.length;
 								if (snapshot) lastTextSnapshot = snapshot;
@@ -951,20 +1289,21 @@ export class OpenAIService {
 								rawArgs,
 							};
 							toolCallsByIndex.set(idx, assembled);
+							ensureCanonicalBlock(idx, 'tool_use');
 
 							// INDEX-BASED POSITIONING: Store tool call at its proper index (ASYNC ITERATOR PATH)
 							logger.debug(`[GPT-5 POSITIONING DEBUG] ASYNC: Tool call delta ${name} at index ${idx}, args: "${argsDelta.substring(0, 100)}${argsDelta.length > 100 ? '...' : ''}"`);
 							
 							// IMPORTANT: Only update the tool call, don't replace the entire block (preserve any existing data)
 							const existingBlock = indexedContent.get(idx);
-							if (existingBlock?.type === 'tool_call') {
+							if (existingBlock?.type === 'tool_use') {
 								// Update existing tool call block
 								existingBlock.toolCall = assembled;
 							} else {
 								// Create new tool call block
 								indexedContent.set(idx, {
 									index: idx,
-									type: 'tool_call',
+									type: 'tool_use',
 									toolCall: assembled
 								});
 							}
@@ -984,12 +1323,12 @@ export class OpenAIService {
 								// INDEX-BASED POSITIONING: Update the tool call in the indexed content (ASYNC ITERATOR PATH)
 								logger.debug(`[GPT-5 POSITIONING DEBUG] ASYNC: Tool call ${call.name} completed at index ${idx}`);
 								const existingBlock = indexedContent.get(idx);
-								if (existingBlock?.type === 'tool_call') {
+								if (existingBlock?.type === 'tool_use') {
 									existingBlock.toolCall = finalized;
 								} else {
 									indexedContent.set(idx, {
 										index: idx,
-										type: 'tool_call',
+										type: 'tool_use',
 										toolCall: finalized
 									});
 								}
@@ -1020,14 +1359,7 @@ export class OpenAIService {
 										rawArgs: existing?.rawArgs || '',
 									};
 									toolCallsByIndex.set(idx, assembled);
-
-									// INDEX-BASED POSITIONING: Store tool call at its proper index (ASYNC ITERATOR PATH)
-									logger.debug(`[GPT-5 POSITIONING DEBUG] ASYNC: Tool call ${name} added at index ${idx}`);
-									indexedContent.set(idx, {
-										index: idx,
-										type: 'tool_call',
-										toolCall: assembled
-									});
+									ensureCanonicalBlock(idx, 'tool_use');
 								}
 							} catch { /* noop */ }
                     } else if (type === 'response.reasoning.delta') {
@@ -1232,7 +1564,7 @@ export class OpenAIService {
 				};
 				// Update in indexed content, don't emit directly
 				const existingBlock = indexedContent.get(idx);
-				if (existingBlock?.type === 'tool_call') {
+				if (existingBlock?.type === 'tool_use') {
 					existingBlock.toolCall = finalized;
 				}
 			}
@@ -1263,7 +1595,9 @@ export class OpenAIService {
 				role: 'assistant',
 				type: 'message',
 				usage: { input_tokens: 0, output_tokens: 0 },
-			};
+				// Provide provider stream request id for iteration tracking
+				streamProviderRequestId: requestId as any,
+			} as any;
 
 			// Clean up thinking heartbeat on completion
 			const stream = this.activeStreams.get(requestId);
@@ -1300,7 +1634,9 @@ export class OpenAIService {
 					role: 'assistant',
 					type: 'message',
 					usage: { input_tokens: 0, output_tokens: 0 },
-				};
+					// Provide provider stream request id for iteration tracking
+					streamProviderRequestId: requestId as any,
+				} as any;
 				onComplete(finalResponse);
 				return finalResponse;
 			}

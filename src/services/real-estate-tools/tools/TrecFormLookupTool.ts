@@ -115,9 +115,10 @@ export class TrecFormLookupTool {
             console.warn(perfError.message);
           }
 
-          // If no results found, provide helpful suggestions
+          // If no results found, surface structured NO_RESULTS and similar forms
           if (forms.length === 0) {
-            throw RealEstateToolsErrorHandler.createNoResultsError(input.query, 'TrecFormLookupTool');
+            const noResultsErr = RealEstateToolsErrorHandler.createNoResultsError(input.query, 'TrecFormLookupTool');
+            throw noResultsErr;
           }
 
           return {
@@ -131,12 +132,34 @@ export class TrecFormLookupTool {
           const processingTime = Date.now() - startTime;
           
           // Use error handler for comprehensive error handling
-          return await realEstateToolsErrorHandler.handleError(
+          const handled = await realEstateToolsErrorHandler.handleError(
             error instanceof Error ? error : new Error(String(error)),
             'TrecFormLookupTool',
             input,
             processingTime
           );
+
+          // If recovery produced success but zero forms, normalize to NO_RESULTS with suggestions
+          try {
+            if (handled && handled.success === true && Array.isArray(handled.forms) && handled.forms.length === 0) {
+              return {
+                success: false,
+                forms: [],
+                processingTime,
+                source: String(handled.source || 'Recovery'),
+                error: handled.error || 'No results found',
+                errorType: 'NO_RESULTS',
+                suggestions: [
+                  'Try broader search terms',
+                  'Remove prefixes like TREC/TXR/DOC',
+                  'Use webSearch to find the official document',
+                ],
+                similarForms: await this.suggestSimilarForms(input)
+              } as any;
+            }
+          } catch { /* noop normalize errors */ }
+
+          return handled;
         }
       },
       {
@@ -145,6 +168,43 @@ export class TrecFormLookupTool {
         successThreshold: 2
       }
     );
+  }
+
+  /**
+   * Suggest similar forms including DOC-* when exact lookup fails
+   */
+  private async suggestSimilarForms(input: TrecFormLookupInput): Promise<FormResult[]> {
+    try {
+      const q = (input.query || '').toLowerCase().replace(/\b(trec|txr|doc)\s*-?\b/g, '').trim();
+      if (!q) return [];
+      const keywords = Array.from(new Set(q.split(/[^a-z0-9]+/).filter(Boolean)));
+      const candidates = await this.formDatabase.searchAll(q);
+      const docPrefixed = await this.formDatabase.searchAll(`DOC ${q}`);
+      const all = [...(candidates || []), ...(docPrefixed || [])];
+      const unique = new Map<string, any>();
+      for (const it of all) {
+        if (!it) continue;
+        const key = `${it.formNumber}::${it.title}`;
+        if (!unique.has(key)) unique.set(key, it);
+      }
+      const ranked = Array.from(unique.values()).sort((a: any, b: any) => {
+        const at = ((a.title || '').toLowerCase());
+        const bt = ((b.title || '').toLowerCase());
+        const af = ((a.formNumber || '').toLowerCase());
+        const bf = ((b.formNumber || '').toLowerCase());
+        const scoreA = keywords.reduce((s, tok) => s + (at.includes(tok) ? 3 : 0) + (af.includes(tok) ? 4 : 0), 0);
+        const scoreB = keywords.reduce((s, tok) => s + (bt.includes(tok) ? 3 : 0) + (bf.includes(tok) ? 4 : 0), 0);
+        return scoreB - scoreA;
+      });
+      const top = ranked.slice(0, 8);
+      const out: FormResult[] = [];
+      for (const idx of top) {
+        out.push(await this.buildFormResult(idx, { includeChanges: !!input.includeChanges, includeRelated: !!input.includeRelated, query: input.query } as any));
+      }
+      return out;
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -236,10 +296,17 @@ export class TrecFormLookupTool {
 
     // Search for each detected form number
     for (const formNumber of query.formNumbers) {
+      // Check if the requested exact form is superseded
+      const rawRequested = await this.formDatabase.getRawFormByNumber(formNumber);
       const formIndex = await this.formDatabase.findByFormNumber(formNumber);
       
       if (formIndex) {
         const formResult = await this.buildFormResult(formIndex, input);
+        // If redirected due to supersession, prepend a clear note
+        if (rawRequested && rawRequested.supersededBy && rawRequested.supersededBy.toUpperCase() === formIndex.formNumber.toUpperCase()) {
+          const note = `Redirected: ${rawRequested.formNumber} is superseded by ${formIndex.formNumber}. Showing the current form.`;
+          formResult.usageInstructions = `${note}\n${formResult.usageInstructions}`;
+        }
         results.push(formResult);
       }
     }

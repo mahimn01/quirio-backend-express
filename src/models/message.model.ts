@@ -236,7 +236,7 @@ export class Message extends Model {
 	public thinkingCompletedAt?: Date;
 	public thinkingUpdatedAt?: Date;
 	public thinkingTokens?: number;
-	public toolCallPositions?: any[];
+	// public toolCallPositions?: any[]; // removed – canonical renderPlan
 
 	// Home Gathering Fields (JSONB for arrays/objects)
 	public hasHomeGathering?: boolean; // Flag if HG was attempted
@@ -304,7 +304,7 @@ export class Message extends Model {
 			'knowledgeToolResults',
 			'savedHomeIds',
 			'errorContext',
-			'toolCallPositions',
+			// 'toolCallPositions', // removed
 		].forEach((field) => {
 			if (values[field] && typeof values[field] === 'string') {
 				try {
@@ -551,6 +551,14 @@ export function initMessageModel(sequelize: Sequelize): void {
 				set: getJsonSetter('toolResults'),
 				field: 'tool_results',
 			},
+			renderPlan: {
+				type: DataTypes.JSONB,
+				allowNull: true,
+				defaultValue: [],
+				get: getJsonGetter('renderPlan'),
+				set: getJsonSetter('renderPlan'),
+				field: 'render_plan',
+			},
 			uiControls: {
 				type: DataTypes.JSONB,
 				allowNull: true,
@@ -678,13 +686,7 @@ export function initMessageModel(sequelize: Sequelize): void {
 				allowNull: true,
 				field: 'thinking_updated_at',
 			},
-			toolCallPositions: {
-				type: DataTypes.JSONB,
-				defaultValue: [],
-				get: getJsonGetter('toolCallPositions'),
-				set: getJsonSetter('toolCallPositions'),
-				field: 'tool_call_positions',
-			},
+			// toolCallPositions removed – canonical renderPlan provides ordering
 			parallelToolsUsed: {
 				type: DataTypes.BOOLEAN,
 				defaultValue: false,

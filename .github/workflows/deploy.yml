@@ -121,6 +121,12 @@ jobs:
               - op: replace
                 path: /spec/template/spec/containers/0/env/7/valueFrom/secretKeyRef/name # REFRESH_TOKEN_SECRET from Secret
                 value: \${SECRET_NAME}
+              # Ensure app runs in Postgres mode in staging
+              - op: add
+                path: /spec/template/spec/containers/0/env/-
+                value:
+                  name: REAL_ESTATE_DB
+                  value: "postgres"
           - target:
               kind: Ingress
               name: quirio-backend-ingress # Original name before prefix
@@ -262,6 +268,12 @@ jobs:
               - op: replace
                 path: /spec/template/spec/containers/0/env/7/valueFrom/secretKeyRef/name
                 value: \${SECRET_NAME}
+              # Ensure app runs in Postgres mode in production
+              - op: add
+                path: /spec/template/spec/containers/0/env/-
+                value:
+                  name: REAL_ESTATE_DB
+                  value: "postgres"
           - target:
               kind: Ingress
               name: quirio-backend-ingress

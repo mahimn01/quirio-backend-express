@@ -17,6 +17,8 @@ export interface FormIndex {
   documentId: string;          // Reference to source document
   createdAt?: string;
   updatedAt?: string;
+  // Optional: points to the current form number that supersedes this form
+  supersededBy?: string;
 }
 
 export interface FormChange {
@@ -114,6 +116,9 @@ export interface TrecFormLookupOutput {
   processingTime: number;
   source: string;
   error?: string;
+  errorType?: string;        // Optional machine-readable error type (e.g., NO_RESULTS)
+  suggestions?: string[];    // Optional human-readable suggestions on what to try next
+  similarForms?: FormResult[]; // Optional list of similar/related forms (including DOC-*)
   totalCount?: number;        // Total number of forms found (useful for "list all")
   message?: string;           // Additional context message
 }
@@ -186,6 +191,7 @@ export interface LegalRequirementResult {
 // Property Disclosure Tool
 export interface PropertyDisclosureInput {
   propertyAge?: number;
+  propertyYearBuilt?: number; // optional: derive age if provided
   propertyType?: string;
   propertyLocation?: string;
   propertyFeatures?: string[];

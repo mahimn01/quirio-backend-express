@@ -16,6 +16,7 @@ import { RagProcessingQueue } from './ragProcessingQueue.model';
 import { DeedHistory } from './deedHistory.model';
 import { MortgageHistory } from './mortgageHistory.model';
 import { PropertyTaxHistory } from './propertyTaxHistory.model';
+import { MessageEvent, initMessageEventModel } from './messageEvent.model';
 
 const env = process.env.NODE_ENV || 'development';
 console.log('Current NODE_ENV:', env);
@@ -66,6 +67,7 @@ const sequelize = new Sequelize({
 console.log('Initializing Chat and Message models...');
 initChatModel(sequelize);
 initMessageModel(sequelize);
+initMessageEventModel(sequelize);
 
 // Now set up associations (only after both models are initialized)
 console.log('Setting up associations...');
@@ -112,6 +114,7 @@ const db = {
   DeedHistory,
   MortgageHistory,
   PropertyTaxHistory,
+  MessageEvent,
 };
 
 export type DbType = typeof db;

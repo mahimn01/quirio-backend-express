@@ -328,6 +328,76 @@ export const TAVILY_SEARCH_TOOL = {
 };
 
 /**
+ * Batch version of Tavily web search tool
+ * Allows running multiple web searches concurrently within a single tool call
+ */
+export const TAVILY_SEARCH_BATCH_TOOL = {
+    type: 'function' as const,
+    toolType: 'knowledge',
+    function: {
+        name: 'tavily_web_search_batch',
+        description:
+            'Batch web search using Tavily. Run multiple searches concurrently in one call to reduce overhead and improve latency. Provide an array of queries or query objects. Each item may specify search_depth, max_results, include/exclude domains, search_type, and extract_properties. Results are returned per-item with summary counts.',
+        parameters: {
+            type: 'object',
+            properties: {
+                queries: {
+                    type: 'array',
+                    description: 'Array of queries or detailed query configs to execute in parallel (max 20).',
+                    items: {
+                        anyOf: [
+                            { type: 'string', description: 'Plain search query string' },
+                            {
+                                type: 'object',
+                                properties: {
+                                    query: { type: 'string' },
+                                    search_depth: { type: 'string', enum: ['basic', 'advanced'] },
+                                    max_results: { type: 'integer', minimum: 1, maximum: 20 },
+                                    include_domains: { type: 'array', items: { type: 'string' } },
+                                    exclude_domains: { type: 'array', items: { type: 'string' } },
+                                    include_answer: { type: 'boolean' },
+                                    include_raw_content: { type: 'boolean' },
+                                    search_type: { type: 'string', enum: ['search', 'extract', 'structured_extract'] },
+                                    extract_properties: {
+                                        type: 'object',
+                                        additionalProperties: {
+                                            type: 'object',
+                                            properties: {
+                                                description: { type: 'string' },
+                                                type: { type: 'string', enum: ['string', 'number', 'boolean', 'date', 'array'] },
+                                                required: { type: 'boolean' }
+                                            },
+                                            required: ['description']
+                                        }
+                                    }
+                                },
+                                required: ['query']
+                            }
+                        ]
+                    },
+                    minItems: 1,
+                    maxItems: 20
+                },
+                default_options: {
+                    type: 'object',
+                    description: 'Default options applied to all items that do not specify their own values',
+                    properties: {
+                        search_depth: { type: 'string', enum: ['basic', 'advanced'], default: 'basic' },
+                        max_results: { type: 'integer', minimum: 1, maximum: 20, default: 10 },
+                        include_domains: { type: 'array', items: { type: 'string' }, default: [] },
+                        exclude_domains: { type: 'array', items: { type: 'string' }, default: [] },
+                        include_answer: { type: 'boolean', default: true },
+                        include_raw_content: { type: 'boolean', default: false },
+                        search_type: { type: 'string', enum: ['search', 'extract', 'structured_extract'], default: 'search' }
+                    }
+                }
+            },
+            required: ['queries']
+        }
+    }
+};
+
+/**
  * Tool definition for document retrieval
  * Enables the assistant to access and analyze document contents
  */
@@ -978,6 +1048,45 @@ export const CLIENT_INFO_TOOL = {
 };
 
 /**
+ * Batch client management tool
+ * Execute multiple client information operations in a single tool call
+ */
+export const CLIENT_INFO_BATCH_TOOL = {
+    type: 'function' as const,
+    toolType: 'action',
+    function: {
+        name: 'batch_manage_client_information',
+        description:
+            'Batch client operations. Execute multiple client actions in parallel (e.g., update details, add notes, add/remove suggested homes). Each operation mirrors manage_client_information with its own action, clientId, and parameters.',
+        parameters: {
+            type: 'object',
+            properties: {
+                operations: {
+                    type: 'array',
+                    minItems: 1,
+                    maxItems: 50,
+                    description: 'List of client operations to execute (max 50).',
+                    items: {
+                        type: 'object',
+                        required: ['action', 'clientId'],
+                        properties: {
+                            action: CLIENT_INFO_TOOL.function.parameters.properties.action,
+                            clientId: { type: 'string' },
+                            clientData: CLIENT_INFO_TOOL.function.parameters.properties.clientData,
+                            noteData: CLIENT_INFO_TOOL.function.parameters.properties.noteData,
+                            homeId: CLIENT_INFO_TOOL.function.parameters.properties.homeId,
+                            homeIds: CLIENT_INFO_TOOL.function.parameters.properties.homeIds,
+                            buyerPreferences: CLIENT_INFO_TOOL.function.parameters.properties.buyerPreferences,
+                        }
+                    }
+                }
+            },
+            required: ['operations']
+        }
+    }
+};
+
+/**
  * Tool definition for the "think" tool
  * Allows Claude to externalize its reasoning process during complex tasks
  */
@@ -1294,8 +1403,10 @@ export const getAllTools = (toolType?: string) => {
 		TREC_FORM_LOOKUP_TOOL,
 		COMPLIANCE_CHECKER_TOOL,
 		LEGAL_REQUIREMENT_TOOL,
-		PROPERTY_DISCLOSURE_TOOL,
-		TAVILY_SEARCH_TOOL,
+        PROPERTY_DISCLOSURE_TOOL,
+        TAVILY_SEARCH_TOOL,
+        TAVILY_SEARCH_BATCH_TOOL,
+        CLIENT_INFO_BATCH_TOOL,
 		// THINK_TOOL
 	];
 
@@ -1351,7 +1462,7 @@ export const getClientTools = () => [CLIENT_INFO_TOOL];
  * Get Tavily search tool only
  * @returns Array of Tavily search tool definitions
  */
-export const getTavilySearchTools = () => [TAVILY_SEARCH_TOOL];
+export const getTavilySearchTools = () => [TAVILY_SEARCH_TOOL, TAVILY_SEARCH_BATCH_TOOL];
 
 /**
  * Get lightning-fast real estate tools only

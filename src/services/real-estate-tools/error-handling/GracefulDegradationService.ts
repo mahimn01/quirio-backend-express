@@ -191,24 +191,44 @@ export class GracefulDegradationService {
     this.incrementDegradationMetric('form-lookup-fallback');
 
     const queryLower = query.toLowerCase();
+    const normalized = queryLower.replace(/\b(trec|txr|doc)\s*-?\b/g, '').trim();
+    const tokens = Array.from(new Set(normalized.split(/[^a-z0-9]+/).filter(Boolean)));
     const matchingForms = this.fallbackData.commonForms.filter(form => {
-      if (!form.formNumber || !form.title || !form.keywords) return false;
-      
-      return form.formNumber.toLowerCase().includes(queryLower) ||
-             form.title.toLowerCase().includes(queryLower) ||
-             form.keywords.some(keyword => keyword.toLowerCase().includes(queryLower));
+      const formNum = (form.formNumber || '').toLowerCase();
+      const title = (form.title || '').toLowerCase();
+      const keywords = (form.keywords || []).map(k => (k || '').toLowerCase());
+      // Match any token in form number, title, or keywords
+      return tokens.some(tok => formNum.includes(tok) || title.includes(tok) || keywords.some(k => k.includes(tok)));
     });
 
-    return {
-      success: true,
-      forms: matchingForms.map(form => ({
+    const formsMapped = matchingForms.map(form => ({
         formNumber: form.formNumber || 'Unknown',
         title: form.title || 'Unknown Form',
         purpose: form.purpose || 'Purpose not available in fallback data',
         content: form.fullContent || 'Content not available in fallback data',
         usageInstructions: this.generateFallbackUsageInstructions(form),
         relatedForms: form.relatedForms || []
-      })),
+      }));
+
+    if (formsMapped.length === 0) {
+      return {
+        success: false,
+        forms: [],
+        processingTime: 5,
+        source: 'GracefulDegradationService',
+        error: 'No fallback forms matched your query',
+        errorType: 'NO_RESULTS',
+        suggestions: [
+          'Try broader search terms',
+          'Remove prefixes like TREC/TXR/DOC',
+          'Use webSearch to find the official document'
+        ],
+      };
+    }
+
+    return {
+      success: true,
+      forms: formsMapped,
       processingTime: 5, // Fast fallback response
       source: 'GracefulDegradationService',
       error: 'Using fallback data due to primary data unavailability'

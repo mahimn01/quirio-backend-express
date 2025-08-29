@@ -110,45 +110,96 @@ export class DatabaseSchema {
    * Create FTS5 virtual table for fast full-text search over forms and keep it in sync via triggers
    */
   private async createFormIndexFts(): Promise<void> {
-    // Enable FTS5 virtual table
+    // Ensure FTS virtual table exists WITH expected columns. If an older
+    // schema is found (e.g., missing 'keywords'), drop and recreate safely.
+    const requiredColumns = ['form_number', 'title', 'purpose', 'used_for', 'keywords', 'full_content'];
+    let mustRecreate = false;
+    let existingSql: string | null = null;
+    try {
+      const existing = await this.db.all(
+        "SELECT name, sql FROM sqlite_master WHERE type='table' AND name='form_index_fts'"
+      );
+      if (existing && existing.length > 0) {
+        existingSql = existing[0].sql || null;
+        const cols: any[] = await this.db.all(`PRAGMA table_info(form_index_fts);`);
+        const names = cols.map((c: any) => c.name);
+        const missing = requiredColumns.filter((c) => !names.includes(c));
+        if (missing.length > 0) {
+          mustRecreate = true;
+        }
+        // Only enforce tokenizer/prefix if explicitly enabled to avoid clobbering a working minimal FTS setup
+        if (process.env.REAL_ESTATE_FTS_ENFORCE_OPTIONS === '1') {
+          if (existingSql && (!/tokenize=/i.test(existingSql) || !/prefix=/i.test(existingSql))) {
+            mustRecreate = true;
+          }
+        }
+      }
+    } catch {
+      // If PRAGMA fails on a corrupt/invalid table, force recreation
+      mustRecreate = true;
+    }
+
+    if (mustRecreate) {
+      try {
+        // Drop triggers first to avoid referencing a dropped table
+        await this.db.exec(`DROP TRIGGER IF EXISTS form_index_ai;`);
+        await this.db.exec(`DROP TRIGGER IF EXISTS form_index_ad;`);
+        await this.db.exec(`DROP TRIGGER IF EXISTS form_index_au;`);
+        // Drop and recreate the virtual table with the correct columns
+        await this.db.exec(`DROP TABLE IF EXISTS form_index_fts;`);
+      } catch {}
+    }
+
+    // Enable FTS5 virtual table (idempotent)
+    // Use unicode61 tokenizer with diacritics removal and allow domain token chars
+    // Add prefix index for fast prefix searches (2-4 chars)
     const createFts = `
       CREATE VIRTUAL TABLE IF NOT EXISTS form_index_fts USING fts5(
         form_number UNINDEXED,
         title,
         purpose,
+        used_for,
         keywords,
         full_content,
         content='form_index',
-        content_rowid='rowid'
+        content_rowid='rowid',
+        tokenize = 'unicode61 remove_diacritics 2 tokenchars ''._-''',
+        prefix = '2 3 4'
       );
     `;
     await this.db.exec(createFts);
 
     // Seed FTS table if empty
     const seedFts = `
-      INSERT INTO form_index_fts(rowid, form_number, title, purpose, keywords, full_content)
-      SELECT rowid, form_number, title, purpose, COALESCE(keywords, '[]'), COALESCE(full_content, '') FROM form_index
+      INSERT INTO form_index_fts(rowid, form_number, title, purpose, used_for, keywords, full_content)
+      SELECT rowid, form_number, title, purpose, COALESCE(used_for, '[]'), COALESCE(keywords, '[]'), COALESCE(full_content, '') FROM form_index
       WHERE NOT EXISTS (SELECT 1 FROM form_index_fts LIMIT 1);
     `;
     await this.db.exec(seedFts);
 
-    // Triggers to keep FTS in sync
+    // Triggers to keep FTS in sync (always (re)create to ensure they match columns)
     const triggers = [
       `CREATE TRIGGER IF NOT EXISTS form_index_ai AFTER INSERT ON form_index BEGIN
-         INSERT INTO form_index_fts(rowid, form_number, title, purpose, keywords, full_content)
-         VALUES (new.rowid, new.form_number, new.title, new.purpose, COALESCE(new.keywords, '[]'), COALESCE(new.full_content, ''));
+         INSERT INTO form_index_fts(rowid, form_number, title, purpose, used_for, keywords, full_content)
+         VALUES (new.rowid, new.form_number, new.title, new.purpose, COALESCE(new.used_for, '[]'), COALESCE(new.keywords, '[]'), COALESCE(new.full_content, ''));
        END;`,
       `CREATE TRIGGER IF NOT EXISTS form_index_ad AFTER DELETE ON form_index BEGIN
-         INSERT INTO form_index_fts(form_index_fts, rowid, form_number, title, purpose, keywords, full_content)
-         VALUES('delete', old.rowid, old.form_number, old.title, old.purpose, COALESCE(old.keywords, '[]'), COALESCE(old.full_content, ''));
+         INSERT INTO form_index_fts(form_index_fts, rowid, form_number, title, purpose, used_for, keywords, full_content)
+         VALUES('delete', old.rowid, old.form_number, old.title, old.purpose, COALESCE(old.used_for, '[]'), COALESCE(old.keywords, '[]'), COALESCE(old.full_content, ''));
        END;`,
       `CREATE TRIGGER IF NOT EXISTS form_index_au AFTER UPDATE ON form_index BEGIN
-         INSERT INTO form_index_fts(form_index_fts, rowid, form_number, title, purpose, keywords, full_content)
-         VALUES('delete', old.rowid, old.form_number, old.title, old.purpose, COALESCE(old.keywords, '[]'), COALESCE(old.full_content, ''));
-         INSERT INTO form_index_fts(rowid, form_number, title, purpose, keywords, full_content)
-         VALUES (new.rowid, new.form_number, new.title, new.purpose, COALESCE(new.keywords, '[]'), COALESCE(new.full_content, ''));
+         INSERT INTO form_index_fts(form_index_fts, rowid, form_number, title, purpose, used_for, keywords, full_content)
+         VALUES('delete', old.rowid, old.form_number, old.title, old.purpose, COALESCE(old.used_for, '[]'), COALESCE(old.keywords, '[]'), COALESCE(old.full_content, ''));
+         INSERT INTO form_index_fts(rowid, form_number, title, purpose, used_for, keywords, full_content)
+         VALUES (new.rowid, new.form_number, new.title, new.purpose, COALESCE(new.used_for, '[]'), COALESCE(new.keywords, '[]'), COALESCE(new.full_content, ''));
        END;`
     ];
+    try {
+      // Drop first, then recreate, to force alignment
+      await this.db.exec(`DROP TRIGGER IF EXISTS form_index_ai;`);
+      await this.db.exec(`DROP TRIGGER IF EXISTS form_index_ad;`);
+      await this.db.exec(`DROP TRIGGER IF EXISTS form_index_au;`);
+    } catch {}
     for (const trg of triggers) {
       await this.db.exec(trg);
     }

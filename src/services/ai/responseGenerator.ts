@@ -15,6 +15,8 @@ import {
 import { Chat } from '../../models/chat.model';
 import { getActionTools, getAllTools } from './tools/definitions';
 import { claudeService } from './claudeService';
+import { estimateTokensForMessages, getContextWindowTokens, getTriggerPct, getTargetPct } from './tokenUtils';
+import { summarizeConversationHead } from './contextSummarizerService';
 import { openaiService } from './openai/OpenAIService';
 import { ClientDetails } from '../client/types';
 import { IntentClassification } from './intentClassificationService';
@@ -255,6 +257,13 @@ export class responseGeneratorService {
 				homeProperties, // Pass properties to decision logic
 			);
 			let thinkingUsed = shouldUseThinking;
+
+			// HARD DISABLE: Turn off extended thinking for OpenAI GPT-5 implementation
+			// This prevents repeated planning loops and any interleaved reasoning emissions
+			// that could interfere with tool-call placement during streaming.
+			if ((process.env.AI_PROVIDER || 'openai').toLowerCase() === 'openai') {
+				thinkingUsed = false;
+			}
 			let thinkingBudget = 0;
 
 			// *** Determine Initial Phase ***
@@ -295,23 +304,25 @@ export class responseGeneratorService {
             let thinkingContentBuffer = ''; // Initialize buffer
 			let thinkingSignatureBuffer: string | null = null; // Buffer for the signature
 
-            // Force-enable OpenAI reasoning for GPT-5 to surface official reasoning events
-            if (provider === 'openai' && !thinkingUsed) {
-                thinkingUsed = true;
+            // GPT-5 reasoning: enable only when our heuristic says it's useful
+            if (provider === 'openai') {
+                // Do not force-enable; rely on shouldUseExtendedThinking heuristic
             }
 
             if (thinkingUsed) {
-				thinkingBudget = this.calculateOptimalThinkingBudget(
-					userQuery,
-					intentData,
-					gatheredKnowledge,
-					homeProperties, // Pass properties to budget calculation
-				);
-				logger.info(
-					`[${requestId}] Extended thinking enabled with budget: ${thinkingBudget} tokens`,
-				);
-				// DB/WS updates for thinking start are handled within claudeService now
-			}
+                const maxThinking = parseInt(process.env.GPT5_THINKING_MAX_TOKENS || '6000', 10);
+                const computed = this.calculateOptimalThinkingBudget(
+                    userQuery,
+                    intentData,
+                    gatheredKnowledge,
+                    homeProperties, // Pass properties to budget calculation
+                );
+                thinkingBudget = Math.min(maxThinking, computed);
+                logger.info(
+                    `[${requestId}] Extended thinking enabled with budget: ${thinkingBudget} tokens (cap=${maxThinking})`,
+                );
+                // DB/WS updates for thinking start are handled within claudeService now
+            }
 
 			// PHASE 3: Enhance system message with knowledge and thinking guidance
 			const staticSystemPrompt = LIORA_SYSTEM_PROMPT;
@@ -504,6 +515,11 @@ User-docs tools are ONLY for searching your broader document database when you n
 						role: 'system',
 						content: 'Before launching tool calls, briefly acknowledge the request and state a one-sentence plan exactly once; then proceed. Afterwards, avoid repeating prefaces and focus on tool results and a final answer. Format assistant text in Markdown (GFM).'
 					});
+					// Enforce a soft cap on per-iteration tool calls for GPT-5 to avoid storms
+					openaiParams.messages.unshift({
+						role: 'system',
+						content: 'When deciding to use tools, keep each iteration to at most six tool calls. If more are needed, group logically and continue in subsequent iterations rather than launching too many at once.'
+					});
 				}
 			} catch (e) {
 				logger.debug(`[${requestId}] Skipped adding plan-ack hint: ${e instanceof Error ? e.message : String(e)}`);
@@ -532,6 +548,11 @@ User-docs tools are ONLY for searching your broader document database when you n
 			const currentMessagesForTools = [...messages]; // Use a mutable copy for the loop
 			let toolChainIteration = 0;
 			const MAX_TOOL_CHAIN_ITERATIONS = 10; // Keep full functionality for agentic system
+			// Limits can be configured via env if desired; do not force defaults here to allow unlimited per-iteration when unset
+			// (TOOL_CALLS_PER_ITER_LIMIT, TOOL_ITERATION_TIMEOUT_MS)
+			const MAX_TOTAL_TOOL_CALLS: number = Number(process.env.TOTAL_TOOL_CALLS_CAP || '30');
+			const CALLS_PER_ITER_LIMIT: number = Number(process.env.TOOL_CALLS_PER_ITER_LIMIT || '5');
+			let totalToolCallsPlanned: number = 0;
 			let shouldContinueToolChain = true;
 			// Variables moved outside try block for catch block access
 
@@ -562,7 +583,7 @@ User-docs tools are ONLY for searching your broader document database when you n
 					`[${requestId}] Starting tool chain iteration #${toolChainIteration} (max: ${MAX_TOOL_CHAIN_ITERATIONS})`,
 				);
 
-				// Variables to capture results from this specific iteration's stream
+				// Variables to capture results from this iteration's stream
 				let currentIterationText = '';
 				let currentIterationToolCalls: ClaudeToolCall[] = [];
 				let currentIterationError: Error | null = null;
@@ -657,19 +678,20 @@ User-docs tools are ONLY for searching your broader document database when you n
 
 							// --- Pass Iteration Info to handleTextChunk ---
 							// Modify onChunk slightly to always pass the request ID
-							onChunk: (
-								chunk,
-								fullText,
-								isFollowUp,
-								position,
-							) => {
+                            onChunk: (
+                                chunk,
+                                fullText,
+                                isFollowUp,
+                                position,
+                                reqIdFromProvider,
+                            ) => {
 								// Pass the main requestId and the isFollowUp flag correctly
 								streamingCallbacks.onChunk?.(
 									chunk,
 									fullText,
 									toolChainIteration > 1, // isFollowUp is true for iterations > 1
 									position,
-									requestId, // Pass the consistent requestId for the whole process
+                                    reqIdFromProvider || requestId, // ensure request id flows all the way down
 								);
 							},
 
@@ -710,12 +732,13 @@ User-docs tools are ONLY for searching your broader document database when you n
 							},
 
 							messageId: messageId, // Ensure messageId is passed for DB updates within claudeService
-							requestId: finalRequestId, // Pass requestId for stream tracking and cancellation
+							// REMOVED: requestId to allow provider to generate unique stream ids per iteration
+							// requestId: finalRequestId,
 							// Provide chatId to downstream OpenAI streaming for WS thinking chunk emission
 							...(chatId ? { chatId } as any : {}),
 						};
 
-						// Prepare messages, filtering out any invalid ones (e.g., empty content)
+                        // Prepare messages, filtering out any invalid ones (e.g., empty content)
                         let safeMessages = currentMessagesForTools.filter(
 							(m) => {
 								if (!m || typeof m !== 'object') return false;
@@ -753,29 +776,180 @@ User-docs tools are ONLY for searching your broader document database when you n
                             } catch { /* noop */ }
                         }
 
-						// Route to provider-specific streaming (respect top-level provider selection)
+						// Add global tool call cap guidance to system prompt to discourage runaway calls
+						try {
+							if (provider === 'openai') {
+								openaiParams.system = `${staticSystemPrompt}\n\nTOOL USAGE POLICY: You may emit at most ${MAX_TOTAL_TOOL_CALLS} total tool calls across this entire turn. Prefer merging related calls, and stop using tools if the cap is reached.`;
+							} else {
+								apiParams.system = `${staticSystemPrompt}\n\nTOOL USAGE POLICY: You may emit at most ${MAX_TOTAL_TOOL_CALLS} total tool calls across this entire turn. Prefer merging related calls, and stop using tools if the cap is reached.`;
+							}
+                        } catch { /* noop */ }
+						// INSERTED: iteration acknowledgement suppression to avoid repeated plans/prefaces
+						try {
+							const ackPolicy = toolChainIteration > 1
+								? 'ITERATION POLICY: Do not repeat acknowledgements, plans, confirmations, or prefaces. Start directly with actions. If tools are needed, emit tool_use blocks with no extra assistant text; provide assistant text only when presenting results.'
+								: 'ITERATION POLICY: You may include a single brief acknowledgement at the very start, then avoid further prefaces.';
+							if (provider === 'openai') {
+								openaiParams.system = `${openaiParams.system}\n\n${ackPolicy}`;
+							} else {
+								apiParams.system = `${apiParams.system}\n\n${ackPolicy}`;
+							}
+						} catch { /* noop */ }
+
+						let summarizationDidLaunch: boolean = false;
+
+						// ENTERPRISE: Context-limit detection with high-quality summarization
+						try {
+							const providerForCtx = provider === 'openai' ? 'openai' : 'anthropic';
+							const modelName = provider === 'openai' ? (openaiParams.model || process.env.OPENAI_MODEL) : (apiParams.model || process.env.CLAUDE_MODEL);
+							const contextWindow = getContextWindowTokens(providerForCtx as any, String(modelName || ''));
+							const triggerPct = getTriggerPct(); // e.g., 0.85
+							const targetPct = getTargetPct(); // e.g., 0.40
+							const estBefore = estimateTokensForMessages(safeMessages, staticSystemPrompt, (provider === 'openai' ? openaiParams.max_tokens : apiParams.max_tokens) || 0);
+							const triggerThreshold = Math.floor(contextWindow * triggerPct);
+							if (estBefore >= triggerThreshold) {
+								const targetBudget = Math.floor(contextWindow * targetPct);
+								const sysMsgs = safeMessages.filter((m: any) => m.role === 'system');
+								const nonSysMsgs = safeMessages.filter((m: any) => m.role !== 'system');
+
+								// Find head (older) messages to summarize and tail (recent) to keep
+								let headCount = 0;
+								let tailStart = 0;
+								// Heuristic: keep at least the last 12 non-system messages if possible
+								const minTail = Math.min(12, Math.max(4, Math.floor(nonSysMsgs.length * 0.25)));
+								tailStart = Math.max(0, nonSysMsgs.length - minTail);
+								let tail = nonSysMsgs.slice(tailStart);
+								const summaryStub = [{ role: 'system', content: '[Summarizing earlier context…]' }];
+								let candidate = [...sysMsgs, ...summaryStub, ...tail];
+								let est = estimateTokensForMessages(candidate, staticSystemPrompt, (provider === 'openai' ? openaiParams.max_tokens : apiParams.max_tokens) || 0);
+
+								// If still above target, shrink tail further
+								while (est > targetBudget && tail.length > 4) {
+									tail = tail.slice(1); // drop one from the front of tail
+									candidate = [...sysMsgs, ...summaryStub, ...tail];
+									est = estimateTokensForMessages(candidate, staticSystemPrompt, (provider === 'openai' ? openaiParams.max_tokens : apiParams.max_tokens) || 0);
+								}
+
+								// Head messages are those not in tail
+								headCount = nonSysMsgs.length - tail.length;
+								const head = nonSysMsgs.slice(0, headCount);
+
+								// Build high-quality summary for head (safe without top-level await in callback)
+								let summaryText: string = 'Conversation so far summarized.';
+								summarizeConversationHead({
+									chatId: chatId as any,
+									userId: (streamingCallbacks as any)?.userId as any,
+									messagesHead: head,
+									knowledge: gatheredKnowledge,
+									properties: aggregatedProperties as any,
+									currentGoalsHint: undefined,
+									openTasksHint: undefined,
+									targetTokens: Math.max(1200, Math.floor(targetBudget * 0.15)),
+								} as any)
+									.then((summaryRes: any) => {
+										// Notify UI that we are summarizing (better UX)
+										try {
+											if (messageId) {
+												websocketService.emitMessageUpdate(chatId, messageId, {
+													status: 'summarizing',
+													phase: MessagePhase.RESPONSE,
+												});
+											}
+										} catch (emitErr) {
+											logger.warn(`[${requestId}] Failed to emit summarizing status: ${emitErr instanceof Error ? emitErr.message : String(emitErr)}`);
+										}
+										summaryText = String(summaryRes?.summaryText || summaryText);
+										const summaryMessage = {
+											role: 'system',
+											content: `Conversation summary up to this point (lossless, evergreen):\n\n${summaryText}`,
+										} as any;
+										let finalPacked = [...sysMsgs, summaryMessage, ...tail];
+										let finalEst = estimateTokensForMessages(finalPacked, staticSystemPrompt, (provider === 'openai' ? openaiParams.max_tokens : apiParams.max_tokens) || 0);
+										while (finalEst > targetBudget && tail.length > 4) {
+											tail = tail.slice(1);
+											finalPacked = [...sysMsgs, summaryMessage, ...tail];
+											finalEst = estimateTokensForMessages(finalPacked, staticSystemPrompt, (provider === 'openai' ? openaiParams.max_tokens : apiParams.max_tokens) || 0);
+										}
+										safeMessages = finalPacked;
+										if (chatId) {
+											return Chat.update({ summary: summaryText.substring(0, 5000) }, { where: { id: chatId } });
+										}
+									})
+									.catch((summErr: any) => {
+										logger.warn(`[${requestId}] Summarizer failed, using fallback: ${summErr instanceof Error ? summErr.message : String(summErr)}`);
+									})
+									.finally(() => {
+										logger.info(`[${requestId}] Context summarization applied: pre=${estBefore}/${contextWindow} -> target<=${targetBudget}. Messages collapsed: head=${head.length}, tail_kept=${tail.length}`);
 						const exec = provider === 'openai'
 							? () => openaiService.streamMessage({ ...openaiParams, messages: safeMessages }, { ...iterationStreamingOptions, threadId })
 							: () => claudeService.streamMessage({ ...apiParams, messages: safeMessages, system: staticSystemPrompt }, iterationStreamingOptions);
+										summarizationDidLaunch = true;
+										exec().catch((streamError) => {
+											// Handle cancellation gracefully during stream initiation
+											if (streamError?.message === 'REQUEST_CANCELLED' || streamError?.name === 'AbortError' || streamError?.message?.includes('abort') || this.isRequestCancelled(finalRequestId)) {
+												logger.info(
+													`[${requestId}] Stream initiation cancelled gracefully for Iteration #${toolChainIteration}: ${streamError?.message || 'cancelled'}`,
+												);
+												currentIterationError = new Error('REQUEST_CANCELLED');
+												resolve(); // Resolve instead of reject for graceful cancellation
+												return;
+											}
+											
+											// Catch errors initiating the stream itself
+											logger.error(
+												`[${requestId}] Error calling streamMessage: ${streamError}`,
+											);
+											currentIterationError = streamError;
+											reject(streamError); // Reject the promise if stream initiation fails
+										});
+									});
 
-						exec().catch((streamError) => {
-							// Handle cancellation gracefully during stream initiation
-							if (streamError?.message === 'REQUEST_CANCELLED' || streamError?.name === 'AbortError' || streamError?.message?.includes('abort') || this.isRequestCancelled(finalRequestId)) {
-								logger.info(
-									`[${requestId}] Stream initiation cancelled gracefully for Iteration #${toolChainIteration}: ${streamError?.message || 'cancelled'}`,
-								);
-								currentIterationError = new Error('REQUEST_CANCELLED');
-								resolve(); // Resolve instead of reject for graceful cancellation
-								return;
+								// Persist summary to Chat.summary (optional)
+								if (chatId) {
+									Chat.update({ summary: summaryText.substring(0, 5000) }, { where: { id: chatId } })
+										.catch((persistErr: any) => {
+											logger.warn(`[${requestId}] Failed to persist chat summary: ${persistErr instanceof Error ? persistErr.message : String(persistErr)}`);
+										});
+								}
+
+								logger.info(`[${requestId}] Context summarization applied: pre=${estBefore}/${contextWindow} -> target<=${targetBudget}. Messages collapsed: head=${head.length}, tail_kept=${tail.length}`);
 							}
-							
-							// Catch errors initiating the stream itself
-							logger.error(
-								`[${requestId}] Error calling streamMessage: ${streamError}`,
-							);
-							currentIterationError = streamError;
-							reject(streamError); // Reject the promise if stream initiation fails
-						});
+						} catch (ctxErr) {
+							logger.warn(`[${requestId}] Context summarization skipped due to error: ${ctxErr instanceof Error ? ctxErr.message : String(ctxErr)}`);
+						}
+
+						// Route to provider-specific streaming if summarization did not launch it
+						if (typeof (global as any) !== 'undefined') {
+							// no-op to satisfy type system in mixed environments
+						}
+						try {
+							// Only launch stream here if summarization path did not already do it
+							if (!summarizationDidLaunch) {
+								const exec = provider === 'openai'
+									? () => openaiService.streamMessage({ ...openaiParams, messages: safeMessages }, { ...iterationStreamingOptions, threadId })
+									: () => claudeService.streamMessage({ ...apiParams, messages: safeMessages, system: staticSystemPrompt }, iterationStreamingOptions);
+								exec().catch((streamError) => {
+									// Handle cancellation gracefully during stream initiation
+									if (streamError?.message === 'REQUEST_CANCELLED' || streamError?.name === 'AbortError' || streamError?.message?.includes('abort') || this.isRequestCancelled(finalRequestId)) {
+										logger.info(
+											`[${requestId}] Stream initiation cancelled gracefully for Iteration #${toolChainIteration}: ${streamError?.message || 'cancelled'}`,
+										);
+										currentIterationError = new Error('REQUEST_CANCELLED');
+										resolve(); // Resolve instead of reject for graceful cancellation
+										return;
+									}
+									
+									// Catch errors initiating the stream itself
+									logger.error(
+										`[${requestId}] Error calling streamMessage: ${streamError}`,
+									);
+									currentIterationError = streamError;
+									reject(streamError); // Reject the promise if stream initiation fails
+								});
+							}
+						} catch (e) {
+							logger.warn(`[${requestId}] Failed to launch stream after summarization check: ${e instanceof Error ? e.message : String(e)}`);
+						}
 					},
 				);
 
@@ -796,7 +970,17 @@ User-docs tools are ONLY for searching your broader document database when you n
 				}
 
 				// Update the latest known text response
-				lastResponseText = currentIterationText;
+				if (currentIterationText && currentIterationText.trim()) {
+					const normalizedIterText = currentIterationText.trim();
+					// Heuristic: ignore short acknowledgements/plans that cause repetition across iterations
+					const isBoilerplate = /^(understood|got it|okay|sure|noted)[.!\s]*$/i.test(normalizedIterText)
+						|| /^i(?:'|'?)ll\s+(update|verify|check|handle)/i.test(normalizedIterText)
+						|| /^plan:/i.test(normalizedIterText)
+						|| /^(ack|acknowledged)[.!\s]*$/i.test(normalizedIterText);
+					if (!isBoilerplate) {
+						lastResponseText = normalizedIterText;
+					}
+				}
 
 				// Check cancellation again before handling tool calls
 				if (this.isRequestCancelled(finalRequestId)) {
@@ -810,11 +994,21 @@ User-docs tools are ONLY for searching your broader document database when you n
 						`[${requestId}] Processing ${currentIterationToolCalls.length} tool calls from iteration ${toolChainIteration}`,
 					);
 					// Hard-cap tool calls per iteration to avoid runaway loops
-					const MAX_CALLS_PER_ITER = 6;
-					if (currentIterationToolCalls.length > MAX_CALLS_PER_ITER) {
-						logger.warn(`[${requestId}] Trimming tool calls from ${currentIterationToolCalls.length} to ${MAX_CALLS_PER_ITER} to avoid overload.`);
-						currentIterationToolCalls = currentIterationToolCalls.slice(0, MAX_CALLS_PER_ITER);
+					if (currentIterationToolCalls.length > CALLS_PER_ITER_LIMIT) {
+						logger.warn(`[${requestId}] Trimming tool calls from ${currentIterationToolCalls.length} to ${CALLS_PER_ITER_LIMIT} to avoid overload.`);
+						currentIterationToolCalls = currentIterationToolCalls.slice(0, CALLS_PER_ITER_LIMIT);
 					}
+					// Enforce global per-message cap across all iterations
+					const remainingAllowance = Math.max(0, MAX_TOTAL_TOOL_CALLS - totalToolCallsPlanned);
+					if (currentIterationToolCalls.length > remainingAllowance) {
+						logger.warn(`[${requestId}] Global tool-call cap in effect. Trimming this iteration's tool calls to allowance ${remainingAllowance}/${MAX_TOTAL_TOOL_CALLS}.`);
+						currentIterationToolCalls = currentIterationToolCalls.slice(0, remainingAllowance);
+					}
+					totalToolCallsPlanned += currentIterationToolCalls.length;
+					if (totalToolCallsPlanned >= MAX_TOTAL_TOOL_CALLS) {
+						logger.warn(`[${requestId}] Reached total tool-call cap (${MAX_TOTAL_TOOL_CALLS}). Will instruct model to finalize without more tools.`);
+					}
+
 					// Guard: if we have already done several iterations and no assistant text produced, force a final answer attempt
 					if (toolChainIteration >= 3 && (!lastResponseText || lastResponseText.trim().length === 0)) {
 						logger.warn(`[${requestId}] Multiple tool iterations without answer. Instructing model to synthesize an answer from gathered results.`);
@@ -866,6 +1060,11 @@ User-docs tools are ONLY for searching your broader document database when you n
 					allToolResults.push(...toolResults);
 					if (uiControlCommands?.length)
 						finalUiControlCommands = uiControlCommands;
+					
+					// If we hit the cap, avoid continuing the chain
+					if (totalToolCallsPlanned >= MAX_TOTAL_TOOL_CALLS) {
+						shouldContinueToolChain = false;
+					}
 
 					// Dynamic tool gating feedback: track tools that produced no content/results
 						try {
@@ -1018,7 +1217,10 @@ User-docs tools are ONLY for searching your broader document database when you n
 						});
 					}
 					// Add the tool *use* blocks, not the results
+					const _seenToolUseIds = new Set<string>();
 					currentIterationToolCalls.forEach((tc) => {
+						if (_seenToolUseIds.has(tc.id)) return;
+						_seenToolUseIds.add(tc.id);
 						assistantMessageContent.push({
 							type: 'tool_use',
 							id: tc.id,
@@ -1308,7 +1510,45 @@ User-docs tools are ONLY for searching your broader document database when you n
 				logger.info(
 					`[${requestId}] Finalizing stream state for message ${messageId}`,
 				);
-				await streamingService.completeStream(
+				// If the message was cancelled mid-flight, skip finalization to preserve CANCELLED status
+				const latest = await MessageModel.findByPk(messageId, { attributes: ['status'] });
+				if (latest?.status === MessageStatus.CANCELLED) {
+					logger.info(`[${requestId}] Skipping completeStream for ${messageId} (already CANCELLED)`);
+				} else {
+					// Merge OpenAI web search citations extracted from final text
+					try {
+						const isOpenAI = provider === 'openai';
+						const modelName = (openaiParams as any)?.model || process.env.OPENAI_MODEL || '';
+						const isGpt5 = /^gpt-5/i.test(String(modelName));
+						const webEnabled = (process.env.OPENAI_WEB_SEARCH_ENABLED || 'true').toLowerCase() !== 'false';
+						const text = String(lastResponseText || '');
+						if (isOpenAI && isGpt5 && webEnabled && text.trim().length > 0) {
+							const existing = new Set<string>();
+							try {
+								for (const ws of aggregatedWebSearches) {
+									(ws?.results || []).forEach((r) => r?.url && existing.add(String(r.url)));
+								}
+							} catch (e) { /* noop */ }
+							const urlRegex = /https?:\/\/[\w.-]+(?:\/[\w\-._~:/?#[\]@!$&'()*+,;=%]*)?/gi;
+							const found = Array.from(new Set((text.match(urlRegex) || []).map((u) => u.trim())));
+							const newUrls = found.filter((u) => !existing.has(u));
+							if (newUrls.length > 0) {
+								const items = newUrls.slice(0, 20).map((u) => ({
+									url: u,
+									title: (() => { try { return new URL(u).hostname; } catch (e) { return u; } })(),
+									content: undefined,
+								}));
+								aggregatedWebSearches.push({
+									queryUsed: 'OpenAI Web Search (citations)',
+									answer: undefined,
+									results: items,
+									timestamp: new Date().toISOString(),
+								});
+							}
+						}
+					} catch (e) { /* noop */ }
+
+					await streamingService.completeStream(
 					messageId,
 					chatId,
 					lastResponseText, // Pass the final text from the last iteration
@@ -1320,7 +1560,8 @@ User-docs tools are ONLY for searching your broader document database when you n
 					// *** Pass aggregated structured data ***
 					aggregatedProperties,
 					aggregatedWebSearches,
-				);
+					);
+				}
 			} else {
 				// Handle case where no messageId was provided (e.g., direct API call without DB persistence)
 				logger.warn(

@@ -38,7 +38,9 @@
     "backfill:system-doc-refs": "ts-node src/scripts/backfillSystemDocReferences.ts",
     "backfill:system-doc-refs:prod": "NODE_ENV=production ts-node src/scripts/backfillSystemDocReferences.ts",
     "backfill:system-doc-refs:js": "NODE_ENV=production node dist/scripts/backfillSystemDocReferences.js",
-    "llamaparse:smoke": "ts-node src/scripts/llamaparseSmokeTest.ts"
+    "llamaparse:smoke": "ts-node src/scripts/llamaparseSmokeTest.ts",
+    "retools:samples": "ts-node src/services/real-estate-tools/scripts/runSampleQueries.ts",
+    "reseed-fts": "ts-node src/services/real-estate-tools/scripts/reseedFts.ts"
   },
   "author": "Santosh Shinde",
   "license": "Apache-2.0",

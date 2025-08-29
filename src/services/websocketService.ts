@@ -18,7 +18,7 @@ import {
 	MessageStatus,
 	KnowledgeSource,
 } from '../models/message.model';
-import { ClaudeToolCall, ToolCallPosition, ThinkingProgress } from './ai/types';
+import { ClaudeToolCall, ThinkingProgress } from './ai/types';
 import { 
 	WebSocketErrorManager, 
 	webSocketErrorManager,
@@ -132,6 +132,20 @@ class WebSocketService {
 		processedFiles: string[];
 		startTime?: number;
 	}>();
+
+	// Snapshot caches for late-join streaming recovery
+	private messageSnapshots = new Map<string, {
+		chatId: string;
+		text: string;
+		sequence: number;
+		status?: string;
+		phase?: string;
+		toolCalls?: any[];
+		toolCallPositions?: any[];
+		timestamp: number;
+	}>();
+
+	private chatActiveMessages = new Map<string, Set<string>>();
 
 	// Enhanced tracking for tool positions
 	private messageToolPositions: MessageToolPositions = {};
@@ -291,6 +305,24 @@ class WebSocketService {
 				logger.debug(
 					`[SOCKET] Room tracking updated: chat ${chatId} now has ${this.chatRooms.get(chatId)?.size || 0} connected sockets`,
 				);
+
+				// Snapshot-on-join: emit latest streaming state for active messages in this chat (if any)
+				try {
+					for (const [msgId, snap] of this.messageSnapshots.entries()) {
+						if (snap.chatId !== chatId) continue;
+						this.io?.to(`chat:${chatId}`).emit('message:update', {
+							chatId,
+							messageId: msgId,
+							status: snap.status || 'streaming',
+							phase: snap.phase || 'response',
+							text: snap.text,
+							sequence: snap.sequence,
+							toolCalls: snap.toolCalls,
+							toolCallPositions: snap.toolCallPositions,
+							timestamp: Date.now(),
+						});
+					}
+				} catch { /* noop */ }
 			});
 
 			// Handle leaving chat rooms
@@ -309,53 +341,15 @@ class WebSocketService {
 				);
 			});
 
-			// Add new handler for knowledge visualization toggle
-			socket.on(
-				'toggle:knowledge_view',
-				(data: { messageId: string; visible: boolean }) => {
-					logger.info(
-						`[SOCKET] User ${userId} toggled knowledge view for message ${data.messageId} to ${data.visible ? 'visible' : 'hidden'}`,
-					);
+			// No-op knowledge toggle in simplified protocol
+			socket.on('toggle:knowledge_view', (_data: any) => {
+				logger.debug(`[SOCKET] toggle:knowledge_view ignored in simplified protocol (user ${userId})`);
+			});
 
-					// Optionally broadcast to all users in this chat if needed
-					const messageIdParts = data.messageId.split('-');
-					if (messageIdParts.length > 0) {
-						const chatId = messageIdParts[0];
-						this.io
-							?.to(`chat:${chatId}`)
-							.emit('knowledge:view_toggled', {
-								messageId: data.messageId,
-								visible: data.visible,
-								userId: userId, // Include who triggered it
-								timestamp: Date.now(),
-							});
-					}
-				},
-			);
-
-			// Add new handler for thinking visualization toggle
-			socket.on(
-				'toggle:thinking_view',
-				(data: { messageId: string; visible: boolean }) => {
-					logger.info(
-						`[SOCKET] User ${userId} toggled thinking view for message ${data.messageId} to ${data.visible ? 'visible' : 'hidden'}`,
-					);
-
-					// Optionally broadcast to all users in this chat if needed
-					const messageIdParts = data.messageId.split('-');
-					if (messageIdParts.length > 0) {
-						const chatId = messageIdParts[0];
-						this.io
-							?.to(`chat:${chatId}`)
-							.emit('thinking:view_toggled', {
-								messageId: data.messageId,
-								visible: data.visible,
-								userId: userId, // Include who triggered it
-								timestamp: Date.now(),
-							});
-					}
-				},
-			);
+			// No-op thinking toggle in simplified protocol
+			socket.on('toggle:thinking_view', (_data: any) => {
+				logger.debug(`[SOCKET] toggle:thinking_view ignored in simplified protocol (user ${userId})`);
+			});
 
 			// Handle stop message requests
 			socket.on('stop:message', async (data: { messageId: string; chatId: string }) => {
@@ -450,22 +444,16 @@ class WebSocketService {
 						return;
 					}
 
-					// Enhanced validation: Check for duplicate stop requests
-					const { default: streamingService } = await import('./streamingService');
-					if (streamingService.isDuplicateStopRequest && streamingService.isDuplicateStopRequest(data.messageId)) {
-						logger.warn(
-							`[SOCKET] [${requestId}] Duplicate stop request detected for message ${data.messageId} from user ${userId}`,
-						);
-						socket.emit('message:error', {
-							messageId: data.messageId,
-							chatId: data.chatId,
-							error: 'Stop request already in progress',
-							type: 'duplicate_request',
-							timestamp: Date.now(),
-							requestId,
-						});
-						return;
-					}
+                    // Enhanced validation: Check for duplicate stop requests (treat as idempotent success)
+                    const { default: streamingService } = await import('./streamingService');
+                    if (streamingService.isDuplicateStopRequest && streamingService.isDuplicateStopRequest(data.messageId)) {
+                        logger.warn(
+                            `[SOCKET] [${requestId}] Duplicate stop request detected for message ${data.messageId} from user ${userId} — treating as idempotent no-op`,
+                        );
+                        // Re-emit cancelling state so UI remains consistent
+                        this.emitCancellationStart(data.chatId, data.messageId, userId);
+                        return;
+                    }
 
 					// Emit immediate feedback to indicate cancellation is starting
 					this.emitCancellationStart(data.chatId, data.messageId, userId);
@@ -1085,6 +1073,19 @@ class WebSocketService {
 			`[SOCKET] Emitting message:cancelled for message ${messageId} in chat ${chatId} (method: ${method})`,
 		);
 
+		// CRITICAL FIX: Also emit thinking_complete event if thinking was in progress
+		if (additionalData?.thinkingStatus === 'thinking_complete' || additionalData?.thinkingComplete) {
+			this.emitToChat(chatId, 'message:thinking_complete', {
+				messageId,
+				chatId,
+				thinkingProgress: 100,
+				thinkingStatus: 'thinking_complete',
+				thinkingComplete: true,
+				timestamp: Date.now(),
+			});
+			logger.debug(`[SOCKET] Emitted thinking_complete event for cancelled message ${messageId}`);
+		}
+
 		this.emitToChat(chatId, 'message:cancelled', payload);
 	}
 
@@ -1210,6 +1211,7 @@ class WebSocketService {
 		};
 
 		logger.debug(`[SOCKET] Tracking initialized for message ${messageId}`);
+		// Ensure chatActiveMessages maps message to its chat on first update via emit calls
 	}
 
 	/**
@@ -1309,6 +1311,16 @@ class WebSocketService {
 		// Add more contextual information
 		const enhancedUpdate = {
 			...update,
+			// Guard: do not allow blank text to overwrite non-empty snapshot during streaming
+			text: (() => {
+				try {
+					const incoming = typeof update.text === 'string' ? update.text : undefined;
+					const snap = this.messageSnapshots.get(messageId);
+					if (incoming === undefined) return update.text;
+					if (!snap || !snap.text) return incoming;
+					return incoming.length >= snap.text.length ? incoming : snap.text;
+				} catch { return update.text; }
+			})(),
 			// Reflect current readingAttachments state if provided
 			readingAttachments:
 				typeof update.readingAttachments === 'boolean'
@@ -1347,204 +1359,52 @@ class WebSocketService {
 				false,
 		};
 
-		// Enhanced knowledge phase information
-		if (
-			isKnowledgePhase ||
-			update.knowledgePhase === true ||
-			enhancedUpdate.hasKnowledge
-		) {
-			// Ensure all knowledge data is included in the event
-			const knowledgeUpdate = {
-				chatId,
-				messageId,
-				phase: enhancedUpdate.phase || 'knowledge',
-				progress: enhancedUpdate.knowledgeProgress || 0,
-				summary:
-					enhancedUpdate.knowledgeSummary ||
-					'Gathering information...',
-				// Include both new sources and all existing sources
-				sources: enhancedUpdate.newKnowledgeSources || [],
-				allKnowledgeSources: enhancedUpdate.knowledgeSources || [],
-				// Include full gathered knowledge if available
-				gatheredKnowledge: enhancedUpdate.gatheredKnowledge || '',
-				toolResults: enhancedUpdate.knowledgeToolResults || [],
-				knowledgeContext: enhancedUpdate.knowledgeContext || {
-					isGathering: enhancedUpdate.knowledgeProgress < 100,
-					progress: enhancedUpdate.knowledgeProgress || 0,
-					phase: enhancedUpdate.phase || 'knowledge',
-					sourceCount: (enhancedUpdate.knowledgeSources || []).length,
-					displaySummary:
-						enhancedUpdate.knowledgeSummary ||
-						'Gathering information...',
-				},
-				status: enhancedUpdate.status,
-				timestamp: Date.now(),
-				// Additional flags for the frontend to properly process
-				knowledgePhase: true,
-				isComplete: enhancedUpdate.knowledgeProgress === 100,
-				visibleInDropdown: true, // Flag to ensure it's displayed in dropdown
-				hasKnowledge: enhancedUpdate.hasKnowledge,
-			};
-
-			// Send a specialized knowledge update event - this ensures knowledge appears in dropdown
-			this.io
-				.to(`chat:${chatId}`)
-				.emit('message:knowledge_update', knowledgeUpdate);
-
-			// For knowledge complete events, send a specific completion event
-			if (knowledgeUpdate.isComplete) {
-				this.io
-					.to(`chat:${chatId}`)
-					.emit('message:knowledge_complete', {
-						chatId,
-						messageId,
-						summary: knowledgeUpdate.summary,
-						sourceCount: knowledgeUpdate.allKnowledgeSources.length,
-						timestamp: Date.now(),
-						hasKnowledge: true,
-					});
-			}
-
-			logger.debug(
-				`[SOCKET] Sent knowledge-specific update event with ${knowledgeUpdate.sources.length} sources, ` +
-					`progress: ${knowledgeUpdate.progress}%, summary: "${knowledgeUpdate.summary?.substring(0, 50) || 'N/A'}..."`,
-			);
-		}
-
-		// Enhanced thinking phase information
-		if (isThinkingPhase || enhancedUpdate.hasThinking) {
-			// Prepare thinking update with all relevant fields
-			const thinkingUpdate = {
-				chatId,
-				messageId,
-				thinkingProgress: enhancedUpdate.thinkingProgress || 0,
-				thinkingStatus:
-					enhancedUpdate.thinkingStatus || 'thinking_in_progress',
-				thinkingComplete:
-					enhancedUpdate.thinkingProgress === 100 ||
-					enhancedUpdate.thinkingStatus === 'thinking_complete',
-				hasThinking: true,
-				readingAttachments: enhancedUpdate.readingAttachments || false,
-				thinkingContent: !!enhancedUpdate.thinkingContent,
-				thinkingTokens: enhancedUpdate.thinkingTokens || 0,
-				totalChars: enhancedUpdate.totalChars || 0,
-				completedBlocks: enhancedUpdate.completedBlocks || 0,
-				thinkingSignature: enhancedUpdate.thinkingSignature, // Include signature
-				timestamp: Date.now(),
-			};
-
-			// Send specialized thinking update event
-			this.io
-				.to(`chat:${chatId}`)
-				.emit('message:thinking_text_chunk', thinkingUpdate);
-
-			// For thinking complete events, send a specific completion event
-			if (thinkingUpdate.thinkingComplete) {
-				this.io.to(`chat:${chatId}`).emit('message:thinking_complete', {
-					chatId,
-					messageId,
-					thinkingTokens: thinkingUpdate.thinkingTokens,
-					timestamp: Date.now(),
-				});
-			}
-
-			logger.debug(
-				`[SOCKET] Sent thinking-specific update event with progress: ${thinkingUpdate.thinkingProgress}%, ` +
-					`status: ${thinkingUpdate.thinkingStatus}`,
-			);
-		}
-
-		this.io.to(`chat:${chatId}`).emit('message:update', {
-			chatId,
-			messageId,
-			...enhancedUpdate,
-		});
-
-		// For completed messages, ensure we always include knowledge and thinking data in the update
-		if (update.complete || update.status === 'sent') {
-			// Ensure knowledge and thinking data is preserved in complete messages for dropdown visibility
-			enhancedUpdate.visibleInDropdown = true;
-
-			// IMPROVED: Always emit a knowledge data event for completed messages
-			// This ensures knowledge data is available in the dropdown for all messages
-			if (enhancedUpdate.hasKnowledge) {
-				this.io.to(`chat:${chatId}`).emit('message:knowledge_saved', {
-					chatId,
-					messageId,
-					hasKnowledge: enhancedUpdate.hasKnowledge,
-					knowledgeSummary: enhancedUpdate.knowledgeSummary,
-					timestamp: Date.now(),
-				});
-			}
-
-			// Also emit thinking saved event for completed messages with thinking data
-			if (enhancedUpdate.hasThinking) {
-				this.io.to(`chat:${chatId}`).emit('message:thinking_saved', {
-					chatId,
-					messageId,
-					hasThinking: true,
-					thinkingTokens: enhancedUpdate.thinkingTokens || 0,
-					timestamp: Date.now(),
-				});
-			}
-		}
-
-		// Include sequence and position information
-		if (this.trackMessageTools[messageId]) {
-			// Include the latest sequence number
-			enhancedUpdate.lastSequence =
-				this.trackMessageTools[messageId].lastSequence;
-
-			// Include tool call sequences for proper ordering
-			enhancedUpdate.toolCallSequences =
-				this.trackMessageTools[messageId].toolCallSequences;
-
-			// Include tool call positions for accurate placement
-			if (
-				this.messageToolPositions[messageId]?.toolPositions.length > 0
-			) {
-				enhancedUpdate.toolCallPositions =
-					this.messageToolPositions[messageId].toolPositions;
-
-				logger.debug(
-					`[SOCKET] Including ${enhancedUpdate.toolCallPositions.length} tool positions in message update`,
-				);
-			}
-		}
-
-		// Check room status before emitting
-		const connectedSockets = this.chatRooms.get(chatId)?.size || 0;
-		logger.info(
-			`[SOCKET] Sending message:update to ${connectedSockets} sockets in chat ${chatId}`,
+		// For live streaming text updates, bypass throttling for maximum responsiveness
+		const isStreamingTextUpdate = (
+			(enhancedUpdate.status === 'streaming' || enhancedUpdate.phase === 'response') &&
+			typeof (enhancedUpdate as any).text === 'string'
 		);
-
-		// Standard message update event (always sent)
-		this.io.to(`chat:${chatId}`).emit('message:update', {
-			chatId,
-			messageId,
-			...enhancedUpdate,
-		});
-
-		// Also emit attachment-specific event if actively reading
-		const attachStatus = this.attachmentStatus.get(messageId);
-		if (attachStatus?.isReading) {
-			this.io.to(`chat:${chatId}`).emit('message:attachment_progress', {
-				chatId,
-				messageId,
-				...attachStatus,
-				timestamp: Date.now()
-			});
+		if (isStreamingTextUpdate) {
+			if (this.io) {
+				this.io.to(`chat:${chatId}`).emit('message:update', {
+					chatId,
+					messageId,
+					...enhancedUpdate,
+				});
+			}
+			// Do not return; continue to throttle path for any trailing consumers
 		}
 
-		// Emit phase transition events
-		const previousPhase = this.streamingPhases.get(messageId);
-		if (update.phase && update.phase !== previousPhase) {
-			this.emitPhaseTransition(
+		// Throttle standard updates per message to reduce bursts (leading + trailing)
+		const emitKey = `${chatId}:${messageId}`;
+		const minInterval = parseInt(process.env.WS_EMIT_MIN_INTERVAL_MS || '150');
+		(this as any)._lastEmit = (this as any)._lastEmit || new Map<string, number>();
+		(this as any)._emitTimers = (this as any)._emitTimers || new Map<string, any>();
+		const lastTime = (this as any)._lastEmit.get(emitKey) || 0;
+		const nowTs = Date.now();
+		const doEmit = () => {
+			if (!this.io) return;
+			this.io.to(`chat:${chatId}`).emit('message:update', {
 				chatId,
 				messageId,
-				previousPhase,
-				update.phase,
-			);
+				...enhancedUpdate,
+			});
+			(this as any)._lastEmit.set(emitKey, Date.now());
+		};
+		const delta = nowTs - lastTime;
+		if (delta < minInterval) {
+			// Schedule a trailing emit only if not already scheduled
+			if (!(this as any)._emitTimers.get(emitKey)) {
+				const wait = Math.max(0, minInterval - delta);
+				const timer = setTimeout(() => {
+					doEmit();
+					(this as any)._emitTimers.delete(emitKey);
+				}, wait);
+				(this as any)._emitTimers.set(emitKey, timer);
+			}
+		} else {
+			// Leading edge: emit immediately
+			doEmit();
 		}
 
 		// Clean up tracking when message completes
@@ -1561,6 +1421,25 @@ class WebSocketService {
 		logger.info(
 			`[SOCKET] Emitted message:update for message ${messageId} in ${Date.now() - startTime}ms`,
 		);
+
+		// Maintain a lightweight snapshot for gating future updates and late joiners
+		try {
+			const prevSnap = this.messageSnapshots.get(messageId) || { chatId, text: '', sequence: 0, timestamp: 0 };
+			const nextText = typeof enhancedUpdate.text === 'string' ? enhancedUpdate.text : prevSnap.text;
+			const nextSeq = Math.max(Number(enhancedUpdate.streamSequence || 0), Number(prevSnap.sequence || 0));
+			if (!this.messageSnapshots.has(messageId) || nextText.length >= (prevSnap.text || '').length || nextSeq > (prevSnap.sequence || 0)) {
+				this.messageSnapshots.set(messageId, {
+					chatId,
+					text: nextText,
+					sequence: nextSeq,
+					status: enhancedUpdate.status,
+					phase: enhancedUpdate.phase,
+					timestamp: Date.now(),
+					toolCalls: enhancedUpdate.toolCalls || prevSnap.toolCalls,
+					toolCallPositions: enhancedUpdate.toolCallPositions || prevSnap.toolCallPositions,
+				});
+			}
+		} catch { /* noop */ }
 	}
 
 	/**
@@ -1887,8 +1766,8 @@ class WebSocketService {
 		const toolCallPositions =
 			this.messageToolPositions[messageId]?.toolPositions || [];
 
-		// Send the tool call update with position information
-		this.io.to(`chat:${chatId}`).emit('message:tool_call', {
+		// Prepare payload and attach canonical renderPlan for inline placement
+		const payload: any = {
 			chatId,
 			messageId,
 			toolCall: enhancedToolCall,
@@ -1906,7 +1785,36 @@ class WebSocketService {
 				update.phase ||
 				this.streamingPhases.get(messageId) ||
 				'response',
-		});
+		};
+
+		// Attach renderPlan from streamingService canonicalBlocks (robust inline rendering)
+		try {
+			/* eslint-disable @typescript-eslint/no-var-requires */
+			/* eslint-disable global-require */
+			const streamingModule = require('./streamingService');
+			const streamingSvc = streamingModule.default || streamingModule;
+			const stream = streamingSvc?.activeStreams?.get?.(messageId);
+			const blocks = (stream as any)?.canonicalBlocks as any[];
+			if (Array.isArray(blocks)) {
+				const posById = new Map<string, number>(
+					(toolCallPositions || []).map((p: any) => [p.id, p.position])
+				);
+				payload.renderPlan = blocks.map((b: any) => {
+					if (b?.type === 'tool_use') {
+						const tool: any = b.tool || b.toolCall;
+						const id: string | undefined = tool?.id;
+						const toolPos = id ? posById.get(id) : undefined;
+						return toolPos !== undefined ? { ...b, position: toolPos } : b;
+					}
+					return b;
+				});
+			}
+			/* eslint-enable global-require */
+			/* eslint-enable @typescript-eslint/no-var-requires */
+		} catch { /* noop */ }
+
+		// Send the tool call update
+		this.io.to(`chat:${chatId}`).emit('message:tool_call', payload);
 
 		logger.info(
 			`[SOCKET] Tool call update for ${toolCall.name} emitted in ${Date.now() - startTime}ms with ${toolCallPositions.length} tool positions`,
@@ -2013,7 +1921,7 @@ class WebSocketService {
 		const chunkStartTime = Date.now();
 		const chunkPreview = chunk.substring(0, 30).replace(/\n/g, '\\n');
 		logger.info(
-			`[SOCKET] CHUNK: Chat=${chatId}, Message=${messageId}, Sequence=${sequence}, Position=${position || 'N/A'}, Size=${chunk.length}, Preview="${chunkPreview}${chunk.length > 30 ? '...' : ''}"`,
+			`[SOCKET] CHUNK: Chat=${chatId}, Message=${messageId}, Sequence=${sequence}, Position=${position === undefined ? 'N/A' : position}, Size=${chunk.length}, Preview="${chunkPreview}${chunk.length > 30 ? '...' : ''}"`,
 		);
 		logger.debug(
 			`[SOCKET] Full text length: ${fullText.length}, Latest chunk length: ${chunk.length}`,
@@ -2046,22 +1954,67 @@ class WebSocketService {
 		const thinkingData = this.thinkingProgress.get(messageId);
 
 		// Emit the chunk with sequence and position information
-		this.io.to(`chat:${chatId}`).emit('message:chunk', {
+		const payload: any = {
 			chatId,
 			messageId,
 			chunk,
-			fullText,
 			sequence,
 			// Include the last sequence for context
 			lastSequence: this.trackMessageTools[messageId].lastSequence,
 			// Include position information if available
 			position,
+			// Always include current tool positions so UI can align during streaming
+			toolCallPositions: (this.messageToolPositions[messageId]?.toolPositions || []).slice(),
 			// Include thinking information if available
 			thinking: thinkingData,
 			// Include current phase
 			phase: this.streamingPhases.get(messageId) || 'response',
 			timestamp: Date.now(),
-		});
+		};
+
+		// If we have a canonical block sequence in stream cache, include a render plan
+		try {
+			/* eslint-disable @typescript-eslint/no-var-requires */
+			/* eslint-disable global-require */
+			const streamingModule = require('./streamingService');
+			const streamingSvc = streamingModule.default || streamingModule;
+			const stream = streamingSvc?.activeStreams?.get?.(messageId);
+			const blocks = (stream as any)?.canonicalBlocks as any[];
+			if (Array.isArray(blocks)) {
+				// Enrich tool_use blocks with position when available
+				const posById = new Map<string, number>((this.messageToolPositions[messageId]?.toolPositions || []).map((p: any) => [p.id, p.position]));
+				payload.renderPlan = blocks.map((b: any) => {
+					if (b?.type === 'tool_use') {
+						const tool: any = b.tool || b.toolCall;
+						const id: string | undefined = tool?.id;
+						const toolPos = id ? posById.get(id) : undefined;
+						return toolPos !== undefined ? { ...b, position: toolPos } : b;
+					}
+					return b;
+				});
+			}
+			/* eslint-enable global-require */
+			/* eslint-enable @typescript-eslint/no-var-requires */
+		} catch { /* noop */ }
+
+		// Snapshot latest state for late join recovery
+		try {
+			const prev = this.messageSnapshots.get(messageId) || { chatId, text: '', sequence: 0, timestamp: 0 };
+			const toolCalls = this.trackMessageTools[messageId] ? undefined : undefined; // keep lightweight
+			const toolCallPositions = this.messageToolPositions[messageId]?.toolPositions || prev.toolCallPositions;
+			this.messageSnapshots.set(messageId, {
+				chatId,
+				text: fullText,
+				sequence,
+				status: 'streaming',
+				phase: this.streamingPhases.get(messageId) || 'response',
+				timestamp: Date.now(),
+				toolCalls: toolCalls || prev.toolCalls,
+				toolCallPositions,
+			});
+		} catch { /* noop */ }
+
+		this.io.to(`chat:${chatId}`).emit('message:chunk', payload);
 
 		// Log sequence milestones for longer responses
 		if (sequence % 10 === 0) {
@@ -2193,6 +2146,12 @@ class WebSocketService {
 		// Fall back to standard status contexts
 		const context = (() => {
 			switch (status) {
+				case 'summarizing':
+					return {
+						message: 'Summarizing context...',
+						icon: 'git-merge',
+						phase: 'response',
+					};
 				case 'thinking':
 					return {
 						message: 'Thinking about your question...',

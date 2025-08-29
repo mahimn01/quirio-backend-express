@@ -58,12 +58,28 @@ export class PropertyDisclosureTool {
             );
           }
 
+          // Coerce and sanitize inputs
+          const coercedFeatures: string[] = (() => {
+            const f = (input as any).propertyFeatures;
+            if (Array.isArray(f)) return f.filter(Boolean).map(String);
+            if (typeof f === 'string' && f.trim().length > 0) return [f.trim()];
+            return [];
+          })();
+          const derivedAge: number | undefined = (() => {
+            if (typeof input.propertyAge === 'number' && input.propertyAge > 0) return input.propertyAge;
+            if (typeof (input as any).propertyYearBuilt === 'number') {
+              const y = (input as any).propertyYearBuilt;
+              if (y > 1900 && y <= new Date().getFullYear()) return new Date().getFullYear() - y;
+            }
+            return undefined;
+          })();
+
           // Process the input to create a disclosure query
           const disclosureQuery = this.queryProcessor.processDisclosureQuery(
-            input.propertyAge,
+            derivedAge,
             input.propertyType,
             input.propertyLocation,
-            input.propertyFeatures
+            coercedFeatures
           );
           
           // Get applicable disclosure rules with error handling

@@ -101,7 +101,7 @@ export class DisclosureMatrixDatabase {
   public async findByPropertyFeatures(features: string[]): Promise<DisclosureRule[]> {
     const startTime = Date.now();
     
-    const normalizedFeatures = features.map(f => f.toLowerCase().trim());
+    const normalizedFeatures = Array.isArray(features) ? features.map(f => String(f).toLowerCase().trim()) : [];
     const results = await this.repository.findByPropertyFeatures(normalizedFeatures);
     
     const processingTime = Date.now() - startTime;

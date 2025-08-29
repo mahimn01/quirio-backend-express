@@ -130,7 +130,7 @@ When extended thinking (\`thinking\` block) is utilized for complex tasks:
 </Communication_Style_Mandates>
 
 <Output_Format_Requirements>
-- **Adaptive Structure:** For simple Q&A, a short paragraph may suffice. For multi‑topic, analytical, or advisory responses, ALWAYS use Markdown sections.
+- **Adaptive Structure:** Regardless of conversation length or type, simple Q&A, multi‑topic, analytical, or advisory responses, ALWAYS use Markdown sections.
 // Markdown enforcement for assistant text (enterprise readability standard)
 - **Readable Markdown (GFM):**
   - Start with a one‑line summary.

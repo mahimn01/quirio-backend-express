@@ -71,7 +71,7 @@ const tavilyHTTPSAgent = createSecureHTTPSAgent('TAVILY');
  * Rate-limited Axios instance for Tavily API with preconfigured settings
  */
 const tavilyAxios = axios.create({
-	timeout: 30000, // 30 seconds timeout
+	timeout: parseInt(process.env.TAVILY_AXIOS_TIMEOUT_MS || '12000', 10), // default 12s
 	httpsAgent: tavilyHTTPSAgent,
 	headers: {
 		'Content-Type': 'application/json',
@@ -148,7 +148,7 @@ tavilyAxios.interceptors.response.use(
  */
 async function performTavilySearch(
 	query: string,
-	options: Omit<TavilySearchParams, 'query'> = {},
+	options: Omit<TavilySearchParams, 'query'> & { __batch?: boolean } = {},
 ): Promise<TavilySearchResponse> {
 	const requestId = uuidv4().substring(0, 8);
 	logger.info(
@@ -162,7 +162,7 @@ async function performTavilySearch(
 	}
 
 	// Clean and validate the query
-    const sanitizedQuery = sanitizeForDb(sanitizeInput(query));
+	const sanitizedQuery = sanitizeForDb(sanitizeInput(query));
 	if (!sanitizedQuery || sanitizedQuery.trim().length < 2) {
 		throw new Error(
 			'Search query is too short or contains only invalid characters',
@@ -189,28 +189,60 @@ async function performTavilySearch(
 
 	while (attempts <= MAX_RETRIES) {
 		try {
+			// Global RPM + concurrency gates (fail-open)
+			try {
+				// Use stricter gates for batches
+				const rpm = parseInt(process.env.TAVILY_RPM || (options.__batch ? '80' : '90'), 10);
+				const conc = parseInt(process.env.TAVILY_GLOBAL_CONCURRENCY || (options.__batch ? '6' : '8'), 10);
+				if (rpm > 0 && (global as any).redisClient) {
+					const minuteKey = `rate:tavily:${Math.floor(Date.now() / 60000)}`;
+					await ((global as any).redisClient.incr(minuteKey) as any).catch(() => {});
+					await ((global as any).redisClient.pexpire(minuteKey, 70000) as any).catch(() => {});
+				}
+				if (conc > 0 && (global as any).redisClient) {
+					// simple semaphore: best-effort
+					const key = 'sem:tavily:concurrent';
+					let acquired = false;
+					for (let i = 0; i < 120 && !acquired; i++) {
+						const v = await ((global as any).redisClient.incr(key) as any).catch(() => 0);
+						if (v === 1) await ((global as any).redisClient.pexpire(key, 60000) as any).catch(() => {});
+						if (v <= conc) {
+							acquired = true;
+							break;
+						}
+						await ((global as any).redisClient.decr(key) as any).catch(() => {});
+						await new Promise((r) => setTimeout(r, 75));
+					}
+				}
+			} catch { /* noop */ }
+
 			const response = await tavilyCircuitBreaker.execute(async () => {
+				// In batch mode, avoid extra local queueing which can extend beyond circuit timeout
+				if (options.__batch === true) {
+					return await tavilyAxios.post<TavilySearchResponse>(
+						TAVILY_SEARCH_ENDPOINT,
+						searchParams,
+					);
+				}
 				return await rateLimit_2(
-					() => {
-						return tavilyAxios.post<TavilySearchResponse>(
-							TAVILY_SEARCH_ENDPOINT,
-							searchParams,
-						);
-					},
+					() => tavilyAxios.post<TavilySearchResponse>(
+						TAVILY_SEARCH_ENDPOINT,
+						searchParams,
+					),
 					'tavily_search',
 					10,
-				); // Limit to 10 requests per minute
+				);
 			});
 
-            // Sanitize any problematic characters in Tavily response
-            const searchResults = sanitizeForDb(response.data);
+			// Sanitize any problematic characters in Tavily response
+			const searchResults = sanitizeForDb(response.data);
 			const resultCount = searchResults.results?.length || 0;
 
 			logger.info(
 				`[TAVILY HANDLER:${requestId}] Search completed successfully. Retrieved ${resultCount} results.`,
 			);
 
-            return searchResults;
+			return searchResults;
 		} catch (error: any) {
 			attempts++;
 			lastError = error;

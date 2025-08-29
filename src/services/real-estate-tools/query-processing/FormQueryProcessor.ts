@@ -20,6 +20,9 @@ export class FormQueryProcessor {
     // TREC patterns
     /\bTREC\s*[-\s]?\s*(\d{1,2}[-\s]?\d{1,2})\b/gi,
     /\bTREC\s*[-\s]?\s*(\d{1,3})\b/gi,
+
+    // DOC patterns (internal document or generic doc references)
+    /\bDOC\s*[-\s]?\s*(\d{1,4}(?:[-\s]?\d{1,2})?)\b/gi,
     
     // Standalone number patterns (when context suggests forms)
     /\b(\d{4})\b/g, // 4-digit numbers like 1401
@@ -76,16 +79,37 @@ export class FormQueryProcessor {
    * Normalize query for better processing
    */
   private normalizeQuery(query: string): string {
-    return query
-      .toLowerCase()
-      .trim()
-      // Normalize common abbreviations
+    // Normalize unicode dashes to hyphen
+    const unified = query
+      .replace(/[\u2010-\u2015]/g, '-')
+      .replace(/[\u00A0]/g, ' ');
+
+    // Lowercase and trim
+    let q = unified.toLowerCase().trim();
+
+    // Strip dotted/variant prefixes: t.r.e.c -> trec, t.x.r -> txr, t.a.r -> tar
+    q = q
+      .replace(/\bt\.?r\.?e\.?c\b/g, 'trec')
+      .replace(/\bt\.?x\.?r\b/g, 'txr')
+      .replace(/\bt\.?a\.?r\b/g, 'tar');
+
+    // Map legacy TAR -> TXR
+    q = q.replace(/\btar\b/g, 'txr');
+
+    // Normalize common abbreviations
+    q = q
       .replace(/\btx\b/g, 'texas')
       .replace(/\bres\b/g, 'residential')
       .replace(/\bcomm\b/g, 'commercial')
-      .replace(/\bdiscl\b/g, 'disclosure')
-      // Remove extra whitespace
-      .replace(/\s+/g, ' ');
+      .replace(/\bdiscl\b/g, 'disclosure');
+
+    // Normalize TREC number variants like "trec 20 18" -> "trec 20-18"
+    q = q.replace(/\btrec\s+(\d{1,2})\s+(\d{1,2})\b/g, 'trec $1-$2');
+
+    // Collapse multiple spaces
+    q = q.replace(/\s+/g, ' ');
+
+    return q;
   }
 
   /**
@@ -106,15 +130,21 @@ export class FormQueryProcessor {
           // TREC form
           const number = match[1];
           formNumbers.add(`TREC ${number}`);
+        } else if (match[0].toLowerCase().includes('doc')) {
+          // DOC internal/document prefix
+          const number = match[1];
+          formNumbers.add(`DOC ${number}`);
         } else {
           // Standalone number - need context to determine type
           const number = match[1];
           const context = this.getNumberContext(query, match.index || 0);
           
-          if (context.includes('txr') || this.isLikelyTXRNumber(number)) {
+          if (context.includes('txr') || context.includes('tar') || this.isLikelyTXRNumber(number)) {
             formNumbers.add(`TXR ${number}`);
           } else if (context.includes('trec') || this.isLikelyTRECNumber(number)) {
             formNumbers.add(`TREC ${number}`);
+          } else if (context.includes('doc')) {
+            formNumbers.add(`DOC ${number}`);
           }
         }
       }

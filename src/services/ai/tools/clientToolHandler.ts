@@ -331,6 +331,15 @@ async function updateClientDetails(
 			`Updating client ${client.id} with fields: ${Object.keys(filteredData).join(', ')}`,
 		);
 
+		// Capture previous values for the fields being updated
+		const previousValues: Record<string, any> = {};
+		try {
+			const plain = client.get({ plain: true });
+			for (const k of Object.keys(filteredData)) {
+				previousValues[k] = plain?.[k];
+			}
+		} catch { /* noop */ }
+
 		await client.update(filteredData);
 
 		return {
@@ -340,6 +349,7 @@ async function updateClientDetails(
 				message: 'Client details updated successfully',
 				updatedFields: Object.keys(filteredData),
 				updatedValues: filteredData,
+				previousValues,
 			}),
 		};
 	} catch (error) {
