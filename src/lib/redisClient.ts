@@ -1,6 +1,6 @@
 import logger from './logger';
 
-type RedisLike = {
+interface RedisLike {
   get(key: string): Promise<string | null>;
   set(key: string, value: string, options?: any): Promise<'OK' | null>;
   del(key: string): Promise<number>;
@@ -8,7 +8,7 @@ type RedisLike = {
   decr(key: string): Promise<number>;
   pExpire?(key: string, ttlMs: number): Promise<number>;
   pexpire?(key: string, ttlMs: number): Promise<number>;
-};
+}
 
 let redis: RedisLike | null = null;
 
@@ -56,7 +56,7 @@ function memDel(key: string): number {
   return memStore.delete(key) ? 1 : 0;
 }
 
-let memCounters = new Map<string, number>();
+const memCounters = new Map<string, number>();
 
 export const redisClient = {
   async get(key: string): Promise<string | null> {

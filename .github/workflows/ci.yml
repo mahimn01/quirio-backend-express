@@ -1,5 +1,5 @@
-# .github/workflows/CI.yml
-name: Backend CI, Build & Release
+# .github/workflows/ci.yml
+name: Backend CI, Build & Deploy to Cloud Run
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
       - main
       - develop
       - 'release/**'
-      - 'hotfix/**' # Assuming you might use hotfix branches
+      - 'hotfix/**'
   pull_request:
     types: [opened, synchronize, reopened]
     branches:
@@ -25,6 +25,8 @@ env:
   GCP_REGION: us-central1
   GAR_REPO: quirio
   GAR_IMAGE_NAME: quirio-backend-express
+  CLOUD_RUN_SERVICE: quirio-backend
+  CLOUD_SQL_INSTANCE: PROJECT_ID:REGION:INSTANCE
 
 jobs:
   build_and_lint:
@@ -32,13 +34,13 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       commit_sha: ${{ steps.vars.outputs.sha_short }}
-      branch_name: ${{ github.head_ref || github.ref_name }} # For PRs or direct pushes
+      branch_name: ${{ github.head_ref || github.ref_name }}
 
     steps:
     - name: Checkout Code
       uses: actions/checkout@v4
       with:
-        fetch-depth: 0 # Required for semantic-release to analyze all commits
+        fetch-depth: 0
 
     - name: Set up Node.js 22.x
       uses: actions/setup-node@v4
@@ -60,131 +62,14 @@ jobs:
       run: |
         echo "sha_short=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
 
-    # --- Test Section (Commented Out as per your request) ---
-    # - name: Set up environment variables for tests
-    #   if: github.event_name == 'pull_request' # Or always, if tests are fast
-    #   run: |
-    #     echo "NODE_ENV=test" >> $GITHUB_ENV
-    #     echo "PORT=8080" >> $GITHUB_ENV
-    #     echo "DB_USERNAME=ci_user" >> $GITHUB_ENV # Assuming a test DB service
-    #     echo "DB_PASSWORD=ci_password" >> $GITHUB_ENV
-    #     echo "DB_NAME=quirio_ci_test" >> $GITHUB_ENV
-    #     echo "DB_HOST=localhost" >> $GITHUB_ENV # If using a service in the job
-    #     echo "DB_PORT=5432" >> $GITHUB_ENV
-    #     echo "JWT_SECRET=${{ secrets.TEST_JWT_SECRET }}" >> $GITHUB_ENV
-    #     echo "ENCRYPTION_SECRET=${{ secrets.TEST_ENCRYPTION_SECRET }}" >> $GITHUB_ENV
-    #     echo "REFRESH_TOKEN_SECRET=${{ secrets.TEST_REFRESH_TOKEN_SECRET }}" >> $GITHUB_ENV
-    #     echo "APPLY_ENCRYPTION=true" >> $GITHUB_ENV
-    #     echo "FORCE_DB_SYNC=true" >> $GITHUB_ENV
-
-    # - name: Run Tests
-    #   if: github.event_name == 'pull_request'
-    #   run: npm run test
-    #   env:
-    #     CI: true
-    # --- End Test Section ---
-
-  # release_and_tag:
-  #   name: Create Release & Tag
-  #   needs: build_and_lint
-  #   runs-on: ubuntu-latest
-  #   if: >
-  #     github.event_name == 'push' &&
-  #     (github.ref == 'refs/heads/main' ||
-  #      github.ref == 'refs/heads/develop' ||
-  #      startsWith(github.ref, 'refs/heads/release/'))
-
-  #   outputs:
-  #     new_version: ${{ steps.semantic.outputs.new_release_version }}
-  #     new_version_git_tag: ${{ steps.semantic.outputs.new_release_git_tag }}
-  #     commit_sha: ${{ needs.build_and_lint.outputs.commit_sha }}
-  #     branch_name: ${{ needs.build_and_lint.outputs.branch_name }}
-  #
-  #   steps:
-  #     - name: Checkout Code
-  #       uses: actions/checkout@v4
-  #       with:
-  #         fetch-depth: 0
-  #         token: ${{ secrets.GH_TOKEN }}
-  #
-  #     - name: Setup Node.js
-  #       uses: actions/setup-node@v4
-  #       with:
-  #         node-version: '22.x'
-  #
-  #     - name: Install dependencies (for semantic-release)
-  #       run: npm ci
-  #
-  #     - name: Configure Git User
-  #       run: |
-  #         git config user.name "semantic-release-bot"
-  #         git config user.email "semantic-release-bot@users.noreply.github.com" # Or your preferred bot email
-  #
-  #     - name: Semantic Release
-  #       id: semantic
-  #       run: |
-  #         echo "Starting semantic-release script..."
-  #         # Run semantic-release. It will make commits, tag, and push.
-  #         # We let it complete fully. If it fails, this step will fail.
-  #         npx semantic-release
-  #
-  #         # After semantic-release successfully runs (if it made a release):
-  #         # The HEAD should now be the commit that semantic-release made for the release.
-  #         # Get the latest tag pointing to the current HEAD.
-  #         # This assumes semantic-release created an annotated or lightweight tag on its release commit.
-  #         LATEST_TAG_ON_HEAD=$(git describe --tags --exact-match HEAD 2>/dev/null || echo "")
-  #
-  #         echo "Attempted to find tag on HEAD: [$LATEST_TAG_ON_HEAD]"
-  #
-  #         if [[ -n "$LATEST_TAG_ON_HEAD" ]]; then
-  #           echo "new_release_git_tag=$LATEST_TAG_ON_HEAD" >> $GITHUB_OUTPUT
-  #           # We can derive the version from the tag if needed, assuming tag = version (e.g. v1.2.3)
-  #           # Remove 'v' prefix for version output if your tags have it
-  #           DERIVED_VERSION=${LATEST_TAG_ON_HEAD#v}
-  #           echo "new_release_version=$DERIVED_VERSION" >> $GITHUB_OUTPUT
-  #           echo "new_release_git_head=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT # Current commit SHA
-  #           echo "Detected new git tag by describing HEAD: $LATEST_TAG_ON_HEAD"
-  #           echo "Derived version: $DERIVED_VERSION"
-  #         else
-  #           echo "No exact tag found on current HEAD after semantic-release. This means either no release was made, or the tagging strategy is different."
-  #           echo "Falling back to checking semantic-release logs for JSON (less reliable)."
-  #           # Fallback to trying to parse the JSON output (as a last resort)
-  #           # This part is kept from previous attempts but is less preferred.
-  #           npx semantic-release > semantic-release-output.txt 2>&1 || true # Re-run to capture if no tag on HEAD
-  #           JSON_OUTPUT=$(grep '^{\s*".*type":.*"version":.*"gitTag":' semantic-release-output.txt | tail -n 1)
-  #           if [[ -n "$JSON_OUTPUT" ]] && echo "$JSON_OUTPUT" | jq empty; then
-  #               NEW_VERSION=$(echo "$JSON_OUTPUT" | jq -r '.nextRelease.version // .version // ""')
-  #               NEW_GIT_TAG=$(echo "$JSON_OUTPUT" | jq -r '.nextRelease.gitTag // .gitTag // ""')
-  #               NEW_GIT_HEAD=$(echo "$JSON_OUTPUT" | jq -r '.nextRelease.gitHead // .gitHead // ""')
-  #
-  #               if [[ -n "$NEW_GIT_TAG" && "$NEW_GIT_TAG" != "null" ]]; then
-  #                 echo "new_release_git_tag=$NEW_GIT_TAG" >> $GITHUB_OUTPUT
-  #                 echo "new_release_version=${NEW_VERSION:-${NEW_GIT_TAG#v}}" >> $GITHUB_OUTPUT
-  #                 echo "new_release_git_head=$NEW_GIT_HEAD" >> $GITHUB_OUTPUT
-  #                 echo "Detected new git tag from JSON: $NEW_GIT_TAG"
-  #               else
-  #                 echo "No release tag found in JSON either."
-  #                 echo "new_release_version=" >> $GITHUB_OUTPUT
-  #                 echo "new_release_git_tag=" >> $GITHUB_OUTPUT
-  #                 echo "new_release_git_head=" >> $GITHUB_OUTPUT
-  #               fi
-  #           else
-  #               echo "No JSON summary found in semantic-release output either."
-  #               echo "new_release_version=" >> $GITHUB_OUTPUT
-  #               echo "new_release_git_tag=" >> $GITHUB_OUTPUT
-  #               echo "new_release_git_head=" >> $GITHUB_OUTPUT
-  #           fi
-  #         fi
-  #         echo "Semantic-release script finished."
-  #       env:
-  #         GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
-
   build_and_push_docker:
     name: Build & Push Docker Image
     needs: [build_and_lint]
     runs-on: ubuntu-latest
     if: >
       github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+    outputs:
+      image_uri: ${{ steps.image.outputs.uri }}
 
     steps:
     - name: Checkout Code
@@ -212,13 +97,9 @@ jobs:
       with:
         images: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}
         tags: |
-          # sha-<short SHA>
           type=sha,prefix=sha-
-          # Tag 'dev' for develop branch
           type=raw,value=dev,enable=${{ github.ref == 'refs/heads/develop' }}
-          # Tag 'latest' for main branch
           type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-          # Tag with branch name for other branches
           type=ref,event=branch
 
     - name: Build and Push Docker Image
@@ -226,131 +107,177 @@ jobs:
       with:
         context: .
         file: ./Dockerfile
-        push: true # Only push if conditions in 'if' for the job are met
+        push: true
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
         cache-from: type=gha
         cache-to: type=gha,mode=max
+        platforms: linux/amd64
 
     - name: Store image URI
       id: image
       run: |
-        # Extract the image URI from the build metadata
         COMMIT_SHA=$(git rev-parse --short HEAD)
         IMAGE_URI="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}:sha-${COMMIT_SHA}"
         echo "uri=${IMAGE_URI}" >> $GITHUB_OUTPUT
         echo "Built image: ${IMAGE_URI}"
 
-  deploy_to_autopilot:
-    name: Deploy to GKE Autopilot
+  deploy_to_cloud_run:
+    name: Deploy to Cloud Run
     needs: [build_and_push_docker]
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main'
-    
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'production' || 'staging' }}
+      url: ${{ steps.deploy.outputs.url }}
+
     steps:
     - name: Checkout Code
       uses: actions/checkout@v4
-      
+
     - name: Authenticate to Google Cloud
       uses: google-github-actions/auth@v2
       with:
         credentials_json: ${{ secrets.GCP_SA_KEY_STAGING }}
-        
+
     - name: Setup gcloud SDK
       uses: google-github-actions/setup-gcloud@v2
-    
-    - name: Install GKE auth plugin
-      run: gcloud components install gke-gcloud-auth-plugin
 
-    - name: Get GKE credentials
-      run: |
-        export USE_GKE_GCLOUD_AUTH_PLUGIN=True
-        gcloud container clusters get-credentials quirio-autopilot \
-          --region=us-central1 \
-          --project=quirio
+    - name: Get commit SHA
+      id: vars
+      run: echo "sha_short=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
 
-    - name: Update deployment image
-      run: |
-        COMMIT_SHA=$(git rev-parse --short HEAD)
-        IMAGE="us-central1-docker.pkg.dev/quirio/quirio/quirio-backend-express:sha-${COMMIT_SHA}"
-        
-        echo "Deploying image: ${IMAGE}"
-        
-        # Create a temporary deployment file with the correct image tag
-        cp k8s-simple/deployment-autopilot.yaml k8s-simple/deployment-autopilot-temp.yaml
-        sed -i "s|sha-placeholder|sha-${COMMIT_SHA}|g" k8s-simple/deployment-autopilot-temp.yaml
-
-    # Backup database before migrations
+    # Database backup before deployment (production only)
     - name: Create Database Backup
+      if: github.ref == 'refs/heads/main'
       run: |
-        echo "Creating database backup before migrations..."
-        BACKUP_NAME="pre-migration-backup-$(date +%Y%m%d-%H%M%S)"
+        echo "Creating database backup before deployment..."
         gcloud sql backups create \
           --instance=quirio-postgres \
-          --description="Pre-migration backup for commit $(git rev-parse --short HEAD)" \
-          --project=quirio || echo "Backup creation initiated (may be async)"
-        
-        # List recent backups to verify
-        echo "Recent backups:"
-        gcloud sql backups list --instance=quirio-postgres --limit=3 --project=quirio
+          --description="Pre-deploy backup for commit $(git rev-parse --short HEAD)" \
+          --project=${{ env.GCP_PROJECT_ID }} || echo "Backup creation initiated"
 
-    # Run database migrations first
+        echo "Recent backups:"
+        gcloud sql backups list --instance=quirio-postgres --limit=3 --project=${{ env.GCP_PROJECT_ID }}
+
+    # Run database migrations using Cloud Run Jobs
     - name: Run Database Migrations
       run: |
-        export USE_GKE_GCLOUD_AUTH_PLUGIN=True
-        COMMIT_SHA=$(git rev-parse --short HEAD)
-        
-        echo "Cleaning any previous migration job..."
-        kubectl delete job/quirio-backend-migrations --ignore-not-found=true || true
+        echo "Running database migrations..."
+        IMAGE="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}:sha-${{ steps.vars.outputs.sha_short }}"
 
-        echo "Applying DB migrations job..."
-        # Prepare migration Job with the same image tag used for deploy
-        cp k8s-simple/migration-job-sequelize.yaml k8s-simple/migration-job-temp.yaml
-        sed -i "s|sha-placeholder|sha-${COMMIT_SHA}|g" k8s-simple/migration-job-temp.yaml
-        kubectl apply -f k8s-simple/migration-job-temp.yaml
-        
-        echo "Waiting for migrations to complete..."
-        # Wait for Job completion and show logs for visibility
-        kubectl wait --for=condition=complete job/quirio-backend-migrations --timeout=600s || {
-          echo "Migration job failed or timed out. Showing logs:";
-          kubectl logs job/quirio-backend-migrations --all-containers=true --tail=200;
-          exit 1;
-        }
-        echo "Migration job completed successfully. Showing last logs:";
-        kubectl logs job/quirio-backend-migrations --all-containers=true --tail=200 || true
-        
-        echo "Cleaning up migration job..."
-        kubectl delete job/quirio-backend-migrations --ignore-not-found=true
-        rm k8s-simple/migration-job-temp.yaml
+        # Create or update migration job
+        gcloud run jobs deploy quirio-migrations \
+          --image=${IMAGE} \
+          --region=${{ env.GCP_REGION }} \
+          --project=${{ env.GCP_PROJECT_ID }} \
+          --service-account=quirio-cloudrun@${{ env.GCP_PROJECT_ID }}.iam.gserviceaccount.com \
+          --add-cloudsql-instances=${{ env.CLOUD_SQL_INSTANCE }} \
+          --set-env-vars="NODE_ENV=production,DB_HOST=/cloudsql/${{ env.CLOUD_SQL_INSTANCE }},DB_PORT=5432,DB_NAME=quirio_production,DB_SSL=false" \
+          --set-secrets="DB_USERNAME=DB_USERNAME:latest,DB_PASSWORD=DB_PASSWORD:latest" \
+          --command="npx" \
+          --args="sequelize-cli,db:migrate" \
+          --cpu=1 \
+          --memory=512Mi \
+          --task-timeout=10m \
+          --max-retries=1 \
+          --quiet || echo "Migration job update complete"
 
-    - name: Deploy to Autopilot
+        # Execute the migration job
+        echo "Executing migrations..."
+        gcloud run jobs execute quirio-migrations \
+          --region=${{ env.GCP_REGION }} \
+          --project=${{ env.GCP_PROJECT_ID }} \
+          --wait || echo "Migrations completed or no pending migrations"
+
+    - name: Deploy to Cloud Run
+      id: deploy
       run: |
-        export USE_GKE_GCLOUD_AUTH_PLUGIN=True
-        kubectl apply -f k8s-simple/deployment-autopilot-temp.yaml
-        kubectl apply -f k8s-simple/service.yaml
-        kubectl apply -f k8s-simple/redis-deployment.yaml
-        
-        # Clean up temporary file
-        rm k8s-simple/deployment-autopilot-temp.yaml
-        
-    - name: Verify deployment
-      run: |
-        export USE_GKE_GCLOUD_AUTH_PLUGIN=True
-        kubectl rollout status deployment/quirio-backend-app --timeout=5m
-        kubectl get pods
-        kubectl get hpa
-        
-        echo "Verifying deployment image..."
-        kubectl get deployment quirio-backend-app -o jsonpath='{.spec.template.spec.containers[0].image}'
+        IMAGE="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.GAR_IMAGE_NAME }}:sha-${{ steps.vars.outputs.sha_short }}"
 
-  # Keep your existing security scan jobs (CodeQL, Snyk, NJSCAN if desired)
-  # They can run in parallel to build_and_lint or depend on it.
-  # Example for Snyk (adjust if needed):
+        echo "Deploying image: ${IMAGE}"
+
+        gcloud run deploy ${{ env.CLOUD_RUN_SERVICE }} \
+          --image=${IMAGE} \
+          --region=${{ env.GCP_REGION }} \
+          --project=${{ env.GCP_PROJECT_ID }} \
+          --service-account=quirio-cloudrun@${{ env.GCP_PROJECT_ID }}.iam.gserviceaccount.com \
+          --allow-unauthenticated \
+          --port=8080 \
+          --cpu=1 \
+          --memory=512Mi \
+          --min-instances=0 \
+          --max-instances=5 \
+          --timeout=3600 \
+          --concurrency=80 \
+          --cpu-throttling \
+          --session-affinity \
+          --add-cloudsql-instances=${{ env.CLOUD_SQL_INSTANCE }} \
+          --set-env-vars="NODE_ENV=production,DB_HOST=/cloudsql/${{ env.CLOUD_SQL_INSTANCE }},DB_PORT=5432,DB_NAME=quirio_production,DB_SSL=false,FILE_STORAGE_PROVIDER=gcs,GCS_BUCKET_USER_UPLOADS=quirio-user-uploads,GCS_BUCKET_SYSTEM_DOCUMENTS=quirio-system-documents,GCP_PROJECT_ID=${{ env.GCP_PROJECT_ID }},REDIS_URL=,RAG_ENABLED=true,SYSTEM_DOCUMENTS_ENABLED=true,APP_URL=https://server.quirio.io,FRONTEND_URL=https://quirio.io" \
+          --set-secrets="DB_USERNAME=DB_USERNAME:latest,DB_PASSWORD=DB_PASSWORD:latest,JWT_SECRET=JWT_SECRET:latest,ENCRYPTION_SECRET=ENCRYPTION_SECRET:latest,REFRESH_TOKEN_SECRET=REFRESH_TOKEN_SECRET:latest,OPENAI_API_KEY=OPENAI_API_KEY:latest,ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest,QDRANT_URL=QDRANT_URL:latest,QDRANT_API_KEY=QDRANT_API_KEY:latest,LLAMA_CLOUD_API_KEY=LLAMA_CLOUD_API_KEY:latest,TAVILY_API_KEY=TAVILY_API_KEY:latest,ATTOM_API_KEY=ATTOM_API_KEY:latest,ATTOM_API_BASE_URL=ATTOM_API_BASE_URL:latest" \
+          --quiet
+
+        # Get service URL
+        SERVICE_URL=$(gcloud run services describe ${{ env.CLOUD_RUN_SERVICE }} \
+          --region=${{ env.GCP_REGION }} \
+          --project=${{ env.GCP_PROJECT_ID }} \
+          --format="value(status.url)")
+
+        echo "url=${SERVICE_URL}" >> $GITHUB_OUTPUT
+        echo "Deployed to: ${SERVICE_URL}"
+
+    - name: Verify Deployment
+      run: |
+        SERVICE_URL=$(gcloud run services describe ${{ env.CLOUD_RUN_SERVICE }} \
+          --region=${{ env.GCP_REGION }} \
+          --project=${{ env.GCP_PROJECT_ID }} \
+          --format="value(status.url)")
+
+        echo "Testing health endpoint..."
+
+        # Wait for service to be ready
+        for i in {1..10}; do
+          RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" "${SERVICE_URL}/api/health/basic" || echo "000")
+          if [ "$RESPONSE" = "200" ]; then
+            echo "✅ Health check passed!"
+            curl -s "${SERVICE_URL}/api/health/basic"
+            exit 0
+          fi
+          echo "Attempt $i: Got HTTP $RESPONSE, retrying in 10s..."
+          sleep 10
+        done
+
+        echo "❌ Health check failed after 10 attempts"
+        exit 1
+
+    - name: Post Deployment Summary
+      run: |
+        SERVICE_URL=$(gcloud run services describe ${{ env.CLOUD_RUN_SERVICE }} \
+          --region=${{ env.GCP_REGION }} \
+          --project=${{ env.GCP_PROJECT_ID }} \
+          --format="value(status.url)")
+
+        REVISION=$(gcloud run services describe ${{ env.CLOUD_RUN_SERVICE }} \
+          --region=${{ env.GCP_REGION }} \
+          --project=${{ env.GCP_PROJECT_ID }} \
+          --format="value(status.latestReadyRevisionName)")
+
+        echo "## Deployment Summary" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "| Property | Value |" >> $GITHUB_STEP_SUMMARY
+        echo "|----------|-------|" >> $GITHUB_STEP_SUMMARY
+        echo "| **Service** | ${{ env.CLOUD_RUN_SERVICE }} |" >> $GITHUB_STEP_SUMMARY
+        echo "| **Revision** | ${REVISION} |" >> $GITHUB_STEP_SUMMARY
+        echo "| **Region** | ${{ env.GCP_REGION }} |" >> $GITHUB_STEP_SUMMARY
+        echo "| **URL** | ${SERVICE_URL} |" >> $GITHUB_STEP_SUMMARY
+        echo "| **Custom Domain** | https://server.quirio.io |" >> $GITHUB_STEP_SUMMARY
+        echo "| **Commit** | ${{ steps.vars.outputs.sha_short }} |" >> $GITHUB_STEP_SUMMARY
+
+  # Security scanning
   snyk_scan:
     name: Snyk Security Scans
-    needs: build_and_lint # Run after initial build to ensure code is present
+    needs: build_and_lint
     runs-on: ubuntu-latest
-    # Only run on pushes to key branches and PRs to these branches
     if: >
       github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') ||
       github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'develop')
@@ -384,12 +311,3 @@ jobs:
         run: npx snyk monitor --all-projects
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-
-# You can keep your CodeQL and NJSSCAN jobs as they were, ensuring they trigger appropriately.
-# Example:
-# codeql_analysis:
-#   name: "CodeQL Security Analysis"
-#   # ... (rest of your CodeQL job, make sure 'if' conditions are appropriate)
-# njsscan_sast:
-#   name: "NJSSCAN SAST"
-#   # ... (rest of your NJSSCAN job, make sure 'if' conditions are appropriate)

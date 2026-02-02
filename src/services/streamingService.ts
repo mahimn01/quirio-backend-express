@@ -394,7 +394,7 @@ class StreamingService extends EventEmitter {
 
 			// Persist heartbeat/lease in Redis for cross-instance awareness
 			try {
-				redisClient.set(`stream:lease:${messageId}`, String(stream.lastActivityTime), 30).catch(() => {});
+				redisClient.set(`stream:lease:${messageId}`, String(stream.lastActivityTime), 30).catch(() => { /* noop */ });
 			} catch {
 				/* noop */
 			}
@@ -2637,7 +2637,7 @@ class StreamingService extends EventEmitter {
 				stream.metadata.summaryStats = stats;
 				this.activeStreams.set(messageId, stream);
 				// Persist lightweight stats now (non-blocking)
-				Message.update({ metadata: StreamingService.sanitizeForDb({ ...(stream.metadata || {}) }) }, { where: { id: messageId } }).catch(() => {});
+				Message.update({ metadata: StreamingService.sanitizeForDb({ ...(stream.metadata || {}) }) }, { where: { id: messageId } }).catch(() => { /* noop */ });
 			} catch { /* noop */ }
 
 			// Check for parallel tools
@@ -2681,7 +2681,7 @@ class StreamingService extends EventEmitter {
 					const isWebTool = toolName.includes('tavily') || toolName.includes('web_search');
 					if (isWebTool) {
 						let parsed: any = undefined;
-						try { parsed = typeof (toolCall as any).output === 'string' ? JSON.parse((toolCall as any).output) : (toolCall as any).output; } catch {}
+						try { parsed = typeof (toolCall as any).output === 'string' ? JSON.parse((toolCall as any).output) : (toolCall as any).output; } catch { /* noop */ }
 						const resultsArr: any[] = Array.isArray(parsed?.results) ? parsed.results : [];
 						if (resultsArr.length > 0) {
 							const batch = {
@@ -3741,7 +3741,7 @@ class StreamingService extends EventEmitter {
 				const isCompleteEvent = String(t?.status || '').toLowerCase() === 'ready' || String(t?.eventType || '') === 'complete';
 				if (isCompleteEvent && t?.name === 'manage_client_information') {
 					let parsed: any = undefined;
-					try { parsed = typeof t.output === 'string' ? JSON.parse(t.output) : t.output; } catch {}
+					try { parsed = typeof t.output === 'string' ? JSON.parse(t.output) : t.output; } catch { /* noop */ }
 					if (parsed && parsed.updatedFields && parsed.updatedValues) {
 						wsPayload.mutation = {
 							type: 'client_field_change',
@@ -5284,7 +5284,7 @@ export async function appendWebSearchResults(
         Message.update(
             { webSearchResults: stream?.webSearchResults || [batch] },
             { where: { id: messageId } },
-        ).catch(() => {});
+        ).catch(() => { /* noop */ });
 
         // Emit incremental update so UI can render chips immediately
         try {
