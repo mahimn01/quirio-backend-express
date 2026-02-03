@@ -11,7 +11,17 @@ import {
 	ISystemInfoResponse,
 } from './SystemStatusTypes';
 import { RouteDefinition } from '../../types/RouteDefinition';
-import { getConnectionPoolStats } from '../../config/database';
+import { sequelize } from '../../config/database';
+
+interface IHealthCheckResponse {
+	status: 'UP' | 'DOWN' | 'DEGRADED';
+	timestamp: string;
+	message?: string;
+	checks?: {
+		database?: 'connected' | 'disconnected' | 'error';
+		// Add other critical service checks here
+	};
+}
 
 export default class SystemStatusController extends BaseController {
 	public basePath = 'system';
@@ -39,9 +49,10 @@ export default class SystemStatusController extends BaseController {
 				handler: this.getProcessInfo.bind(this),
 			},
 			{
-				path: '/database',
+				// NEW HEALTH CHECK ROUTE
+				path: '/health',
 				method: 'get',
-				handler: this.getDatabaseHealth.bind(this),
+				handler: this.getHealthStatus.bind(this),
 			},
 			{
 				path: '/error',
@@ -53,6 +64,74 @@ export default class SystemStatusController extends BaseController {
 			{ path: '/', method: 'patch', handler: this.getError.bind(this) },
 			{ path: '/', method: 'delete', handler: this.getError.bind(this) },
 		];
+	}
+
+	// NEW HEALTH CHECK HANDLER
+	public async getHealthStatus(
+		req: Request,
+		res: Response,
+		next: NextFunction,
+	): Promise<void> {
+		try {
+			const healthResponse: IHealthCheckResponse = {
+				// Use the interface
+				status: 'UP',
+				timestamp: new Date().toISOString(),
+				checks: {},
+			};
+
+			// 1. Check Database Connectivity (Critical for most backends)
+			try {
+				await sequelize.authenticate(); // Attempt to connect to the database
+				healthResponse.checks!.database = 'connected';
+			} catch (dbError) {
+				console.error(
+					'[HealthCheck] Database connection failed:',
+					dbError,
+				);
+				healthResponse.status = 'DEGRADED'; // Or 'DOWN' if DB is absolutely essential for any operation
+				healthResponse.checks!.database = 'disconnected';
+				// For Kubernetes probes, even if DB is down, you might want to return 200 OK
+				// if the app can still serve some minimal functionality or report its status.
+				// However, for readiness, if DB is required, a 503 might be more appropriate.
+				// For liveness, as long as the process is running, a 200 might be fine.
+				// Let's keep it simple for now and have the app itself report UP but with a degraded check.
+			}
+
+			// 2. Add other critical service checks here (e.g., Qdrant, external APIs if vital)
+			// Example:
+			// try {
+			//   // const qdrantHealthy = await qdrantClient.healthCheck(); // Fictional method
+			//   // if (!qdrantHealthy) throw new Error('Qdrant unhealthy');
+			//   healthResponse.checks.qdrant = 'connected';
+			// } catch (qdrantError) {
+			//   console.error('[HealthCheck] Qdrant connection failed:', qdrantError);
+			//   healthResponse.status = 'DEGRADED';
+			//   healthResponse.checks.qdrant = 'disconnected';
+			// }
+
+			// Determine overall status and HTTP response code
+			if (healthResponse.status === 'DOWN') {
+				res.status(StatusCodes.SERVICE_UNAVAILABLE).json(
+					healthResponse,
+				);
+			} else {
+				// For DEGRADED or UP, we still return 200 OK for Kubernetes probes
+				// The detailed 'checks' field gives more insight.
+				res.status(StatusCodes.OK).json(healthResponse);
+			}
+			// No super.send(res) as we are directly sending the response.
+		} catch (error) {
+			// Catch any unexpected errors within the health check handler itself
+			console.error('[HealthCheck] Unexpected error:', error);
+			const errorResponse: IHealthCheckResponse = {
+				status: 'DOWN',
+				timestamp: new Date().toISOString(),
+				message: 'Health check internal error',
+			};
+			res.status(StatusCodes.INTERNAL_SERVER_ERROR).json(errorResponse);
+			// next(error); // Optionally pass to global error handler, but for health check, direct response is common.
+		}
 	}
 
 	public getSystemInfo(
@@ -150,70 +229,5 @@ export default class SystemStatusController extends BaseController {
 		} catch (err) {
 			next(err);
 		}
-	}
-
-	public getDatabaseHealth(
-		req: Request,
-		res: Response,
-		next: NextFunction
-	): void {
-		try {
-			const poolStats = getConnectionPoolStats();
-			const environment = process.env.NODE_ENV || 'development';
-			const maxConnections = environment === 'development' ? 300 : 250;
-			const minConnections = environment === 'development' ? 20 : 15;
-			
-			const response = {
-				health: poolStats.health,
-				environment,
-				connectionPool: {
-					active: poolStats.using,
-					available: poolStats.available,
-					waiting: poolStats.waiting,
-					total: poolStats.size,
-					utilization: poolStats.utilization,
-					configuration: {
-						min: minConnections,
-						max: maxConnections
-					}
-				},
-				recommendations: this.getConnectionPoolRecommendations(poolStats),
-				timestamp: new Date().toISOString()
-			};
-
-			res.locals.data = response;
-			super.send(res);
-		} catch (err) {
-			next(err);
-		}
-	}
-
-	private getConnectionPoolRecommendations(stats: ReturnType<typeof getConnectionPoolStats>): string[] {
-		const recommendations: string[] = [];
-		
-		if (stats.health === 'critical') {
-			recommendations.push('🔴 CRITICAL: High connection pool usage! Consider scaling or optimizing queries');
-			if (stats.waiting > 10) {
-				recommendations.push('⚠️ Many connections waiting - potential bottleneck detected');
-			}
-		} else if (stats.health === 'warning') {
-			recommendations.push('🧡 WARNING: Elevated connection pool usage - monitor closely');
-			if (stats.waiting > 5) {
-				recommendations.push('💡 Some connections waiting - consider query optimization');
-			}
-		} else if (stats.health === 'good') {
-			recommendations.push('💛 Connection pool usage is moderate - normal operations');
-		} else {
-			recommendations.push('💚 Excellent connection pool health - optimal performance');
-		}
-		
-		const utilizationNum = parseInt(stats.utilization);
-		if (utilizationNum > 80) {
-			recommendations.push('📈 Consider increasing max pool size for better performance');
-		} else if (utilizationNum < 20) {
-			recommendations.push('📉 Pool may be oversized - consider reducing min connections');
-		}
-		
-		return recommendations;
 	}
 }

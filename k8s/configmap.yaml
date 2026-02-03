@@ -2,35 +2,65 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: quirio-backend-config
-  # This ConfigMap can be used by both staging and production,
-  # but you might want separate ones if ENVs differ significantly beyond secrets.
-  # For this example, we'll assume it's mostly common.
-  # The CD pipeline will apply it to the correct namespace.
+  name: quirio-backend-config # Base name, Kustomize will prefix
 data:
-  NODE_ENV: "production" # Always "production" for K8s deployments
-  PORT: "8080"          # Port your app listens on INSIDE the container
-  # DB_HOST, DB_PORT, DB_NAME will be specific to your DB setup (managed or in-cluster)
-  # These are examples; you'll configure them based on your actual DB service.
-  DB_HOST_STAGING: "quirio-postgres-staging-postgresql" # e.g., RDS endpoint or K8s service name for staging DB
+  # --- Fixed/Common Values for K8s Environments ---
+  NODE_ENV: "production"
+  PORT: "8080"
+  FORCE_DB_SYNC: "false"
+  JWT_EXPIRATION: "1h"
+  APPLY_ENCRYPTION: "true" # Assuming this is generally on; can be made env-specific if needed
+  OPENAI_EMBEDDING_MODEL: "text-embedding-3-small"
+  DOCUMENTS_DIRECTORY: "/app/data/documents" # Consistent with Dockerfile & volumes
+  TEMP_DIR: "/app/tmp"                   # Consistent with Dockerfile & volumes
+  CLAUDE_MODEL: "claude-3-7-sonnet-20250219" # Or your preferred model
+  CLAUDE_MODEL_FAST: "claude-3-haiku-20240307"
+  CLAUDE_MAX_TOKENS: "80000" # Or 50000 as per your example if supported
+  DEFAULT_DOCUMENTS_ENABLED: "true" # Can be overridden by _STAGING/_PRODUCTION below if needed
+  DEFAULT_DOCUMENTS_DIR: "assets/default-documents"
+  UNSTRUCTURED_API_URL: "https://api.unstructuredapp.io/general/v0/general"
+  ENABLE_METADATA_ENHANCEMENT: "true"
+  FALLBACK_TO_PDFJS: "true"
+  FALLBACK_TO_BASIC_PARSING: "true"
+  DB_DIALECT: "postgres" # Added this from previous examples
+
+  # --- Staging Specific Values ---
+  DB_HOST_STAGING: "quirio-postgres-staging-postgresql"
   DB_PORT_STAGING: "5432"
   DB_NAME_STAGING: "quirio_staging"
+  DB_SSL_REQUIRE_STAGING: "false"
+  DB_SSL_REJECT_UNAUTHORIZED_STAGING: "true"
+  FILE_STORAGE_PROVIDER_STAGING: "local"
+  AWS_S3_BUCKET_STAGING: "" # Empty if provider is local
+  EMAIL_SERVICE_STAGING: "console" # Log emails for staging
+  EMAIL_HOST_STAGING: ""
+  EMAIL_PORT_STAGING: ""
+  EMAIL_USER_STAGING: "staging-noreply@example.com"
+  PROPERTY_API_BASE_URL_STAGING: "https://stoplight.io/mocks/batchdata/batchdata/20349728" # Mock for staging
+  ENABLE_PROPERTY_DATA_TOOL_STAGING: "true"
+  ENABLE_PROPERTY_DATA_ENRICHMENT_STAGING: "false" # Example: disable for staging
+  FRONTEND_URL_STAGING: "http://localhost:3001" # Or your staging frontend URL
+  QDRANT_COLLECTION_STAGING: "quirio_staging_collection"
+  ATTOM_API_BASE_URL_STAGING: "https://api.gateway.attomdata.com/" # Or staging endpoint if they have one
+  SYSTEM_USER_ID_STAGING: "00000000-0000-0000-0000-000000000001" # Example staging system user
 
-  DB_HOST_PRODUCTION: "your-production-db-host.example.com" # e.g., RDS endpoint for production DB
+  # --- Production Specific Values ---
+  DB_HOST_PRODUCTION: "your-prod-db-host-or-cloudsql-proxy"
   DB_PORT_PRODUCTION: "5432"
   DB_NAME_PRODUCTION: "quirio_production"
-
-  # Redis connection (fill with your Memorystore host/port per env)
-  REDIS_HOST_STAGING: "redis-staging.default.svc.cluster.local"
-  REDIS_PORT_STAGING: "6379"
-  REDIS_HOST_PRODUCTION: "redis-production.default.svc.cluster.local"
-  REDIS_PORT_PRODUCTION: "6379"
-
-  JWT_EXPIRATION: "1h"
-  APPLY_ENCRYPTION: "true"
-  FORCE_DB_SYNC: "false" # CRITICAL: Should always be "false" in production and staging
-  # Add other non-sensitive environment variables shared across environments
-  # EXAMPLE_VAR: "example_value"
-  # RAG processing thresholds / flags (non-secret)
-  MIN_RAG_TEXT_CHARS: "100" # Minimum chars required before treating as insufficient; tune per env
-  RAG_ACCEPT_SHORT_DOCS: "true" # Accept short docs (logs warning) instead of retry loops
+  DB_SSL_REQUIRE_PRODUCTION: "true"
+  DB_SSL_REJECT_UNAUTHORIZED_PRODUCTION: "true"
+  FILE_STORAGE_PROVIDER_PRODUCTION: "gcs" # Or "s3"
+  AWS_S3_BUCKET_PRODUCTION: "your-production-quirio-s3-bucket" # If provider is s3
+  # GCS_BUCKET_PRODUCTION: "your-production-quirio-gcs-bucket" # If provider is gcs
+  EMAIL_SERVICE_PRODUCTION: "smtp" # Or your actual mail provider service
+  EMAIL_HOST_PRODUCTION: "smtp.your-email-provider.com"
+  EMAIL_PORT_PRODUCTION: "587"
+  EMAIL_USER_PRODUCTION: "noreply@yourdomain.com"
+  PROPERTY_API_BASE_URL_PRODUCTION: "https://api.batchdata.com/api/v1" # Actual prod endpoint
+  ENABLE_PROPERTY_DATA_TOOL_PRODUCTION: "true"
+  ENABLE_PROPERTY_DATA_ENRICHMENT_PRODUCTION: "true"
+  FRONTEND_URL_PRODUCTION: "https://app.yourdomain.com"
+  QDRANT_COLLECTION_PRODUCTION: "quirio_production_collection"
+  ATTOM_API_BASE_URL_PRODUCTION: "https://api.gateway.attomdata.com/"
+  SYSTEM_USER_ID_PRODUCTION: "00000000-0000-0000-0000-000000000000" # Your actual prod system user

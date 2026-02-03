@@ -1,179 +1,101 @@
-# k8s/deployment.yaml
+# k8s/deployment.yaml (BASE FILE - CORRECTED)
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: quirio-backend-app # Name will be prefixed by CD for env, e.g., staging-quirio-backend-app
-  # Namespace will be set by the CD pipeline (quirio-backend-staging or quirio-backend-production)
+  name: quirio-backend-app # Base name, Kustomize will prefix
   labels:
     app: quirio-backend
     tier: backend
 spec:
-  replicas: 2 # Start with 2 for HA, adjust based on load
+  replicas: 2
   selector:
     matchLabels:
       app: quirio-backend
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      maxSurge: 1 # How many pods can be created above the desired count during an update
-      maxUnavailable: 0 # How many pods can be unavailable during an update
+      maxSurge: 1
+      maxUnavailable: 0
   template:
     metadata:
       labels:
         app: quirio-backend
         tier: backend
+        # Kustomize will add/patch the 'version' label
     spec:
-      serviceAccountName: quirio-backend # Bound to GSA via Workload Identity
-      automountServiceAccountToken: false # Best practice: disable if not explicitly needed
-      securityContext: # Pod-level security context
+      imagePullSecrets: # Comment if your Docker image is public
+      - name: my-dockerhub-creds
+      automountServiceAccountToken: false
+      serviceAccountName: quirio-backend-sa # Base name, Kustomize will prefix
+      terminationGracePeriodSeconds: 60
+      securityContext:
         runAsNonRoot: true
-        runAsUser: 1001 # Matches appuser UID from Dockerfile
-        runAsGroup: 1001 # Matches appgroup GID from Dockerfile
-        fsGroup: 1001 # Ensures mounted volumes are writable by the group
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
         seccompProfile:
-          type: RuntimeDefault # Use default seccomp profile for better security
+          type: RuntimeDefault
       containers:
-      - name: quirio-backend-container # Name of the container within the pod
-        image: us-central1-docker.pkg.dev/quirio/quirio/quirio-backend-express:placeholder
+      - name: quirio-backend-container # This name MUST match the container name targeted by env-patch.yaml
+        image: mahimn/quirio-backend-express:placeholder # Kustomize will patch this
         imagePullPolicy: Always
-        securityContext: # Container-level security context
+        securityContext:
           allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: true # If possible, makes container more secure
+          readOnlyRootFilesystem: true
           capabilities:
-            drop:
-              - ALL # Drop all Linux capabilities
-            # add: # Add specific capabilities if absolutely necessary
-            #   - NET_BIND_SERVICE # Example if running on port < 1024 as non-root (not our case)
+            drop: ["ALL"]
         ports:
         - name: http
-          containerPort: 8080 # Port your app listens on (matches Dockerfile EXPOSE & ConfigMap PORT)
+          containerPort: 8080
           protocol: TCP
-        envFrom:
-        - configMapRef:
-            name: quirio-backend-config # Common config
-        # Secrets will be referenced by CD pipeline based on environment
-        # Example for staging:
-        # - secretRef:
-        #     name: quirio-backend-secrets-staging
-        # Example for production:
-        # - secretRef:
-        #     name: quirio-backend-secrets-production
-        env: # Environment-specific overrides or additions
-          # These will be set by the CD pipeline to pick the correct DB details from ConfigMap
-          - name: DB_HOST
-            valueFrom:
-              configMapKeyRef: { name: quirio-backend-config, key: "" } # Key will be DB_HOST_STAGING or DB_HOST_PRODUCTION
-          - name: DB_PORT
-            valueFrom:
-              configMapKeyRef: { name: quirio-backend-config, key: "" } # Key will be DB_PORT_STAGING or DB_PORT_PRODUCTION
-          - name: DB_NAME
-            valueFrom:
-              configMapKeyRef: { name: quirio-backend-config, key: "" } # Key will be DB_NAME_STAGING or DB_NAME_PRODUCTION
-          # Secrets will be mounted from the correct secret object
-          - name: DB_USERNAME
-            valueFrom:
-              secretKeyRef: { name: "", key: DB_USERNAME } # Name will be quirio-backend-secrets-staging/production
-          - name: DB_PASSWORD
-            valueFrom:
-              secretKeyRef: { name: "", key: DB_PASSWORD } # Name will be quirio-backend-secrets-staging/production
-          - name: DB_SSL
-            value: "false" # Disable DB SSL when using Cloud SQL Auth Proxy; set to "true" when using direct TLS
-          - name: JWT_SECRET
-            valueFrom:
-              secretKeyRef: { name: "", key: JWT_SECRET } # Name will be quirio-backend-secrets-staging/production
-          - name: ENCRYPTION_SECRET
-            valueFrom:
-              secretKeyRef: { name: "", key: ENCRYPTION_SECRET } # Name will be quirio-backend-secrets-staging/production
-          - name: REFRESH_TOKEN_SECRET
-            valueFrom:
-              secretKeyRef: { name: "", key: REFRESH_TOKEN_SECRET } # Name will be quirio-backend-secrets-staging/production
-          # Redis placeholders (set via overlays per environment)
-          - name: REDIS_HOST
-            valueFrom:
-              configMapKeyRef: { name: quirio-backend-config, key: "" } # Key will be REDIS_HOST_STAGING or REDIS_HOST_PRODUCTION
-          - name: REDIS_PORT
-            valueFrom:
-              configMapKeyRef: { name: quirio-backend-config, key: "" } # Key will be REDIS_PORT_STAGING or REDIS_PORT_PRODUCTION
-          - name: REDIS_PASSWORD
-            valueFrom:
-              secretKeyRef: { name: "", key: REDIS_PASSWORD } # Optional, if using auth
+        # The 'envFrom' for ConfigMap and 'envFrom' for Secret,
+        # and the 'env' list for ConfigMap values will be entirely populated by Kustomize patches.
+        # This base 'env' section can be left empty or minimal.
+        # If your env-patch.yaml (generated by deploy.yml) correctly targets this container
+        # to add ConfigMap values, and the inline Kustomize patch adds the Secret via envFrom,
+        # this base 'env' section can be empty.
+        env: [] # Or remove the 'env:' key entirely if Kustomize adds everything needed.
+                 # Keeping it as 'env: []' is safe.
 
-        resources: # BEST PRACTICE: Always define resource requests and limits
-          requests: # Resources guaranteed to the pod
-            memory: "384Mi" # Increased to lower memory utilization % and reduce HPA flaps
-            cpu: "300m"     # Slightly higher to match observed usage
-          limits:   # Max resources the pod can consume
-            memory: "768Mi" # Headroom for spikes during parsing/vectorization
-            cpu: "600m"
-        startupProbe: # Give app time to warm up without being killed early
-          httpGet:
-            path: /api/health/basic
-            port: http
-          initialDelaySeconds: 0
-          periodSeconds: 5
-          timeoutSeconds: 5
-          failureThreshold: 24   # ~2 minutes max startup time
+        resources:
+          requests:
+            memory: "384Mi"
+            cpu: "300m"
+          limits:
+            memory: "768Mi"
+            cpu: "750m"
         readinessProbe:
           httpGet:
-            path: /api/health/basic # DB-free endpoint for readiness
-            port: http # Refers to the containerPort named 'http' (8080)
-          initialDelaySeconds: 15 # Time to wait before first probe
-          periodSeconds: 10     # How often to probe
-          timeoutSeconds: 5       # When to time out the probe
-          failureThreshold: 3     # Retries before marking as Unready
-          successThreshold: 1     # Min consecutive successes to mark as Ready
+            path: /v1/system/health # <--- UPDATED PATH
+            port: http # This refers to the containerPort named 'http' (8080)
+          initialDelaySeconds: 30
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 3
+          successThreshold: 1
         livenessProbe:
           httpGet:
-            path: /api/health/basic # DB-free endpoint for liveness
+            path: /v1/system/health # <--- UPDATED PATH
             port: http
           initialDelaySeconds: 60
           periodSeconds: 30
           timeoutSeconds: 5
-          failureThreshold: 3
-        volumeMounts: # If your app writes files that need to persist temporarily or be shared
-        - name: tmpfs-uploads # Temporary storage for uploads, not persistent across pod restarts
-          mountPath: /app/uploads # Matches Dockerfile mkdir
-          readOnly: false # If your app needs to write here
+          failureThreshold: 5 # More tolerant for liveness
+        volumeMounts:
+        - name: tmpfs-uploads
+          mountPath: /app/uploads
         - name: tmpfs-logs
-          mountPath: /app/logs # Matches Dockerfile mkdir
-          readOnly: false
-        - name: secrets-store-inline
-          mountPath: /var/secrets/google
-          readOnly: true
-      - name: cloud-sql-proxy
-        image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.11.3
-        args:
-          - "--structured-logs"
-          - "--port=5432"
-          - "PROJECT_ID:REGION:INSTANCE" # You'll need to create this Cloud SQL instance
-          # - "--private-ip" # uncomment if using private IP
-        securityContext:
-          allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: true
-          runAsNonRoot: true
-        resources:
-          requests:
-            cpu: "50m"
-            memory: "128Mi" # Bump request to account for connection spikes
-          limits:
-            cpu: "200m"
-            memory: "256Mi"
-      volumes: # Define the volumes
+          mountPath: /app/logs
+        - name: data-storage
+          mountPath: /app/data
+        - name: tmp-storage
+          mountPath: /app/tmp
+      volumes:
       - name: tmpfs-uploads
-        emptyDir: {} # emptyDir is ephemeral, consider PersistentVolumeClaim for actual persistence
+        emptyDir: {}
       - name: tmpfs-logs
-        emptyDir: {} # Logs should ideally be shipped out via a log collector
-      - name: secrets-store-inline
-        csi:
-          driver: secrets-store.csi.k8s.io
-          readOnly: true
-          volumeAttributes:
-            secretProviderClass: gsm-quirio-backend # Overridden by overlays per env
-      terminationGracePeriodSeconds: 60 # Allow in-flight requests to finish on shutdown
-      # initContainers: # If you absolutely need to wait for DB with wait-for-it.sh inside K8s
-      # - name: wait-for-postgres
-      #   image: mahimn/quirio-backend-express:latest # Use an image with wait-for-it.sh
-      #   command: ['sh', '-c', "wait-for-it.sh $(DB_HOST):$(DB_PORT) --timeout=60 --strict -- echo 'Postgres is up'"]
-      #   env: # Pass DB_HOST and DB_PORT from the main container's env definition (complex to set up here directly)
-      #     # This would need careful setup to get the right env vars for init container
-      #     # It's often simpler if the app handles DB connection retries.
+        emptyDir: {}
+      - name: data-storage
+        emptyDir: {}
+      - name: tmp-storage
+        emptyDir: {}

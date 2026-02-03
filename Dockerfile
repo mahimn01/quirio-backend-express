@@ -73,6 +73,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN mkdir -p /app/logs && chown -R appuser:appgroup /app/logs
 RUN mkdir -p /app/uploads && chown -R appuser:appgroup /app/uploads
+RUN mkdir -p /app/data && chown -R appuser:appgroup /app/data
+# RUN mkdir -p /app/tmp && chown -R appuser:appgroup /app/tmp
 
 # Install sequelize-cli globally for migration jobs (no network/npm writes at runtime)
 RUN npm install -g --no-audit --no-fund sequelize-cli@^6.6.3

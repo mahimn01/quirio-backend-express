@@ -27,10 +27,9 @@ service-account-*.json
 **/.DS_Store
 .qodo
 
-
 # Docker
+.dockerignore
 docker-compose.yml
 docker-compose.yaml
-
 
 .kiro
