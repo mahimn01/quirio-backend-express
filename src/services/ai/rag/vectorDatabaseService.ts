@@ -106,7 +106,7 @@ class VectorDatabaseService {
 					checkCompatibility: false, // Skip version compatibility check
 				});
 			} else {
-				this.client = new QdrantClient({ 
+				this.client = new QdrantClient({
 					url: qdrantUrl,
 					checkCompatibility: false, // Skip version compatibility check
 				});
@@ -309,14 +309,14 @@ class VectorDatabaseService {
 					`Error inserting ${points.length} vectors into ${this.collectionName}:`,
 					insertionError,
 				);
-				
+
 				// For very large batches that might time out, try smaller sub-batches
 				if (points.length > 100 && (errorMessage.includes('timeout') || errorMessage.includes('too large'))) {
 					logger.info(`Retrying with smaller sub-batches due to size/timeout error`);
-					
+
 					const subBatchSize = 50;
 					let successfulInsertions = 0;
-					
+
 					for (let i = 0; i < points.length; i += subBatchSize) {
 						const subBatch = points.slice(i, i + subBatchSize);
 						try {
@@ -331,7 +331,7 @@ class VectorDatabaseService {
 							// Continue with remaining sub-batches
 						}
 					}
-					
+
 					if (successfulInsertions === 0) {
 						throw new Error(`All vector insertions failed, including sub-batch retry. Original error: ${errorMessage}`);
 					} else if (successfulInsertions < points.length) {
@@ -502,30 +502,30 @@ class VectorDatabaseService {
 		// FIXED: Qdrant returns points_count, not vectors_count
 		return {
 			name: this.collectionName, // Use our known collection name instead
-			vectors_count: collection.points_count ?? collection.vectors_count ?? undefined,
+			vectors_count: collection.points_count ?? undefined,
 			points_count: collection.points_count ?? undefined,
 			status: collection.status,
 		};
 	}
 
-		/**
-		 * Count points matching a filter. Uses Qdrant count API with exact=true.
-		 */
-		async countByFilter(filter: any): Promise<number> {
-			try {
-				await this.initialize();
-				const resp = await this.client.count(this.collectionName, {
-					filter,
-					exact: true,
-				} as any);
-				// js-client may return { count: number } depending on version
-				const count = (resp as any)?.count;
-				return typeof count === 'number' ? count : 0;
-			} catch (e) {
-				logger.warn('Qdrant countByFilter failed', e);
-				return 0;
-			}
+	/**
+	 * Count points matching a filter. Uses Qdrant count API with exact=true.
+	 */
+	async countByFilter(filter: any): Promise<number> {
+		try {
+			await this.initialize();
+			const resp = await this.client.count(this.collectionName, {
+				filter,
+				exact: true,
+			} as any);
+			// js-client may return { count: number } depending on version
+			const count = (resp as any)?.count;
+			return typeof count === 'number' ? count : 0;
+		} catch (e) {
+			logger.warn('Qdrant countByFilter failed', e);
+			return 0;
 		}
+	}
 
 	/**
 	 * PUBLIC GETTERS: For external script access
@@ -759,10 +759,10 @@ class VectorDatabaseService {
 		const startTime = Date.now();
 		try {
 			await this.initialize();
-			
+
 			// EMERGENCY PERFORMANCE FIX: Drastically reduce limits if performance issues detected
 			let maxAllowed = 100;
-			
+
 			// If the previous operation was slow, be extremely conservative
 			if (this.lastQueryDuration && this.lastQueryDuration > 5000) {
 				maxAllowed = 5; // EMERGENCY: max 5 results if last query was >5s
@@ -771,12 +771,12 @@ class VectorDatabaseService {
 				maxAllowed = 15; // Degraded mode: max 15 results if last query was >2s
 				logger.warn(`⚠️ DEGRADED MODE: Last query took ${this.lastQueryDuration}ms, limiting to ${maxAllowed} results`);
 			}
-			
+
 			const safeLimit = Math.min(Math.max(limit, 1), maxAllowed);
 			if (limit > maxAllowed) {
 				logger.warn(`filterSearch: Requested limit ${limit} exceeded maximum ${maxAllowed}, clamped to ${safeLimit}`);
 			}
-			
+
 			logger.info(`Performing filter-only search (scroll) on ${this.collectionName} with safe limit ${safeLimit}`);
 			logger.debug(`Filter details: ${JSON.stringify(filter)}`);
 
@@ -790,7 +790,7 @@ class VectorDatabaseService {
 			const duration = Date.now() - startTime;
 			this.lastQueryDuration = duration; // Track for adaptive limiting
 			logger.info(`Filter-only search completed in ${duration}ms, returned ${scrollResponse.points.length} results`);
-			
+
 			// Performance warning for slow queries
 			if (duration > 2000) {
 				logger.warn(`Slow filter search detected: ${duration}ms for ${scrollResponse.points.length} results`);

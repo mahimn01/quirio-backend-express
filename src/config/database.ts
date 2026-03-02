@@ -71,4 +71,14 @@ const connectDB = async (): Promise<void> => {
     }
 };
 
-export { sequelize, connectDB };
+const closeDatabase = async (): Promise<void> => {
+    try {
+        await sequelize.close();
+        console.log('[Database] Connection closed successfully');
+    } catch (error) {
+        console.error('[Database] Error closing connection:', error);
+        throw error;
+    }
+};
+
+export { sequelize, connectDB, closeDatabase };

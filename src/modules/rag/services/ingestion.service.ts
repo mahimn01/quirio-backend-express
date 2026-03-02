@@ -1,7 +1,7 @@
 
-import { Document } from 'langchain/document';
+import { Document } from '@langchain/core/documents';
 import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
-import { RecursiveCharacterTextSplitter } from 'langchain/text_splitter';
+import { RecursiveCharacterTextSplitter } from '@langchain/textsplitters';
 import { promises as fs } from 'fs';
 import { v4 as uuidv4 } from 'uuid';
 import { DocumentMetadata } from '../types/document.types';
@@ -28,7 +28,7 @@ const processPdf = async (filePath: string): Promise<Document[]> => {
     const page = await pdfDoc.getPage(i);
     const textContent = await page.getTextContent();
     const text = textContent.items.map((item: any) => item.str).join(' ');
-    
+
     documents.push(new Document({
       pageContent: text,
       metadata: {

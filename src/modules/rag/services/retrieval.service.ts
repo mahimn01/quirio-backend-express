@@ -2,7 +2,7 @@
 import { VectorDatabaseService } from './vectorDatabase.service';
 import { RerankingService } from './reranking.service';
 import { QueryTransformationService } from './queryTransformation.service';
-import { Document } from 'langchain/document';
+import { Document } from '@langchain/core/documents';
 import { RetrievalResult } from '../types/retrieval.types';
 
 const retrieveDocuments = async (query: string): Promise<RetrievalResult> => {

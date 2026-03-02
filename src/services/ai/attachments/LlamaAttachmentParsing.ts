@@ -137,17 +137,17 @@ export class LlamaAttachmentParsing {
 
     // Setup API keys with rotation support
     this.apiKeys = this.setupApiKeys();
-    
+
     // Setup directories
     this.tempDir = path.join(process.cwd(), 'tmp', 'llamaparse');
     this.imageDir = path.join(this.tempDir, 'images');
-    
+
     // Initialize LlamaParse
     this.initializeLlamaParse();
-    
+
     // Ensure directories exist
     this.ensureDirectories();
-    
+
     logger.info('LlamaAttachmentParsing initialized', {
       resultType: this.config.resultType,
       ocrEnabled: this.config.enableOcr,
@@ -185,11 +185,11 @@ export class LlamaAttachmentParsing {
     }
 
     const apiKey = this.config.apiKey || this.apiKeys[this.currentKeyIndex];
-    
+
     // Determine base URL
     const region = (process.env.LLAMAPARSE_REGION || '').toLowerCase();
     let baseUrl = this.config.baseUrl || 'https://api.cloud.llamaindex.ai';
-    
+
     if (region === 'eu' && !this.config.baseUrl) {
       baseUrl = 'https://api.cloud.eu.llamaindex.ai';
     }
@@ -254,7 +254,7 @@ export class LlamaAttachmentParsing {
       }
 
       this.llamaParse = new LlamaParseReader(parserConfig);
-      
+
       logger.info('LlamaParse initialized successfully', {
         baseUrl,
         region,
@@ -317,7 +317,7 @@ export class LlamaAttachmentParsing {
       try {
         const fileName = (attachment as any)?.name || attachment.id;
         const mimeType = (attachment as any)?.mimeType || 'application/octet-stream';
-        
+
         logger.debug(`Processing attachment: ${fileName} (${mimeType})`);
 
         // Determine if we should use LlamaParse for this file
@@ -326,7 +326,7 @@ export class LlamaAttachmentParsing {
         if (shouldUseLlamaParse && this.llamaParse) {
           // Process with LlamaParse
           const parseResult = await this.parseDocumentWithLlamaParse(attachment, options);
-          
+
           if (parseResult.success) {
             // Add main document content
             if (parseResult.textContent || parseResult.markdownContent) {
@@ -348,7 +348,7 @@ export class LlamaAttachmentParsing {
             // Add extracted images as separate attachments
             if (parseResult.extractedImages && parseResult.extractedImages.length > 0) {
               logger.info(`Extracted ${parseResult.extractedImages.length} images from ${fileName}`);
-              
+
               for (const image of parseResult.extractedImages) {
                 const imageAttachment = await this.processExtractedImage(image, attachment.id, options);
                 if (imageAttachment) {
@@ -373,7 +373,7 @@ export class LlamaAttachmentParsing {
         }
       } catch (error) {
         logger.error(`Failed to process attachment ${attachment.id}:`, error);
-        
+
         // Create error result
         results.push({
           id: attachment.id,
@@ -435,7 +435,7 @@ export class LlamaAttachmentParsing {
         } else {
           // Use regular parsing for text/markdown (only when no image extraction needed)
           const documents = await this.llamaParse.loadData(filePath);
-          
+
           if (!documents || documents.length === 0) {
             throw new Error('No documents returned from LlamaParse');
           }
@@ -475,9 +475,9 @@ export class LlamaAttachmentParsing {
 
         // Check if we should rotate keys
         const errorMessage = lastError.message.toLowerCase();
-        if (errorMessage.includes('unauthorized') || 
-            errorMessage.includes('rate limit') ||
-            errorMessage.includes('invalid token')) {
+        if (errorMessage.includes('unauthorized') ||
+          errorMessage.includes('rate limit') ||
+          errorMessage.includes('invalid token')) {
           if (!this.rotateApiKey()) {
             break;
           }
@@ -505,31 +505,31 @@ export class LlamaAttachmentParsing {
     try {
       // Load as JSON for image extraction
       const jsonObjs = await (this.llamaParse as any).loadJson(filePath);
-      
+
       if (!jsonObjs || jsonObjs.length === 0) {
         throw new Error('No JSON objects returned');
       }
 
       // Extract pages
       const pages = jsonObjs[0]?.pages || [];
-      
+
       // Extract text content
       const textContent = pages.map((page: any) => page.text || '').join('\n\n');
       const markdownContent = pages.map((page: any) => page.md || page.text || '').join('\n\n');
-      
+
       // Extract images if enabled
       const extractedImages: ExtractedImage[] = [];
       if (this.config.extractImages && (this.llamaParse as any).getImages) {
         try {
           const imageDicts = await (this.llamaParse as any).getImages(jsonObjs, this.imageDir);
-          
+
           if (imageDicts && imageDicts.length > 0) {
             logger.info(`Found ${imageDicts.length} images in document`);
-            
+
             for (const imageDict of imageDicts) {
               const imagePath = imageDict.path;
               const stats = await fs.stat(imagePath);
-              
+
               extractedImages.push({
                 id: crypto.randomUUID(),
                 path: imagePath,
@@ -593,9 +593,9 @@ export class LlamaAttachmentParsing {
       if (options.optimizeForClaude && sharp) {
         const optimized = await this.optimizeImageForClaude(imageBuffer, image.path);
         if (optimized) {
-          processedBuffer = optimized.buffer;
+          processedBuffer = optimized.buffer as any;
           compressionApplied = optimized.compressed;
-          
+
           // Update image metadata
           if (optimized.width) image.width = optimized.width;
           if (optimized.height) image.height = optimized.height;
@@ -647,12 +647,12 @@ export class LlamaAttachmentParsing {
     try {
       const image = sharp(imageBuffer);
       const metadata = await image.metadata();
-      
+
       // Check if optimization is needed
-      const needsResize = 
+      const needsResize =
         (metadata.width || 0) > this.optimalImageDimensions.width ||
         (metadata.height || 0) > this.optimalImageDimensions.height;
-      
+
       const needsCompression = imageBuffer.length > 5 * 1024 * 1024; // 5MB
 
       if (!needsResize && !needsCompression) {
@@ -757,7 +757,7 @@ export class LlamaAttachmentParsing {
       // This would integrate with the existing AttachmentManager
       // For now, return a basic text extraction
       const fileName = (attachment as any)?.name || attachment.id;
-      
+
       return {
         id: attachment.id,
         type: 'text',
@@ -790,7 +790,7 @@ export class LlamaAttachmentParsing {
         logger.debug(`Direct path not accessible: ${directPath}`);
       }
     }
-    
+
     // Try upload directory patterns
     const uploadDir = process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads');
     const patterns = [
@@ -852,7 +852,7 @@ export class LlamaAttachmentParsing {
           // Ignore errors during file deletion
         });
       }
-      
+
       logger.debug('Cleaned up LlamaParse temporary files');
     } catch (error) {
       logger.warn('Failed to clean up temporary files:', error);
@@ -867,7 +867,7 @@ export class LlamaAttachmentParsing {
     processedAttachments: ProcessedAttachment[]
   ): any[] {
     const content: any[] = [];
-    
+
     // Combine all text content
     let combinedText = textContent || '';
     const imageBlocks: any[] = [];
@@ -876,7 +876,7 @@ export class LlamaAttachmentParsing {
     for (const attachment of processedAttachments) {
       if (attachment.type === 'text' && attachment.content) {
         // Add text content with metadata
-        const header = attachment.isExtractedImage 
+        const header = attachment.isExtractedImage
           ? `\n\n--- Extracted from document ---\n`
           : `\n\n--- ${attachment.fileName} ---\n`;
         combinedText += header + attachment.content + '\n';
@@ -968,10 +968,10 @@ export async function processAttachmentsWithLlamaParse(
 
   try {
     const results = await parser.processAttachmentsWithLlamaParse(attachments, options || {});
-    
+
     // Cleanup temporary files
     await parser.cleanup();
-    
+
     return results;
   } catch (error) {
     logger.error('LlamaParse processing failed:', error);

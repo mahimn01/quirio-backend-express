@@ -44,7 +44,7 @@ export const initializeSecrets = async (): Promise<void> => {
 		try {
 			await secretsManager.loadAllAppSecrets();
 			console.log('✅ Secrets loaded successfully from Google Cloud Secret Manager');
-			
+
 			// Now validate that all required secrets are loaded
 			validateRequiredSecrets();
 		} catch (error) {
@@ -60,13 +60,13 @@ function validateRequiredSecrets(): void {
 	const criticalSecrets = [
 		'DB_USERNAME', 'DB_PASSWORD', 'JWT_SECRET', 'ENCRYPTION_SECRET'
 	];
-	
+
 	const missing = criticalSecrets.filter(secret => !process.env[secret]);
-	
+
 	if (missing.length > 0) {
 		throw new Error(`Critical secrets missing from Google Cloud Secret Manager: ${missing.join(', ')}`);
 	}
-	
+
 	console.log(`✅ All ${criticalSecrets.length} critical secrets validated`);
 }
 
@@ -150,7 +150,7 @@ const environment: Environment = {
 	ENCRYPTION_SECRET: process.env.ENCRYPTION_SECRET || 'default',
 	REFRESH_TOKEN_SECRET:
 		process.env.REFRESH_TOKEN_SECRET || 'default_refresh_token_secret',
-	APP_URL: process.env.APP_URL || 'http://localhost:3000',
+	APP_URL: process.env.APP_URL || (nodeEnv === 'production' ? 'https://quirio.io' : 'http://localhost:3000'),
 	FORCE_DB_SYNC: process.env.FORCE_DB_SYNC || 'false',
 	DB_SSL: process.env.DB_SSL || 'false', // Default to 'false' if not set
 	REDIS_URL: process.env.REDIS_URL || '',

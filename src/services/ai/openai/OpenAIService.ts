@@ -51,13 +51,13 @@ export class OpenAIService {
 		try {
 			const stream = this.activeStreams.get(requestId);
 			if (!stream) return { success: false, method: 'none' };
-			
+
 			// Clean up thinking heartbeat on cancellation
 			if (stream.thinkingHeartbeat) {
 				clearInterval(stream.thinkingHeartbeat);
 				stream.thinkingHeartbeat = undefined;
 			}
-			
+
 			// Try Responses cancel first if responseId known
 			if (stream.responseId) {
 				try {
@@ -371,7 +371,7 @@ export class OpenAIService {
 		let isCancelled = false;
 		let fullText = '';
 		const abortController = new AbortController();
-		
+
 		// Set up abort detection
 		const abortListener = () => {
 			isCancelled = true;
@@ -405,25 +405,25 @@ export class OpenAIService {
 			// Branch streaming implementation by model
 			const model = params.model || process.env.OPENAI_MODEL || 'gpt-5';
 			const isGpt5 = /^gpt-5/i.test(model);
-			
-            // Announce start (coarse only; no synthetic CoT or heartbeats)
+
+			// Announce start (coarse only; no synthetic CoT or heartbeats)
 			onStart();
 			logger.info(`[OpenAIService] Starting stream (model=${model}, requestId=${requestId})`);
-			
+
 			// TEMP: Disable thinking for GPT-5 to simplify streaming until positioning is perfect
 			const interleavedEnabled = false;
-            if (isGpt5 && (options.enableExtendedThinking || interleavedEnabled)) {
-                onThinkingProgress({ status: 'thinking_started', progress: 0 });
-                const stream0 = this.activeStreams.get(requestId) || { controller: new AbortController(), requestId, startTime: Date.now(), lastActivity: Date.now() } as any;
-                stream0.thinkingStartTime = Date.now();
-                stream0.thinkingEpisodes = [];
-                // Explicitly do NOT start any local heartbeat or synthetic hints
-                if (stream0.thinkingHeartbeat) {
-                    clearInterval(stream0.thinkingHeartbeat);
-                    stream0.thinkingHeartbeat = undefined;
-                }
-                this.activeStreams.set(requestId, stream0);
-            }
+			if (isGpt5 && (options.enableExtendedThinking || interleavedEnabled)) {
+				onThinkingProgress({ status: 'thinking_started', progress: 0 });
+				const stream0 = this.activeStreams.get(requestId) || { controller: new AbortController(), requestId, startTime: Date.now(), lastActivity: Date.now() } as any;
+				stream0.thinkingStartTime = Date.now();
+				stream0.thinkingEpisodes = [];
+				// Explicitly do NOT start any local heartbeat or synthetic hints
+				if (stream0.thinkingHeartbeat) {
+					clearInterval(stream0.thinkingHeartbeat);
+					stream0.thinkingHeartbeat = undefined;
+				}
+				this.activeStreams.set(requestId, stream0);
+			}
 
 			this.trackStream(requestId, abortController);
 			// Bind messageId to requestId for cancellation
@@ -444,19 +444,19 @@ export class OpenAIService {
 			// SOLUTION: Store all content by index, then emit in sequential order only.
 			// This matches Claude's proven content block system.
 			// CRITICAL: NO direct callbacks from event handlers - only emit through emitReadyContent()!
-            interface IndexedContent {
+			interface IndexedContent {
 				index: number;
 				type: 'text' | 'tool_use';
 				content?: string; // For text blocks
 				toolCall?: ClaudeToolCall & { rawArgs?: string }; // For tool blocks
 			}
-			
+
 			const indexedContent = new Map<number, IndexedContent>(); // All content blocks by index
 			const completedToolCalls = new Set<string>(); // Track which tool calls we've marked complete
 			const initializedToolCalls = new Set<string>(); // Track which tool calls we've initialized
 			const emittedTextLength = new Map<number, number>(); // Track how much text we've emitted for each index
 			const canonicalBlocks: any[] = []; // Append-only ordered render plan [{index,type,text|tool}]
-			const ensureCanonicalBlock = (index: number, type: 'text'|'tool_use') => {
+			const ensureCanonicalBlock = (index: number, type: 'text' | 'tool_use') => {
 				const exists = canonicalBlocks.find((b) => b.index === index && b.type === type);
 				if (!exists) canonicalBlocks.push({ index, type });
 			};
@@ -470,111 +470,113 @@ export class OpenAIService {
 			 * Process and emit any content blocks that are ready
 			 * THIS IS THE ONLY PLACE WHERE CALLBACKS SHOULD BE CALLED!
 			 */
-            const emitReadyContent = () => {
-                // Process content blocks in sorted index order, not assuming contiguous from 0
-                const indices = Array.from(indexedContent.keys()).sort((a, b) => a - b);
-                // Sync canonical blocks to streaming cache BEFORE emitting chunks so WS 'message:chunk' can include renderPlan
-                try {
-                    /* eslint-disable @typescript-eslint/no-var-requires */
-                    /* eslint-disable global-require */
-                    const streamingModule = require('../../streamingService');
-                    const streamingSvc = streamingModule.default || streamingModule;
-                    const msgId = (options as any).messageId;
-                    if (msgId && streamingSvc?.activeStreams?.get) {
-                        const stream: any = streamingSvc.activeStreams.get(msgId) || {};
-                        const existing: any[] = Array.isArray(stream.canonicalBlocks) ? stream.canonicalBlocks : [];
-                        const maxExisting = existing.length > 0 ? Math.max(...existing.map((b: any) => Number(b.index) || 0)) : -1;
-                        const baseByReq = (stream.indexBaseByRequest || {}) as Record<string, number>;
-                        const base = typeof baseByReq[requestId] === 'number' ? baseByReq[requestId] : (maxExisting + 1);
-                        baseByReq[requestId] = base;
-                        const orderedLocal = Array.from(indexedContent.keys()).sort((a,b)=>a-b).map((idx) => {
-                            const b = indexedContent.get(idx)!;
-                            const globalIdx = base + idx;
-                            if (b.type === 'text') return { index: globalIdx, type: 'text', text: b.content || '' };
-                            return { index: globalIdx, type: 'tool_use', tool: toolCallsByIndex.get(idx) };
-                        });
-                        const mergedByIndex = new Map<number, any>(existing.map((b: any) => [Number(b.index) || 0, b]));
-                        for (const b of orderedLocal) mergedByIndex.set(Number(b.index) || 0, b);
-                        stream.canonicalBlocks = Array.from(mergedByIndex.values()).sort((a: any, b: any) => (Number(a.index) || 0) - (Number(b.index) || 0));
-                        stream.indexBaseByRequest = baseByReq;
-                        streamingSvc.activeStreams.set(msgId, stream);
-                    }
-                    /* eslint-enable global-require */
-                    /* eslint-enable @typescript-eslint/no-var-requires */
-                } catch { /* noop */ }
-                const emittedItems: string[] = [];
-                for (const currentIndex of indices) {
-                    const block = indexedContent.get(currentIndex)!;
-                    if (block.type === 'text' && block.content) {
-                        // Emit only the delta since last emission for this index
-                        const previouslyEmittedLength = emittedTextLength.get(currentIndex) || 0;
-                        const newContent = block.content.substring(previouslyEmittedLength);
-                        if (newContent.length > 0) {
-                            // REMOVED: position calculation - canonicalBlocks handles ordering
-                            onChunk(newContent, null, false, currentIndex, requestId); // Use index instead of position
-                            emittedTextLength.set(currentIndex, block.content.length);
-                            emittedItems.push(`text[${currentIndex}]:"${newContent.substring(0, 30)}${newContent.length > 30 ? '...' : ''}"`);
-                        }
-                    } else if (block.type === 'tool_use' && block.toolCall) {
-                        // REMOVED: position calculation - canonicalBlocks handles ordering
-                        const toolCallWithIndex = { ...block.toolCall }; // No position field
-                        if (!initializedToolCalls.has(toolCallWithIndex.id)) {
-                            initializedToolCalls.add(toolCallWithIndex.id);
-                            onToolCall(toolCallWithIndex);
-                            emittedItems.push(`tool_init[${currentIndex}]:${block.toolCall.name}`);
-                        }
-                        // Always send updates so UIs can reflect progress
-                        onToolCallUpdate(toolCallWithIndex);
-                        if (toolCallWithIndex.status === 'ready' && !completedToolCalls.has(toolCallWithIndex.id)) {
-                            completedToolCalls.add(toolCallWithIndex.id);
-                            onToolCallComplete(toolCallWithIndex);
-                            emittedItems.push(`tool_complete[${currentIndex}]:${block.toolCall.name}`);
-                        }
-                    }
-                }
-                if (emittedItems.length > 0) {
-                    logger.debug(`[GPT-5 CANONICAL DEBUG] Emitted content: ${emittedItems.join(', ')}`);
-                }
-                // Sync current canonical blocks to streaming cache for live renderPlan
-                try {
-                    (async () => {
-                        const streamingModule = await import('../../streamingService');
-                        const streamingSvc: any = (streamingModule as any).default || (streamingModule as any);
-                        const msgId = (options as any).messageId;
-                        if (msgId && streamingSvc?.activeStreams?.get) {
-                            const stream: any = streamingSvc.activeStreams.get(msgId);
-                            if (stream) {
-                                // Compute a stable global index base per requestId so subsequent iterations don't overwrite earlier blocks
-                                const existing: any[] = Array.isArray(stream.canonicalBlocks) ? stream.canonicalBlocks : [];
-                                const maxExisting = existing.length > 0 ? Math.max(...existing.map((b: any) => Number(b.index) || 0)) : -1;
-                                const baseByReq = ((stream as any).indexBaseByRequest || {}) as Record<string, number>;
-                                const base = typeof baseByReq[requestId] === 'number' ? baseByReq[requestId] : (maxExisting + 1);
-                                baseByReq[requestId] = base;
+			const emitReadyContent = () => {
+				// Process content blocks in sorted index order, not assuming contiguous from 0
+				const indices = Array.from(indexedContent.keys()).sort((a, b) => a - b);
+				// Sync canonical blocks to streaming cache BEFORE emitting chunks so WS 'message:chunk' can include renderPlan
+				try {
+					/* eslint-disable @typescript-eslint/no-var-requires */
+					/* eslint-disable global-require */
+					const streamingModule = require('../../streamingService');
+					const streamingSvc = streamingModule.default || streamingModule;
+					const msgId = (options as any).messageId;
+					if (msgId && streamingSvc?.activeStreams?.get) {
+						const stream: any = streamingSvc.activeStreams.get(msgId) || {};
+						const existing: any[] = Array.isArray(stream.canonicalBlocks) ? stream.canonicalBlocks : [];
+						const maxExisting = existing.length > 0 ? Math.max(...existing.map((b: any) => Number(b.index) || 0)) : -1;
+						const baseByReq = (stream.indexBaseByRequest || {}) as Record<string, number>;
+						const base = typeof baseByReq[requestId] === 'number' ? baseByReq[requestId] : (maxExisting + 1);
+						baseByReq[requestId] = base;
+						const orderedLocal = Array.from(indexedContent.keys()).sort((a, b) => a - b).map((idx) => {
+							const b = indexedContent.get(idx)!;
+							const globalIdx = base + idx;
+							if (b.type === 'text') return { index: globalIdx, type: 'text', text: b.content || '' };
+							return { index: globalIdx, type: 'tool_use', tool: toolCallsByIndex.get(idx) };
+						});
+						const mergedByIndex = new Map<number, any>(existing.map((b: any) => [Number(b.index) || 0, b]));
+						for (const b of orderedLocal) mergedByIndex.set(Number(b.index) || 0, b);
+						stream.canonicalBlocks = Array.from(mergedByIndex.values()).sort((a: any, b: any) => (Number(a.index) || 0) - (Number(b.index) || 0));
+						stream.indexBaseByRequest = baseByReq;
+						streamingSvc.activeStreams.set(msgId, stream);
+					}
+					/* eslint-enable global-require */
+					/* eslint-enable @typescript-eslint/no-var-requires */
+				} catch { /* noop */ }
+				const emittedItems: string[] = [];
+				for (const currentIndex of indices) {
+					const block = indexedContent.get(currentIndex)!;
+					if (block.type === 'text' && block.content) {
+						// Emit only the delta since last emission for this index
+						const previouslyEmittedLength = emittedTextLength.get(currentIndex) || 0;
+						const newContent = block.content.substring(previouslyEmittedLength);
+						if (newContent.length > 0) {
+							// REMOVED: position calculation - canonicalBlocks handles ordering
+							onChunk(newContent, null, false, currentIndex, requestId); // Use index instead of position
+							emittedTextLength.set(currentIndex, block.content.length);
+							emittedItems.push(`text[${currentIndex}]:"${newContent.substring(0, 30)}${newContent.length > 30 ? '...' : ''}"`);
+						}
+					} else if (block.type === 'tool_use' && block.toolCall) {
+						// REMOVED: position calculation - canonicalBlocks handles ordering
+						const toolCallWithIndex = { ...block.toolCall }; // No position field
+						if (!initializedToolCalls.has(toolCallWithIndex.id)) {
+							initializedToolCalls.add(toolCallWithIndex.id);
+							onToolCall(toolCallWithIndex);
+							emittedItems.push(`tool_init[${currentIndex}]:${block.toolCall.name}`);
+						}
+						// Always send updates so UIs can reflect progress
+						onToolCallUpdate(toolCallWithIndex);
+						if (toolCallWithIndex.status === 'ready' && !completedToolCalls.has(toolCallWithIndex.id)) {
+							completedToolCalls.add(toolCallWithIndex.id);
+							onToolCallComplete(toolCallWithIndex);
+							emittedItems.push(`tool_complete[${currentIndex}]:${block.toolCall.name}`);
+						}
+					}
+				}
+				if (emittedItems.length > 0) {
+					logger.debug(`[GPT-5 CANONICAL DEBUG] Emitted content: ${emittedItems.join(', ')}`);
+				}
+				// Sync current canonical blocks to streaming cache for live renderPlan
+				try {
+					(async () => {
+						const streamingModule = await import('../../streamingService');
+						const streamingSvc: any = (streamingModule as any).default || (streamingModule as any);
+						const msgId = (options as any).messageId;
+						if (msgId && streamingSvc?.activeStreams?.get) {
+							const stream: any = streamingSvc.activeStreams.get(msgId);
+							if (stream) {
+								// Compute a stable global index base per requestId so subsequent iterations don't overwrite earlier blocks
+								const existing: any[] = Array.isArray(stream.canonicalBlocks) ? stream.canonicalBlocks : [];
+								const maxExisting = existing.length > 0 ? Math.max(...existing.map((b: any) => Number(b.index) || 0)) : -1;
+								const baseByReq = ((stream as any).indexBaseByRequest || {}) as Record<string, number>;
+								const iteration = (options as any).iteration || 0;
+								const key = requestId + ':' + iteration;
+								const base = typeof baseByReq[key] === 'number' ? baseByReq[key] : (maxExisting + 1);
+								baseByReq[key] = base;
 
-                                // Merge current iteration blocks with global indices
-                                const orderedLocal = Array.from(indexedContent.keys()).sort((a,b)=>a-b).map((idx) => {
-                                    const b = indexedContent.get(idx)!;
-                                    const globalIdx = base + idx;
-                                    if (b.type === 'text') return { index: globalIdx, type: 'text', text: b.content || '' };
-                                    return { index: globalIdx, type: 'tool_use', tool: toolCallsByIndex.get(idx) };
-                                });
-                                const mergedByIndex = new Map<number, any>(existing.map((b: any) => [Number(b.index) || 0, b]));
-                                for (const b of orderedLocal) mergedByIndex.set(Number(b.index) || 0, b);
-                                stream.canonicalBlocks = Array.from(mergedByIndex.values()).sort((a: any, b: any) => (Number(a.index) || 0) - (Number(b.index) || 0));
-                                stream.indexBaseByRequest = baseByReq;
-                                streamingSvc.activeStreams.set(msgId, stream);
-                            }
-                        }
-                    })();
-                } catch { /* noop */ }
-            };
+								// Merge current iteration blocks with global indices
+								const orderedLocal = Array.from(indexedContent.keys()).sort((a, b) => a - b).map((idx) => {
+									const b = indexedContent.get(idx)!;
+									const globalIdx = base + idx;
+									if (b.type === 'text') return { index: globalIdx, type: 'text', text: b.content || '' };
+									return { index: globalIdx, type: 'tool_use', tool: toolCallsByIndex.get(idx) };
+								});
+								const mergedByIndex = new Map<number, any>(existing.map((b: any) => [Number(b.index) || 0, b]));
+								for (const b of orderedLocal) mergedByIndex.set(Number(b.index) || 0, b);
+								stream.canonicalBlocks = Array.from(mergedByIndex.values()).sort((a: any, b: any) => (Number(a.index) || 0) - (Number(b.index) || 0));
+								stream.indexBaseByRequest = baseByReq;
+								streamingSvc.activeStreams.set(msgId, stream);
+							}
+						}
+					})();
+				} catch { /* noop */ }
+			};
 
 			if (isGpt5) {
 				// Responses API streaming for GPT-5
 				const maxOut = (params as any).max_completion_tokens ?? params.max_tokens;
-                // Disable reasoning for GPT-5 temporarily
-                const enableReasoning = false;
-                const effort: 'low' | 'medium' | 'high' = (options as any).reasoningEffort || ((options.enableExtendedThinking || (options as any).thinkingBudget) ? 'medium' : 'low');
+				// Disable reasoning for GPT-5 temporarily
+				const enableReasoning = false;
+				const effort: 'low' | 'medium' | 'high' = (options as any).reasoningEffort || ((options.enableExtendedThinking || (options as any).thinkingBudget) ? 'medium' : 'low');
 				// Build Responses API input from Claude-style messages
 				const responsesInput: any[] = [];
 				for (const m of (params.messages || [])) {
@@ -656,70 +658,70 @@ export class OpenAIService {
 							}
 						}
 					}
-                    if (textParts.length > 0) {
+					if (textParts.length > 0) {
 						const sys = (params.system && String(params.system).trim()) ? `system: ${String(params.system).trim()}\n` : '';
 						simpleInputText = `${sys}${textParts.join('\n')}`.trim();
 					}
 				} catch { /* noop */ }
-                const responsesBody: any = {
-                    model,
-                    // Prefer structured input to preserve images; fallback to simple string only if we have no non-text parts
-                    input: (() => {
-                        const hasNonText = Array.isArray(responsesInput) && responsesInput.some((m: any) => Array.isArray(m?.content) && m.content.some((p: any) => p?.type !== 'input_text'));
-                        return hasNonText ? responsesInput : (simpleInputText || responsesInput);
-                    })(),
-                    tools: (() => {
-                        const mapped = this.convertOpenAIToolsToResponsesFormat(openaiTools) as any;
-                        const enableWeb = (process.env.OPENAI_WEB_SEARCH_ENABLED || 'true').toLowerCase() !== 'false';
-                        if (enableWeb && isGpt5) {
-                            const webTool: any = { type: 'web_search_preview' };
-                            // Optional search context size (low|medium|high). Default to 'medium' if unspecified.
-                            const ctxRaw = process.env.OPENAI_WEB_SEARCH_CONTEXT;
-                            const ctx = (ctxRaw && ctxRaw.toLowerCase()) || 'medium';
-                            if (ctx === 'low' || ctx === 'medium' || ctx === 'high') webTool.search_context_size = ctx;
-                            // Approximate user location: default to Texas region if unspecified
-                            const country = process.env.OPENAI_WEB_SEARCH_COUNTRY || 'US';
-                            const city = process.env.OPENAI_WEB_SEARCH_CITY || 'Austin';
-                            const region = process.env.OPENAI_WEB_SEARCH_REGION || 'Texas';
-                            webTool.user_location = { type: 'approximate', country, city, region };
-                            return Array.isArray(mapped) ? [...mapped, webTool] : [webTool];
-                        }
-                        return mapped;
-                    })(),
-                    reasoning: enableReasoning ? { effort } : undefined,
-                    text: { verbosity: 'medium' },
-                    instructions: typeof params.system === 'string' ? params.system : undefined,
-                    store: false,
-                    stream: true,
-                };
-                // Optional: structured outputs if caller requests; map to text.format (json_schema only)
-                if ((params as any).response_format) {
-                    try {
-                        const rf = (params as any).response_format;
-                        responsesBody.text = responsesBody.text || {};
-                        if (rf && typeof rf === 'object' && rf.type === 'json_schema') {
-                            responsesBody.text.format = rf; // pass through valid json_schema object
-                        } else if (typeof rf === 'string' && rf.toLowerCase().includes('json')) {
-                            // Map simple 'json' request to permissive json_schema
-                            responsesBody.text.format = {
-                                type: 'json_schema',
-                                json_schema: {
-                                    name: 'auto_schema',
-                                    schema: { type: 'object', additionalProperties: true },
-                                },
-                            };
-                        }
-                    } catch { /* noop */ }
-                }
-                // Optionally force web_search tool_choice for consistency/latency
-                try {
-                    const forceWeb = (process.env.OPENAI_WEB_SEARCH_FORCE || 'false').toLowerCase() === 'true';
-                    if (forceWeb && isGpt5) {
-                        (responsesBody as any).tool_choice = { type: 'web_search_preview' } as any;
-                    }
-                } catch { /* noop */ }
-                // Do NOT set text.format by default for plain text; omit unless structured output requested
-                if (typeof maxOut === 'number') responsesBody.max_output_tokens = maxOut;
+				const responsesBody: any = {
+					model,
+					// Prefer structured input to preserve images; fallback to simple string only if we have no non-text parts
+					input: (() => {
+						const hasNonText = Array.isArray(responsesInput) && responsesInput.some((m: any) => Array.isArray(m?.content) && m.content.some((p: any) => p?.type !== 'input_text'));
+						return hasNonText ? responsesInput : (simpleInputText || responsesInput);
+					})(),
+					tools: (() => {
+						const mapped = this.convertOpenAIToolsToResponsesFormat(openaiTools) as any;
+						const enableWeb = (process.env.OPENAI_WEB_SEARCH_ENABLED || 'true').toLowerCase() !== 'false';
+						if (enableWeb && isGpt5) {
+							const webTool: any = { type: 'web_search_preview' };
+							// Optional search context size (low|medium|high). Default to 'medium' if unspecified.
+							const ctxRaw = process.env.OPENAI_WEB_SEARCH_CONTEXT;
+							const ctx = (ctxRaw && ctxRaw.toLowerCase()) || 'medium';
+							if (ctx === 'low' || ctx === 'medium' || ctx === 'high') webTool.search_context_size = ctx;
+							// Approximate user location: default to Texas region if unspecified
+							const country = process.env.OPENAI_WEB_SEARCH_COUNTRY || 'US';
+							const city = process.env.OPENAI_WEB_SEARCH_CITY || 'Austin';
+							const region = process.env.OPENAI_WEB_SEARCH_REGION || 'Texas';
+							webTool.user_location = { type: 'approximate', country, city, region };
+							return Array.isArray(mapped) ? [...mapped, webTool] : [webTool];
+						}
+						return mapped;
+					})(),
+					reasoning: enableReasoning ? { effort } : undefined,
+					text: { verbosity: 'medium' },
+					instructions: typeof params.system === 'string' ? params.system : undefined,
+					store: false,
+					stream: true,
+				};
+				// Optional: structured outputs if caller requests; map to text.format (json_schema only)
+				if ((params as any).response_format) {
+					try {
+						const rf = (params as any).response_format;
+						responsesBody.text = responsesBody.text || {};
+						if (rf && typeof rf === 'object' && rf.type === 'json_schema') {
+							responsesBody.text.format = rf; // pass through valid json_schema object
+						} else if (typeof rf === 'string' && rf.toLowerCase().includes('json')) {
+							// Map simple 'json' request to permissive json_schema
+							responsesBody.text.format = {
+								type: 'json_schema',
+								json_schema: {
+									name: 'auto_schema',
+									schema: { type: 'object', additionalProperties: true },
+								},
+							};
+						}
+					} catch { /* noop */ }
+				}
+				// Optionally force web_search tool_choice for consistency/latency
+				try {
+					const forceWeb = (process.env.OPENAI_WEB_SEARCH_FORCE || 'false').toLowerCase() === 'true';
+					if (forceWeb && isGpt5) {
+						(responsesBody as any).tool_choice = { type: 'web_search_preview' } as any;
+					}
+				} catch { /* noop */ }
+				// Do NOT set text.format by default for plain text; omit unless structured output requested
+				if (typeof maxOut === 'number') responsesBody.max_output_tokens = maxOut;
 
 				// Acquire global GPT-5 slot (TPM + RPM + concurrency)
 				const releaseSlot = await this.acquireGpt5RateSlot(model, this.estimateTokensForResponsesBody(responsesBody));
@@ -795,7 +797,7 @@ export class OpenAIService {
 								reject(e);
 							}
 						};
-						
+
 						const safeReject = (error: any) => {
 							try {
 								// Handle AbortError gracefully
@@ -833,7 +835,7 @@ export class OpenAIService {
 									// Delay thinking_complete until Responses reports reasoning completion; no-op here
 								}
 								fullText += delta;
-								
+
 								// INDEX-BASED POSITIONING: Store text at its proper index (EVENT PATH)
 								logger.debug(`[GPT-5 POSITIONING DEBUG] Text delta at index ${outputIndex}: "${delta.substring(0, 50)}${delta.length > 50 ? '...' : ''}"`);
 								const existingBlock = indexedContent.get(outputIndex);
@@ -849,10 +851,10 @@ export class OpenAIService {
 									});
 								}
 								ensureCanonicalBlock(outputIndex, 'text');
-								
+
 								textPosition = fullText.length;
 								if (snapshot) lastTextSnapshot = snapshot;
-								
+
 								// INDEX-BASED POSITIONING: Emit content in proper order (EVENT PATH)
 								emitReadyContent();
 							}
@@ -878,10 +880,10 @@ export class OpenAIService {
 								rawArgs,
 							};
 							toolCallsByIndex.set(idx, assembled);
-							
+
 							// INDEX-BASED POSITIONING: Store tool call at its proper index (EVENT PATH)
 							logger.debug(`[GPT-5 POSITIONING DEBUG] Tool call delta ${name} at index ${idx}, args: "${argsDelta.substring(0, 100)}${argsDelta.length > 100 ? '...' : ''}"`);
-							
+
 							// IMPORTANT: Only update the tool call, don't replace the entire block (preserve any existing data)
 							const existingBlock = indexedContent.get(idx);
 							if (existingBlock?.type === 'tool_use') {
@@ -896,7 +898,7 @@ export class OpenAIService {
 								});
 							}
 							ensureCanonicalBlock(idx, 'tool_use');
-							
+
 							// INDEX-BASED POSITIONING: Emit content in proper order (EVENT PATH)
 							emitReadyContent();
 						};
@@ -909,7 +911,7 @@ export class OpenAIService {
 									status: 'ready',
 									input: (() => { try { return JSON.parse(call.rawArgs || '{}'); } catch { return {}; } })(),
 								};
-								
+
 								// INDEX-BASED POSITIONING: Update the tool call in the indexed content (EVENT PATH)
 								logger.debug(`[GPT-5 POSITIONING DEBUG] Tool call ${call.name} completed at index ${idx}`);
 								const existingBlock = indexedContent.get(idx);
@@ -922,7 +924,7 @@ export class OpenAIService {
 										toolCall: finalized
 									});
 								}
-								
+
 								// NO DIRECT CALLBACKS! Only emit through emitReadyContent
 								// INDEX-BASED POSITIONING: Emit content in proper order (EVENT PATH)
 								emitReadyContent();
@@ -950,7 +952,7 @@ export class OpenAIService {
 										rawArgs: existing?.rawArgs || '',
 									};
 									toolCallsByIndex.set(idx, assembled);
-									
+
 									// INDEX-BASED POSITIONING: Store tool call at its proper index (EVENT PATH)
 									logger.debug(`[GPT-5 POSITIONING DEBUG] Tool call ${name} added at index ${idx}`);
 									indexedContent.set(idx, {
@@ -1026,28 +1028,28 @@ export class OpenAIService {
 								}
 							} catch { /* noop */ }
 						};
-                        const onContentPartAdded = async (event: any) => {
-                            try {
-                                const part = event?.part;
-                                if (!part) return;
-                                if (part.type === 'reasoning') {
-                                    reasoningPartCount++;
-                                    const text = typeof part.text === 'string' ? part.text : '';
-                                    if (text && (options as any).messageId && (options as any).chatId) {
-                                        const streamingModule = await import('../../streamingService');
-                                        const streamingSvc = (streamingModule as any).default || (streamingModule as any);
-                                        if (streamingSvc && typeof streamingSvc['handleThinkingChunk'] === 'function') {
-                                            streamingSvc.handleThinkingChunk((options as any).messageId, (options as any).chatId, text, '', reasoningSignature, false);
-                                        }
-                                    }
-                                }
-                            } catch { /* noop */ }
-                        };
-                        const onReasoningDelta = async (event: any) => {
-                            reasoningDeltaCount++;
+						const onContentPartAdded = async (event: any) => {
+							try {
+								const part = event?.part;
+								if (!part) return;
+								if (part.type === 'reasoning') {
+									reasoningPartCount++;
+									const text = typeof part.text === 'string' ? part.text : '';
+									if (text && (options as any).messageId && (options as any).chatId) {
+										const streamingModule = await import('../../streamingService');
+										const streamingSvc = (streamingModule as any).default || (streamingModule as any);
+										if (streamingSvc && typeof streamingSvc['handleThinkingChunk'] === 'function') {
+											streamingSvc.handleThinkingChunk((options as any).messageId, (options as any).chatId, text, '', reasoningSignature, false);
+										}
+									}
+								}
+							} catch { /* noop */ }
+						};
+						const onReasoningDelta = async (event: any) => {
+							reasoningDeltaCount++;
 							const sig = event?.signature || event?.id;
 							if (sig) reasoningSignature = sig;
-							
+
 							// Clear heartbeat when we get actual reasoning data
 							const stream = this.activeStreams.get(requestId);
 							if (stream?.thinkingHeartbeat) {
@@ -1055,44 +1057,44 @@ export class OpenAIService {
 								stream.thinkingHeartbeat = undefined;
 								this.activeStreams.set(requestId, stream);
 							}
-							
+
 							onThinkingProgress({ status: 'thinking_in_progress', progress: 75, signature: reasoningSignature });
-                            // Append ONLY real reasoning text if provided by the event (tolerate multiple shapes)
-                            try {
-                                const textChunk: string = (() => {
-                                    if (typeof event?.delta === 'string') return event.delta;
-                                    if (typeof event?.text === 'string') return event.text;
-                                    const d = event?.delta || event;
-                                    // Common SDK shapes
-                                    if (typeof d?.reasoning_text === 'string') return d.reasoning_text;
-                                    if (Array.isArray(d?.content)) {
-                                        // Find any reasoning/text parts
-                                        const parts = d.content
-                                            .map((p: any) => (typeof p?.text === 'string' ? p.text : ''))
-                                            .filter(Boolean);
-                                        if (parts.length) return parts.join('');
-                                    }
-                                    if (Array.isArray(d?.reasoning)) {
-                                        const parts = d.reasoning
-                                            .map((p: any) => (typeof p?.text === 'string' ? p.text : ''))
-                                            .filter(Boolean);
-                                        if (parts.length) return parts.join('');
-                                    }
-                                    return '';
-                                })();
-                                if (textChunk && (options as any).messageId && (options as any).chatId) {
-                                    const streamingModule = await import('../../streamingService');
-                                    const streamingSvc = (streamingModule as any).default || (streamingModule as any);
-                                    if (streamingSvc && typeof streamingSvc['handleThinkingChunk'] === 'function') {
-                                        streamingSvc.handleThinkingChunk((options as any).messageId, (options as any).chatId, textChunk, '', reasoningSignature, false);
-                                    }
-                                }
-                            } catch { /* noop */ }
+							// Append ONLY real reasoning text if provided by the event (tolerate multiple shapes)
+							try {
+								const textChunk: string = (() => {
+									if (typeof event?.delta === 'string') return event.delta;
+									if (typeof event?.text === 'string') return event.text;
+									const d = event?.delta || event;
+									// Common SDK shapes
+									if (typeof d?.reasoning_text === 'string') return d.reasoning_text;
+									if (Array.isArray(d?.content)) {
+										// Find any reasoning/text parts
+										const parts = d.content
+											.map((p: any) => (typeof p?.text === 'string' ? p.text : ''))
+											.filter(Boolean);
+										if (parts.length) return parts.join('');
+									}
+									if (Array.isArray(d?.reasoning)) {
+										const parts = d.reasoning
+											.map((p: any) => (typeof p?.text === 'string' ? p.text : ''))
+											.filter(Boolean);
+										if (parts.length) return parts.join('');
+									}
+									return '';
+								})();
+								if (textChunk && (options as any).messageId && (options as any).chatId) {
+									const streamingModule = await import('../../streamingService');
+									const streamingSvc = (streamingModule as any).default || (streamingModule as any);
+									if (streamingSvc && typeof streamingSvc['handleThinkingChunk'] === 'function') {
+										streamingSvc.handleThinkingChunk((options as any).messageId, (options as any).chatId, textChunk, '', reasoningSignature, false);
+									}
+								}
+							} catch { /* noop */ }
 						};
 						const onReasoningCompleted = (event: any) => {
 							if (event?.encrypted_content) encryptedReasoning = event.encrypted_content;
 							if (event?.signature) reasoningSignature = event.signature;
-							
+
 							// Clean up thinking heartbeat
 							const stream = this.activeStreams.get(requestId);
 							if (stream?.thinkingHeartbeat) {
@@ -1100,17 +1102,17 @@ export class OpenAIService {
 								stream.thinkingHeartbeat = undefined;
 								this.activeStreams.set(requestId, stream);
 							}
-							
+
 							onThinkingProgress({ status: 'thinking_complete', progress: 100, signature: reasoningSignature });
 						};
-                        const onReasoningSummary = (event: any) => {
-                            // Be tolerant to various SDK shapes for summary text
-                            reasoningSummary = (
-                                event?.text ||
-                                event?.summary?.text ||
-                                (Array.isArray(event?.content) ? event.content.map((c: any) => c?.text).filter(Boolean).join('\n') : '') ||
-                                ''
-                            );
+						const onReasoningSummary = (event: any) => {
+							// Be tolerant to various SDK shapes for summary text
+							reasoningSummary = (
+								event?.text ||
+								event?.summary?.text ||
+								(Array.isArray(event?.content) ? event.content.map((c: any) => c?.text).filter(Boolean).join('\n') : '') ||
+								''
+							);
 							try {
 								if (reasoningSummary && typeof onThinkingSummary === 'function') {
 									onThinkingSummary(reasoningSummary, false);
@@ -1119,15 +1121,15 @@ export class OpenAIService {
 								/* noop */
 							}
 						};
-                        const onCompleted = () => {
-                            logger.info(`[OpenAIService] Reasoning stats for request ${requestId}: delta=${reasoningDeltaCount}, parts=${reasoningPartCount}, summary=${reasoningSummary ? 'yes' : 'no'}`);
-                            
-                            // INDEX-BASED POSITIONING: Final emit of any remaining content (EVENT PATH)
-                            logger.debug(`[GPT-5 POSITIONING DEBUG] Event stream completed, final content emission`);
-                            emitReadyContent();
-                            
-                            safeResolve();
-                        };
+						const onCompleted = () => {
+							logger.info(`[OpenAIService] Reasoning stats for request ${requestId}: delta=${reasoningDeltaCount}, parts=${reasoningPartCount}, summary=${reasoningSummary ? 'yes' : 'no'}`);
+
+							// INDEX-BASED POSITIONING: Final emit of any remaining content (EVENT PATH)
+							logger.debug(`[GPT-5 POSITIONING DEBUG] Event stream completed, final content emission`);
+							emitReadyContent();
+
+							safeResolve();
+						};
 						const onErrorEvt = (event: any) => safeReject(new Error(event?.error?.message || 'OpenAI Responses stream error'));
 						s.on('response.output_text.delta', onTextDelta);
 						s.on('response.function_call_arguments.delta', onFuncDelta);
@@ -1196,9 +1198,12 @@ export class OpenAIService {
 											const existing: any[] = Array.isArray((stream as any).canonicalBlocks) ? (stream as any).canonicalBlocks : [];
 											const maxExisting = existing.length > 0 ? Math.max(...existing.map((b: any) => Number(b.index) || 0)) : -1;
 											const baseByReq = ((stream as any).indexBaseByRequest || {}) as Record<string, number>;
-											const base = typeof baseByReq[requestId] === 'number' ? baseByReq[requestId] : (maxExisting + 1);
-											baseByReq[requestId] = base;
-											const orderedLocal = Array.from(indexedContent.keys()).sort((a,b)=>a-b).map((idx) => {
+											const iteration = (options as any).iteration || 0;
+											const key = requestId + ':' + iteration;
+											// Use existing base if established during streaming, otherwise append new
+											const base = typeof baseByReq[key] === 'number' ? baseByReq[key] : (maxExisting + 1);
+											baseByReq[key] = base;
+											const orderedLocal = Array.from(indexedContent.keys()).sort((a, b) => a - b).map((idx) => {
 												const b = indexedContent.get(idx)!;
 												const globalIdx = base + idx;
 												if (b.type === 'text') return { index: globalIdx, type: 'text', text: b.content || '' };
@@ -1235,191 +1240,191 @@ export class OpenAIService {
 								logger.info(`[OpenAIService] Async iterator stream ${requestId} cancelled gracefully`);
 								break;
 							}
-						const type = event?.type;
-						if (type === 'response.output_text.delta' || type === 'response.text.delta') {
-							const outputIndex = typeof event?.output_index === 'number' ? event.output_index : 0;
-							const snapshot: string = typeof event?.snapshot === 'string' ? event.snapshot : '';
-							let delta = event?.delta || '';
-							if (!delta && snapshot) {
-								delta = snapshot.substring(lastTextSnapshot.length);
-							}
-							if (delta) {
-								fullText += delta;
-								
-								// INDEX-BASED POSITIONING: Store text at its proper index (ASYNC ITERATOR PATH)
-								logger.debug(`[GPT-5 POSITIONING DEBUG] ASYNC: Text delta at index ${outputIndex}: "${delta.substring(0, 50)}${delta.length > 50 ? '...' : ''}"`);
-								const existingBlock = indexedContent.get(outputIndex);
-								if (existingBlock?.type === 'text') {
-									// Update existing text block
-									existingBlock.content = (existingBlock.content || '') + delta;
-								} else {
-									// Create new text block
-									indexedContent.set(outputIndex, {
-										index: outputIndex,
-										type: 'text',
-										content: delta
-									});
+							const type = event?.type;
+							if (type === 'response.output_text.delta' || type === 'response.text.delta') {
+								const outputIndex = typeof event?.output_index === 'number' ? event.output_index : 0;
+								const snapshot: string = typeof event?.snapshot === 'string' ? event.snapshot : '';
+								let delta = event?.delta || '';
+								if (!delta && snapshot) {
+									delta = snapshot.substring(lastTextSnapshot.length);
 								}
-								ensureCanonicalBlock(outputIndex, 'text');
-								
-								textPosition = fullText.length;
-								if (snapshot) lastTextSnapshot = snapshot;
-								
-								// INDEX-BASED POSITIONING: Emit content in proper order (ASYNC ITERATOR PATH)
-								emitReadyContent();
-							}
-						} else if (type === 'response.function_call_arguments.delta') {
-							const idx = typeof event?.output_index === 'number' ? event.output_index : 0;
-							const existent = functionCallNamesByIndex.get(idx);
-							const id = existent?.id || toolCallsByIndex.get(idx)?.id || uuidv4();
-							const name = existent?.name || toolCallsByIndex.get(idx)?.name || 'unknown_tool';
-							const argsDelta = event?.delta || event?.arguments || '';
-							const prev = toolCallsByIndex.get(idx);
-							const rawArgs = (prev?.rawArgs || '') + argsDelta;
-							const assembled: ClaudeToolCall & { rawArgs?: string } = {
-								id,
-								name,
-								input: (() => { try { return JSON.parse(rawArgs || '{}'); } catch { return {}; } })(),
-								type: 'tool_use',
-								status: 'in_progress',
-								partialInputChunk: argsDelta,
-								accumulatedInput: rawArgs,
-								position: 0, // Will be calculated correctly based on index
-								sequence: idx,
-								rawArgs,
-							};
-							toolCallsByIndex.set(idx, assembled);
-							ensureCanonicalBlock(idx, 'tool_use');
+								if (delta) {
+									fullText += delta;
 
-							// INDEX-BASED POSITIONING: Store tool call at its proper index (ASYNC ITERATOR PATH)
-							logger.debug(`[GPT-5 POSITIONING DEBUG] ASYNC: Tool call delta ${name} at index ${idx}, args: "${argsDelta.substring(0, 100)}${argsDelta.length > 100 ? '...' : ''}"`);
-							
-							// IMPORTANT: Only update the tool call, don't replace the entire block (preserve any existing data)
-							const existingBlock = indexedContent.get(idx);
-							if (existingBlock?.type === 'tool_use') {
-								// Update existing tool call block
-								existingBlock.toolCall = assembled;
-							} else {
-								// Create new tool call block
-								indexedContent.set(idx, {
-									index: idx,
+									// INDEX-BASED POSITIONING: Store text at its proper index (ASYNC ITERATOR PATH)
+									logger.debug(`[GPT-5 POSITIONING DEBUG] ASYNC: Text delta at index ${outputIndex}: "${delta.substring(0, 50)}${delta.length > 50 ? '...' : ''}"`);
+									const existingBlock = indexedContent.get(outputIndex);
+									if (existingBlock?.type === 'text') {
+										// Update existing text block
+										existingBlock.content = (existingBlock.content || '') + delta;
+									} else {
+										// Create new text block
+										indexedContent.set(outputIndex, {
+											index: outputIndex,
+											type: 'text',
+											content: delta
+										});
+									}
+									ensureCanonicalBlock(outputIndex, 'text');
+
+									textPosition = fullText.length;
+									if (snapshot) lastTextSnapshot = snapshot;
+
+									// INDEX-BASED POSITIONING: Emit content in proper order (ASYNC ITERATOR PATH)
+									emitReadyContent();
+								}
+							} else if (type === 'response.function_call_arguments.delta') {
+								const idx = typeof event?.output_index === 'number' ? event.output_index : 0;
+								const existent = functionCallNamesByIndex.get(idx);
+								const id = existent?.id || toolCallsByIndex.get(idx)?.id || uuidv4();
+								const name = existent?.name || toolCallsByIndex.get(idx)?.name || 'unknown_tool';
+								const argsDelta = event?.delta || event?.arguments || '';
+								const prev = toolCallsByIndex.get(idx);
+								const rawArgs = (prev?.rawArgs || '') + argsDelta;
+								const assembled: ClaudeToolCall & { rawArgs?: string } = {
+									id,
+									name,
+									input: (() => { try { return JSON.parse(rawArgs || '{}'); } catch { return {}; } })(),
 									type: 'tool_use',
-									toolCall: assembled
-								});
-							}
-							
-							// INDEX-BASED POSITIONING: Emit content in proper order (ASYNC ITERATOR PATH)
-							emitReadyContent();
-						} else if (type === 'response.function_call_arguments.done') {
-							const idx = typeof event?.output_index === 'number' ? event.output_index : 0;
-							const call = toolCallsByIndex.get(idx);
-							if (call) {
-								const finalized: ClaudeToolCall = {
-									...call,
-									status: 'ready',
-									input: (() => { try { return JSON.parse(call.rawArgs || '{}'); } catch { return {}; } })(),
+									status: 'in_progress',
+									partialInputChunk: argsDelta,
+									accumulatedInput: rawArgs,
+									position: 0, // Will be calculated correctly based on index
+									sequence: idx,
+									rawArgs,
 								};
+								toolCallsByIndex.set(idx, assembled);
+								ensureCanonicalBlock(idx, 'tool_use');
 
-								// INDEX-BASED POSITIONING: Update the tool call in the indexed content (ASYNC ITERATOR PATH)
-								logger.debug(`[GPT-5 POSITIONING DEBUG] ASYNC: Tool call ${call.name} completed at index ${idx}`);
+								// INDEX-BASED POSITIONING: Store tool call at its proper index (ASYNC ITERATOR PATH)
+								logger.debug(`[GPT-5 POSITIONING DEBUG] ASYNC: Tool call delta ${name} at index ${idx}, args: "${argsDelta.substring(0, 100)}${argsDelta.length > 100 ? '...' : ''}"`);
+
+								// IMPORTANT: Only update the tool call, don't replace the entire block (preserve any existing data)
 								const existingBlock = indexedContent.get(idx);
 								if (existingBlock?.type === 'tool_use') {
-									existingBlock.toolCall = finalized;
+									// Update existing tool call block
+									existingBlock.toolCall = assembled;
 								} else {
+									// Create new tool call block
 									indexedContent.set(idx, {
 										index: idx,
 										type: 'tool_use',
-										toolCall: finalized
+										toolCall: assembled
 									});
 								}
-								
-								// NO DIRECT CALLBACKS! Only emit through emitReadyContent
+
 								// INDEX-BASED POSITIONING: Emit content in proper order (ASYNC ITERATOR PATH)
 								emitReadyContent();
-							}
-						} else if (type === 'response.output_item.added') {
-							try {
-								const item = event?.item;
-								if (item?.type === 'function_call') {
-									const idx = typeof event?.output_index === 'number' ? event.output_index : 0;
-									const id = item?.id || uuidv4();
-									const name = item?.name || 'unknown_tool';
-									functionCallNamesByIndex.set(idx, { id, name });
-									const existing = toolCallsByIndex.get(idx);
-									const assembled: ClaudeToolCall & { rawArgs?: string } = {
-										id: existing?.id || id,
-										name,
-										input: existing?.input || {},
-										type: 'tool_use',
-										status: 'in_progress',
-										partialInputChunk: existing?.partialInputChunk || '',
-										accumulatedInput: existing?.rawArgs || '',
-										position: 0, // Will be calculated correctly based on index
-										sequence: idx,
-										rawArgs: existing?.rawArgs || '',
+							} else if (type === 'response.function_call_arguments.done') {
+								const idx = typeof event?.output_index === 'number' ? event.output_index : 0;
+								const call = toolCallsByIndex.get(idx);
+								if (call) {
+									const finalized: ClaudeToolCall = {
+										...call,
+										status: 'ready',
+										input: (() => { try { return JSON.parse(call.rawArgs || '{}'); } catch { return {}; } })(),
 									};
-									toolCallsByIndex.set(idx, assembled);
-									ensureCanonicalBlock(idx, 'tool_use');
+
+									// INDEX-BASED POSITIONING: Update the tool call in the indexed content (ASYNC ITERATOR PATH)
+									logger.debug(`[GPT-5 POSITIONING DEBUG] ASYNC: Tool call ${call.name} completed at index ${idx}`);
+									const existingBlock = indexedContent.get(idx);
+									if (existingBlock?.type === 'tool_use') {
+										existingBlock.toolCall = finalized;
+									} else {
+										indexedContent.set(idx, {
+											index: idx,
+											type: 'tool_use',
+											toolCall: finalized
+										});
+									}
+
+									// NO DIRECT CALLBACKS! Only emit through emitReadyContent
+									// INDEX-BASED POSITIONING: Emit content in proper order (ASYNC ITERATOR PATH)
+									emitReadyContent();
 								}
-							} catch { /* noop */ }
-                    } else if (type === 'response.reasoning.delta') {
-                            const sig = event?.signature || event?.id;
-                            if (sig) reasoningSignature = sig;
-                            onThinkingProgress({ status: 'thinking_in_progress', progress: 50, signature: reasoningSignature });
-                            // Append ONLY real reasoning text if provided by the event
-                            try {
-                                const textChunk: string = typeof (event as any)?.delta === 'string'
-                                    ? (event as any).delta
-                                    : (typeof (event as any)?.text === 'string' ? (event as any).text : '');
-                                if (textChunk && (options as any).messageId && (options as any).chatId) {
-                                    const streamingModule = await import('../../streamingService');
-                                    const streamingSvc = (streamingModule as any).default || (streamingModule as any);
-                                    if (streamingSvc && typeof streamingSvc['handleThinkingChunk'] === 'function') {
-                                        streamingSvc.handleThinkingChunk((options as any).messageId, (options as any).chatId, textChunk, '', reasoningSignature, false);
-                                    }
-                                }
-                            } catch { /* noop */ }
-						} else if (type === 'response.reasoning.completed') {
-							if (event?.encrypted_content) encryptedReasoning = event.encrypted_content;
-							if (event?.signature) reasoningSignature = event.signature;
-						} else if (type === 'response.reasoning.summary') {
-							reasoningSummary = event?.text;
-							try {
-								if (reasoningSummary && typeof onThinkingSummary === 'function') {
-									onThinkingSummary(reasoningSummary, !!encryptedReasoning);
+							} else if (type === 'response.output_item.added') {
+								try {
+									const item = event?.item;
+									if (item?.type === 'function_call') {
+										const idx = typeof event?.output_index === 'number' ? event.output_index : 0;
+										const id = item?.id || uuidv4();
+										const name = item?.name || 'unknown_tool';
+										functionCallNamesByIndex.set(idx, { id, name });
+										const existing = toolCallsByIndex.get(idx);
+										const assembled: ClaudeToolCall & { rawArgs?: string } = {
+											id: existing?.id || id,
+											name,
+											input: existing?.input || {},
+											type: 'tool_use',
+											status: 'in_progress',
+											partialInputChunk: existing?.partialInputChunk || '',
+											accumulatedInput: existing?.rawArgs || '',
+											position: 0, // Will be calculated correctly based on index
+											sequence: idx,
+											rawArgs: existing?.rawArgs || '',
+										};
+										toolCallsByIndex.set(idx, assembled);
+										ensureCanonicalBlock(idx, 'tool_use');
+									}
+								} catch { /* noop */ }
+							} else if (type === 'response.reasoning.delta') {
+								const sig = event?.signature || event?.id;
+								if (sig) reasoningSignature = sig;
+								onThinkingProgress({ status: 'thinking_in_progress', progress: 50, signature: reasoningSignature });
+								// Append ONLY real reasoning text if provided by the event
+								try {
+									const textChunk: string = typeof (event as any)?.delta === 'string'
+										? (event as any).delta
+										: (typeof (event as any)?.text === 'string' ? (event as any).text : '');
+									if (textChunk && (options as any).messageId && (options as any).chatId) {
+										const streamingModule = await import('../../streamingService');
+										const streamingSvc = (streamingModule as any).default || (streamingModule as any);
+										if (streamingSvc && typeof streamingSvc['handleThinkingChunk'] === 'function') {
+											streamingSvc.handleThinkingChunk((options as any).messageId, (options as any).chatId, textChunk, '', reasoningSignature, false);
+										}
+									}
+								} catch { /* noop */ }
+							} else if (type === 'response.reasoning.completed') {
+								if (event?.encrypted_content) encryptedReasoning = event.encrypted_content;
+								if (event?.signature) reasoningSignature = event.signature;
+							} else if (type === 'response.reasoning.summary') {
+								reasoningSummary = event?.text;
+								try {
+									if (reasoningSummary && typeof onThinkingSummary === 'function') {
+										onThinkingSummary(reasoningSummary, !!encryptedReasoning);
+									}
+								} catch (e) {
+									/* noop */
 								}
-							} catch (e) {
-								/* noop */
+							} else if (type === 'response.content_part.added') {
+								try {
+									const part = event?.part;
+									if (part?.type === 'reasoning') {
+										onThinkingProgress({ status: 'thinking_in_progress', progress: 50 });
+										const text = typeof part.text === 'string' ? part.text : '';
+										if (text && (options as any).messageId && (options as any).chatId) {
+											const streamingModule = await import('../../streamingService');
+											const streamingSvc = (streamingModule as any).default || (streamingModule as any);
+											if (streamingSvc && typeof streamingSvc['handleThinkingChunk'] === 'function') {
+												streamingSvc.handleThinkingChunk((options as any).messageId, (options as any).chatId, text, '', reasoningSignature, false);
+											}
+										}
+									}
+								} catch { /* noop */ }
+							} else if (type === 'response.error') {
+								throw new Error(event?.error?.message || 'OpenAI Responses stream error');
+							} else if (type === 'response.completed') {
+								// INDEX-BASED POSITIONING: Final emit of any remaining content (ASYNC ITERATOR PATH)
+								logger.debug(`[GPT-5 POSITIONING DEBUG] ASYNC: Stream completed, final content emission`);
+								emitReadyContent();
+								break;
 							}
-                        } else if (type === 'response.content_part.added') {
-                            try {
-                                const part = event?.part;
-                                if (part?.type === 'reasoning') {
-                                    onThinkingProgress({ status: 'thinking_in_progress', progress: 50 });
-                                    const text = typeof part.text === 'string' ? part.text : '';
-                                    if (text && (options as any).messageId && (options as any).chatId) {
-                                        const streamingModule = await import('../../streamingService');
-                                        const streamingSvc = (streamingModule as any).default || (streamingModule as any);
-                                        if (streamingSvc && typeof streamingSvc['handleThinkingChunk'] === 'function') {
-                                            streamingSvc.handleThinkingChunk((options as any).messageId, (options as any).chatId, text, '', reasoningSignature, false);
-                                        }
-                                    }
-                                }
-                            } catch { /* noop */ }
-						} else if (type === 'response.error') {
-							throw new Error(event?.error?.message || 'OpenAI Responses stream error');
-						} else if (type === 'response.completed') {
-							// INDEX-BASED POSITIONING: Final emit of any remaining content (ASYNC ITERATOR PATH)
-							logger.debug(`[GPT-5 POSITIONING DEBUG] ASYNC: Stream completed, final content emission`);
-							emitReadyContent();
-							break;
 						}
-					}
 					} catch (iteratorError: any) {
 						// INDEX-BASED POSITIONING: Final emit of remaining content on error (ASYNC ITERATOR PATH)
 						logger.debug(`[GPT-5 POSITIONING DEBUG] ASYNC: Stream error, final content emission`);
 						emitReadyContent();
-						
+
 						// Handle async iterator errors gracefully
 						if (iteratorError?.name === 'AbortError' || iteratorError?.message?.includes('abort') || iteratorError?.code === 'ABORT_ERR' || isCancelled) {
 							logger.info(`[OpenAIService] Async iterator stream ${requestId} aborted gracefully: ${iteratorError?.message || 'cancelled'}`);
@@ -1508,42 +1513,42 @@ export class OpenAIService {
 							logger.info(`[OpenAIService] Chat completions stream ${requestId} cancelled gracefully`);
 							break;
 						}
-					const choice = chunk?.choices?.[0];
-					if (!choice) continue;
-					const delta = choice.delta || {};
+						const choice = chunk?.choices?.[0];
+						if (!choice) continue;
+						const delta = choice.delta || {};
 
-					if (typeof delta.content === 'string' && delta.content.length > 0) {
-						fullText += delta.content;
-						onChunk(delta.content, null, false, textPosition, requestId);
-						textPosition = fullText.length;
-					}
+						if (typeof delta.content === 'string' && delta.content.length > 0) {
+							fullText += delta.content;
+							onChunk(delta.content, null, false, textPosition, requestId);
+							textPosition = fullText.length;
+						}
 
-					const tc = delta.tool_calls;
-					if (Array.isArray(tc)) {
-						for (const t of tc) {
-							const idx = typeof t.index === 'number' ? t.index : 0;
-							const id = t.id || toolCallsByIndex.get(idx)?.id || uuidv4();
-							const name = t.function?.name || toolCallsByIndex.get(idx)?.name || 'unknown_tool';
-							const argsDelta = t.function?.arguments || '';
-							const prev = toolCallsByIndex.get(idx);
-							const rawArgs = (prev?.rawArgs || '') + argsDelta;
-							const assembled: ClaudeToolCall & { rawArgs?: string } = {
-								id,
-								name,
-								input: (() => { try { return JSON.parse(rawArgs || '{}'); } catch { return {}; } })(),
-								type: 'tool_use',
-								status: 'in_progress',
-								partialInputChunk: argsDelta,
-								accumulatedInput: rawArgs,
-								position: textPosition,
-								sequence: idx,
-								rawArgs,
-							};
-							toolCallsByIndex.set(idx, assembled);
-							onToolCallUpdate(assembled);
+						const tc = delta.tool_calls;
+						if (Array.isArray(tc)) {
+							for (const t of tc) {
+								const idx = typeof t.index === 'number' ? t.index : 0;
+								const id = t.id || toolCallsByIndex.get(idx)?.id || uuidv4();
+								const name = t.function?.name || toolCallsByIndex.get(idx)?.name || 'unknown_tool';
+								const argsDelta = t.function?.arguments || '';
+								const prev = toolCallsByIndex.get(idx);
+								const rawArgs = (prev?.rawArgs || '') + argsDelta;
+								const assembled: ClaudeToolCall & { rawArgs?: string } = {
+									id,
+									name,
+									input: (() => { try { return JSON.parse(rawArgs || '{}'); } catch { return {}; } })(),
+									type: 'tool_use',
+									status: 'in_progress',
+									partialInputChunk: argsDelta,
+									accumulatedInput: rawArgs,
+									position: textPosition,
+									sequence: idx,
+									rawArgs,
+								};
+								toolCallsByIndex.set(idx, assembled);
+								onToolCallUpdate(assembled);
+							}
 						}
 					}
-				}
 				} catch (streamIteratorError: any) {
 					// Handle Chat Completions iterator errors gracefully
 					if (streamIteratorError?.name === 'AbortError' || streamIteratorError?.message?.includes('abort') || streamIteratorError?.code === 'ABORT_ERR' || isCancelled) {
@@ -1622,7 +1627,7 @@ export class OpenAIService {
 				stream.thinkingHeartbeat = undefined;
 				this.activeStreams.set(requestId, stream);
 			}
-			
+
 			// Handle AbortError gracefully - don't propagate as error
 			if (err?.name === 'AbortError' || err?.message?.includes('abort') || err?.code === 'ABORT_ERR' || err?.message === 'REQUEST_CANCELLED' || isCancelled) {
 				logger.info(`[OpenAIService] Stream ${requestId} cancelled gracefully: ${err?.message || 'cancelled'}`);
@@ -1640,7 +1645,7 @@ export class OpenAIService {
 				onComplete(finalResponse);
 				return finalResponse;
 			}
-			
+
 			onError(err);
 			throw err;
 		} finally {
@@ -1650,10 +1655,10 @@ export class OpenAIService {
 			} catch (e) {
 				// Ignore cleanup errors
 			}
-			
+
 			// Clean up from activeStreams
 			this.activeStreams.delete(requestId);
-			
+
 			// Clean up messageId mapping
 			try {
 				const messageId = (options as any).messageId;

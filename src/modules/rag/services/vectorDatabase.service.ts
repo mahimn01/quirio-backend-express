@@ -1,4 +1,4 @@
-import { Document } from 'langchain/document';
+import { Document } from '@langchain/core/documents';
 
 const addDocuments = async (documents: Document[]): Promise<void> => {
   // This is a placeholder. In a real-world scenario, you would implement

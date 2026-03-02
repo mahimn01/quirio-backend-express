@@ -74,7 +74,7 @@ export class responseGeneratorService {
 	// Claude context limit for generation
 	private claudeContextLimit: number = 180000; // Adjusted context limit
 	private memoryService: typeof conversationMemoryService; // NEW PROPERTY
-	
+
 	// CANCELLATION SUPPORT: Track active requests for cancellation
 	private activeRequests = new Map<string, {
 		messageId: string;
@@ -166,7 +166,7 @@ export class responseGeneratorService {
 		const selectedModel = provider === 'openai'
 			? (process.env.OPENAI_MODEL || 'gpt-5')
 			: (process.env.CLAUDE_MODEL || 'claude-sonnet-4-20250514');
-		
+
 		// Log provider/model being used for this response generation
 		logger.info(`[${finalRequestId}] Generating AI response (provider=${provider}, model=${selectedModel}) at ${new Date().toISOString()}`);
 		logger.info(
@@ -301,28 +301,28 @@ export class responseGeneratorService {
 				// Do not emit synthetic thinking bumps; rely on official reasoning events only
 			}
 
-            let thinkingContentBuffer = ''; // Initialize buffer
+			let thinkingContentBuffer = ''; // Initialize buffer
 			let thinkingSignatureBuffer: string | null = null; // Buffer for the signature
 
-            // GPT-5 reasoning: enable only when our heuristic says it's useful
-            if (provider === 'openai') {
-                // Do not force-enable; rely on shouldUseExtendedThinking heuristic
-            }
+			// GPT-5 reasoning: enable only when our heuristic says it's useful
+			if (provider === 'openai') {
+				// Do not force-enable; rely on shouldUseExtendedThinking heuristic
+			}
 
-            if (thinkingUsed) {
-                const maxThinking = parseInt(process.env.GPT5_THINKING_MAX_TOKENS || '6000', 10);
-                const computed = this.calculateOptimalThinkingBudget(
-                    userQuery,
-                    intentData,
-                    gatheredKnowledge,
-                    homeProperties, // Pass properties to budget calculation
-                );
-                thinkingBudget = Math.min(maxThinking, computed);
-                logger.info(
-                    `[${requestId}] Extended thinking enabled with budget: ${thinkingBudget} tokens (cap=${maxThinking})`,
-                );
-                // DB/WS updates for thinking start are handled within claudeService now
-            }
+			if (thinkingUsed) {
+				const maxThinking = parseInt(process.env.GPT5_THINKING_MAX_TOKENS || '6000', 10);
+				const computed = this.calculateOptimalThinkingBudget(
+					userQuery,
+					intentData,
+					gatheredKnowledge,
+					homeProperties, // Pass properties to budget calculation
+				);
+				thinkingBudget = Math.min(maxThinking, computed);
+				logger.info(
+					`[${requestId}] Extended thinking enabled with budget: ${thinkingBudget} tokens (cap=${maxThinking})`,
+				);
+				// DB/WS updates for thinking start are handled within claudeService now
+			}
 
 			// PHASE 3: Enhance system message with knowledge and thinking guidance
 			const staticSystemPrompt = LIORA_SYSTEM_PROMPT;
@@ -351,11 +351,11 @@ export class responseGeneratorService {
 								try {
 									// Inject into active stream cache so later chunks can reference
 									// We avoid modifying currentMessagesCopy post-stream start; rely on model context going forward
-								logger.info(`[${requestId}] (Deferred) Retrieved ${mems.length} long-term memories`);
-							} catch (injectErr: any) {
-								const msg = (injectErr && (injectErr as any).message) ? (injectErr as any).message : String(injectErr);
-								logger.debug(`[${requestId}] Deferred memory injection skipped: ${msg}`);
-							}
+									logger.info(`[${requestId}] (Deferred) Retrieved ${mems.length} long-term memories`);
+								} catch (injectErr: any) {
+									const msg = (injectErr && (injectErr as any).message) ? (injectErr as any).message : String(injectErr);
+									logger.debug(`[${requestId}] Deferred memory injection skipped: ${msg}`);
+								}
 							}
 						})
 						.catch((err) => logger.warn(`[${requestId}] Deferred memory retrieval failed: ${err?.message || err}`));
@@ -471,18 +471,18 @@ User-docs tools are ONLY for searching your broader document database when you n
 			const allTools = getAllTools();
 			const claudeToolsAll = claudeService.convertToolsToClaudeFormat(allTools);
 			const claudeTools = claudeToolsAll;
-			
+
 			if (process.env.RE_ENABLE_TOOL_GATING === 'true') {
 				logger.warn(`[${requestId}] RE_ENABLE_TOOL_GATING flag is ON — All tools still provided for AI flexibility.`);
 			}
-			
+
 			// Log attachment context for AI guidance (prompting-based, not tool filtering)
 			if (attachments && attachments.length > 0) {
 				logger.info(`[${requestId}] Files attached (${attachments.length}): All ${allTools.length} tools available. AI guided via prompting to use attachments first, then tools for additional context as needed.`);
 			} else {
 				logger.info(`[${requestId}] No attachments: All ${allTools.length} tools available for comprehensive AI capabilities.`);
 			}
-			
+
 			logger.info(`[${requestId}] Tool exposure: ${claudeToolsAll.length} tools (all tools always available for AI flexibility)`);
 			const prunedTools = claudeTools; // maintain variable name for downstream usage
 
@@ -592,21 +592,22 @@ User-docs tools are ONLY for searching your broader document database when you n
 				const iterationStreamCompleted = new Promise<void>(
 					(resolve, reject) => {
 						// Define streaming options specific to THIS iteration
-                        const iterationStreamingOptions: StreamingOptions = {
+						const iterationStreamingOptions: StreamingOptions & { iteration: number } = {
 							// Pass through base handlers, but override onComplete/onError
 							...streamingCallbacks, // Pass original onStart, onChunk etc.
+							iteration: toolChainIteration, // Pass iteration for unique stream segment identification
 
-                            // Pass through official OpenAI reasoning; no synthetic heartbeats
-                            enableExtendedThinking: thinkingUsed,
-                            thinkingBudget: thinkingBudget,
-                            enableInterleavedThinking: false,
-                            // Dynamically modulate reasoning effort similar to Claude Sonnet
-                            reasoningEffort: (() => {
-                                if (!thinkingUsed) return 'low';
-                                if ((thinkingBudget || 0) > 1024) return 'high';
-                                if ((thinkingBudget || 0) > 256) return 'medium';
-                                return 'low';
-                            })(),
+							// Pass through official OpenAI reasoning; no synthetic heartbeats
+							enableExtendedThinking: thinkingUsed,
+							thinkingBudget: thinkingBudget,
+							enableInterleavedThinking: false,
+							// Dynamically modulate reasoning effort similar to Claude Sonnet
+							reasoningEffort: (() => {
+								if (!thinkingUsed) return 'low';
+								if ((thinkingBudget || 0) > 1024) return 'high';
+								if ((thinkingBudget || 0) > 256) return 'medium';
+								return 'low';
+							})(),
 
 							// --- CRITICAL OVERRIDE: onComplete ---
 							onComplete: (fullMsg) => {
@@ -648,8 +649,8 @@ User-docs tools are ONLY for searching your broader document database when you n
 										completionError instanceof Error
 											? completionError
 											: new Error(
-													String(completionError),
-												);
+												String(completionError),
+											);
 									reject(currentIterationError); // Signal error
 								}
 							},
@@ -666,7 +667,7 @@ User-docs tools are ONLY for searching your broader document database when you n
 									resolve(); // Resolve instead of reject for graceful cancellation
 									return;
 								}
-								
+
 								logger.error(
 									`[${requestId}] API Stream onError for Iteration #${toolChainIteration}: ${err.message}`,
 								);
@@ -678,20 +679,20 @@ User-docs tools are ONLY for searching your broader document database when you n
 
 							// --- Pass Iteration Info to handleTextChunk ---
 							// Modify onChunk slightly to always pass the request ID
-                            onChunk: (
-                                chunk,
-                                fullText,
-                                isFollowUp,
-                                position,
-                                reqIdFromProvider,
-                            ) => {
+							onChunk: (
+								chunk,
+								fullText,
+								isFollowUp,
+								position,
+								reqIdFromProvider,
+							) => {
 								// Pass the main requestId and the isFollowUp flag correctly
 								streamingCallbacks.onChunk?.(
 									chunk,
 									fullText,
 									toolChainIteration > 1, // isFollowUp is true for iterations > 1
 									position,
-                                    reqIdFromProvider || requestId, // ensure request id flows all the way down
+									reqIdFromProvider || requestId, // ensure request id flows all the way down
 								);
 							},
 
@@ -738,8 +739,8 @@ User-docs tools are ONLY for searching your broader document database when you n
 							...(chatId ? { chatId } as any : {}),
 						};
 
-                        // Prepare messages, filtering out any invalid ones (e.g., empty content)
-                        let safeMessages = currentMessagesForTools.filter(
+						// Prepare messages, filtering out any invalid ones (e.g., empty content)
+						let safeMessages = currentMessagesForTools.filter(
 							(m) => {
 								if (!m || typeof m !== 'object') return false;
 								const content = (m as any).content;
@@ -763,18 +764,18 @@ User-docs tools are ONLY for searching your broader document database when you n
 							},
 						);
 
-                        // Provider-specific sanitation: remove document/PDF blocks for OpenAI (GPT-5)
-                        if (provider === 'openai') {
-                            try {
-                                safeMessages = safeMessages.map((m) => {
-                                    if (Array.isArray((m as any).content)) {
-                                        const filtered = (m as any).content.filter((b: any) => b && b.type !== 'document');
-                                        return { ...m, content: filtered };
-                                    }
-                                    return m;
-                                });
-                            } catch { /* noop */ }
-                        }
+						// Provider-specific sanitation: remove document/PDF blocks for OpenAI (GPT-5)
+						if (provider === 'openai') {
+							try {
+								safeMessages = safeMessages.map((m) => {
+									if (Array.isArray((m as any).content)) {
+										const filtered = (m as any).content.filter((b: any) => b && b.type !== 'document');
+										return { ...m, content: filtered };
+									}
+									return m;
+								});
+							} catch { /* noop */ }
+						}
 
 						// Add global tool call cap guidance to system prompt to discourage runaway calls
 						try {
@@ -783,7 +784,7 @@ User-docs tools are ONLY for searching your broader document database when you n
 							} else {
 								apiParams.system = `${staticSystemPrompt}\n\nTOOL USAGE POLICY: You may emit at most ${MAX_TOTAL_TOOL_CALLS} total tool calls across this entire turn. Prefer merging related calls, and stop using tools if the cap is reached.`;
 							}
-                        } catch { /* noop */ }
+						} catch { /* noop */ }
 						// INSERTED: iteration acknowledgement suppression to avoid repeated plans/prefaces
 						try {
 							const ackPolicy = toolChainIteration > 1
@@ -880,9 +881,9 @@ User-docs tools are ONLY for searching your broader document database when you n
 									})
 									.finally(() => {
 										logger.info(`[${requestId}] Context summarization applied: pre=${estBefore}/${contextWindow} -> target<=${targetBudget}. Messages collapsed: head=${head.length}, tail_kept=${tail.length}`);
-						const exec = provider === 'openai'
-							? () => openaiService.streamMessage({ ...openaiParams, messages: safeMessages }, { ...iterationStreamingOptions, threadId })
-							: () => claudeService.streamMessage({ ...apiParams, messages: safeMessages, system: staticSystemPrompt }, iterationStreamingOptions);
+										const exec = provider === 'openai'
+											? () => openaiService.streamMessage({ ...openaiParams, messages: safeMessages }, { ...iterationStreamingOptions, threadId })
+											: () => claudeService.streamMessage({ ...apiParams, messages: safeMessages, system: staticSystemPrompt }, iterationStreamingOptions);
 										summarizationDidLaunch = true;
 										exec().catch((streamError) => {
 											// Handle cancellation gracefully during stream initiation
@@ -894,7 +895,7 @@ User-docs tools are ONLY for searching your broader document database when you n
 												resolve(); // Resolve instead of reject for graceful cancellation
 												return;
 											}
-											
+
 											// Catch errors initiating the stream itself
 											logger.error(
 												`[${requestId}] Error calling streamMessage: ${streamError}`,
@@ -938,7 +939,7 @@ User-docs tools are ONLY for searching your broader document database when you n
 										resolve(); // Resolve instead of reject for graceful cancellation
 										return;
 									}
-									
+
 									// Catch errors initiating the stream itself
 									logger.error(
 										`[${requestId}] Error calling streamMessage: ${streamError}`,
@@ -1060,30 +1061,30 @@ User-docs tools are ONLY for searching your broader document database when you n
 					allToolResults.push(...toolResults);
 					if (uiControlCommands?.length)
 						finalUiControlCommands = uiControlCommands;
-					
+
 					// If we hit the cap, avoid continuing the chain
 					if (totalToolCallsPlanned >= MAX_TOTAL_TOOL_CALLS) {
 						shouldContinueToolChain = false;
 					}
 
 					// Dynamic tool gating feedback: track tools that produced no content/results
-						try {
-							const ineffectiveTools = new Set<string>();
-							for (const tr of toolResults) {
-								const outputStr = typeof tr.output === 'string' ? tr.output : JSON.stringify(tr.output || {});
-								if (!outputStr || outputStr === '{}' || outputStr.length < 5) {
-									ineffectiveTools.add(tr.tool_call_id?.split(':')[0] || 'unknown');
-								}
+					try {
+						const ineffectiveTools = new Set<string>();
+						for (const tr of toolResults) {
+							const outputStr = typeof tr.output === 'string' ? tr.output : JSON.stringify(tr.output || {});
+							if (!outputStr || outputStr === '{}' || outputStr.length < 5) {
+								ineffectiveTools.add(tr.tool_call_id?.split(':')[0] || 'unknown');
 							}
-							if (ineffectiveTools.size) {
-								const reqTrack = this.activeRequests.get(finalRequestId);
-								(reqTrack as any).ineffectiveTools = Array.from(new Set([...(reqTrack as any)?.ineffectiveTools || [], ...ineffectiveTools]));
-								this.activeRequests.set(finalRequestId, reqTrack as any);
-								logger.info(`[${requestId}] Marked potentially ineffective tools: ${Array.from(ineffectiveTools).join(', ')}`);
-							}
-						} catch (toolFeedbackErr) {
-							logger.warn(`[${requestId}] Tool feedback collection failed`, toolFeedbackErr);
 						}
+						if (ineffectiveTools.size) {
+							const reqTrack = this.activeRequests.get(finalRequestId);
+							(reqTrack as any).ineffectiveTools = Array.from(new Set([...(reqTrack as any)?.ineffectiveTools || [], ...ineffectiveTools]));
+							this.activeRequests.set(finalRequestId, reqTrack as any);
+							logger.info(`[${requestId}] Marked potentially ineffective tools: ${Array.from(ineffectiveTools).join(', ')}`);
+						}
+					} catch (toolFeedbackErr) {
+						logger.warn(`[${requestId}] Tool feedback collection failed`, toolFeedbackErr);
+					}
 
 					// **PROPERTIES NOW SAVED DIRECTLY IN TOOL HANDLER**
 					let savedHomeIdsThisIteration: string[] = [];
@@ -1112,7 +1113,7 @@ User-docs tools are ONLY for searching your broader document database when you n
 								`[${requestId}] Iteration ${toolChainIteration}: No savedHomeIds from tool handler, using API IDs: ${savedHomeIdsThisIteration.length}`,
 							);
 						}
-						
+
 						// Add to accumulated IDs and remove duplicates
 						allSavedHomeIds.push(...savedHomeIdsThisIteration);
 						allSavedHomeIds = [...new Set(allSavedHomeIds)];
@@ -1277,10 +1278,10 @@ User-docs tools are ONLY for searching your broader document database when you n
 							`[${requestId}] Reached max tool iterations (${MAX_TOOL_CHAIN_ITERATIONS}). Stopping with continuation option.`,
 						);
 						shouldContinueToolChain = false;
-						
+
 						// Add continuation message to the response
 						const continueMessage = `\n\n---\n**Maximum iterations reached (${MAX_TOOL_CHAIN_ITERATIONS})**\n\nI've reached the maximum number of processing iterations while working on your request. I've made significant progress, but there may be more to explore.\n\n**To continue from where I left off, simply type "continue" in your next message.**`;
-						
+
 						// Append this message to the last response text
 						if (lastResponseText) {
 							lastResponseText += continueMessage;
@@ -1288,7 +1289,7 @@ User-docs tools are ONLY for searching your broader document database when you n
 							// If no response text yet, create a standalone message
 							lastResponseText = `I've been working on your request and reached the maximum number of processing iterations (${MAX_TOOL_CHAIN_ITERATIONS}). I've made significant progress, but there may be more to explore.\n\n**To continue from where I left off, simply type "continue" in your next message.**`;
 						}
-						
+
 						logger.info(`[${requestId}] Max iterations reached - user can continue with "continue" command`);
 					}
 					// Otherwise, the loop continues naturally
@@ -1340,7 +1341,7 @@ User-docs tools are ONLY for searching your broader document database when you n
 						// Update status if it wasn't already error/cancelled
 						status:
 							(await MessageModel.findByPk(messageId))?.status ===
-							MessageStatus.TOOL_RUNNING
+								MessageStatus.TOOL_RUNNING
 								? MessageStatus.THINKING_COMPLETE // Or FORMING if needed
 								: undefined, // Don't override final status yet
 					},
@@ -1389,7 +1390,7 @@ User-docs tools are ONLY for searching your broader document database when you n
 			// **SAVE AGGREGATED PROPERTIES TO HOME DATABASE (Only if not already saved during iterations)**
 			// Check if we have unsaved properties by comparing aggregated count vs saved count
 			const unsavedPropertiesCount = aggregatedProperties.length - allSavedHomeIds.length;
-			
+
 			// Initialize saveResult for logging consistency
 			let saveResult: any = {
 				totalProperties: 0,
@@ -1399,7 +1400,7 @@ User-docs tools are ONLY for searching your broader document database when you n
 				errors: [],
 				savedHomeIds: []
 			};
-			
+
 			if (
 				aggregatedProperties &&
 				aggregatedProperties.length > 0 &&
@@ -1410,16 +1411,16 @@ User-docs tools are ONLY for searching your broader document database when you n
 						logger.info(
 							`[${requestId}] ${unsavedPropertiesCount} properties not yet saved during iterations. Attempting final save of ${aggregatedProperties.length} total properties...`,
 						);
-						
+
 						// Filter out properties that were already saved during iterations
 						// Keep only properties that haven't been converted to database format
-						const unsavedProperties = aggregatedProperties.filter(prop => 
+						const unsavedProperties = aggregatedProperties.filter(prop =>
 							prop.address && // Original PropertyDetail format has address object
-							!allSavedHomeIds.some(savedId => 
+							!allSavedHomeIds.some(savedId =>
 								prop._id === savedId || prop.apiId === savedId || prop.id === savedId
 							)
 						);
-						
+
 						if (unsavedProperties.length > 0) {
 							logger.info(
 								`[${requestId}] Saving ${unsavedProperties.length} unsaved properties to Home database...`,
@@ -1430,7 +1431,7 @@ User-docs tools are ONLY for searching your broader document database when you n
 								messageId,
 								chatId,
 								(streamingCallbacks as any)?.userId ||
-									messageId.split('-')[0],
+								messageId.split('-')[0],
 							);
 
 							// Add any final save IDs to our accumulated list
@@ -1549,17 +1550,17 @@ User-docs tools are ONLY for searching your broader document database when you n
 					} catch (e) { /* noop */ }
 
 					await streamingService.completeStream(
-					messageId,
-					chatId,
-					lastResponseText, // Pass the final text from the last iteration
-					allToolResults, // Pass all accumulated tool results
-					finalUiControlCommands,
-					gatheredKnowledge,
-					undefined, // knowledgeSummary (can be generated in completeStream if needed)
-					false, // IMPORTANT: Set preserveStream to false to allow cleanup now
-					// *** Pass aggregated structured data ***
-					aggregatedProperties,
-					aggregatedWebSearches,
+						messageId,
+						chatId,
+						lastResponseText, // Pass the final text from the last iteration
+						allToolResults, // Pass all accumulated tool results
+						finalUiControlCommands,
+						gatheredKnowledge,
+						undefined, // knowledgeSummary (can be generated in completeStream if needed)
+						false, // IMPORTANT: Set preserveStream to false to allow cleanup now
+						// *** Pass aggregated structured data ***
+						aggregatedProperties,
+						aggregatedWebSearches,
 					);
 				}
 			} else {

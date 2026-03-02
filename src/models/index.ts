@@ -9,6 +9,8 @@ import { Settings } from './settings.model';
 import { ClientSuggestedHomes } from './clientSuggestedHomes.model';
 import { Chat, initChatModel } from './chat.model';
 import { Message, MessageStatus, initMessageModel } from './message.model';
+import { SystemDocument } from './systemDocument.model';
+import { RagProcessingQueue } from './ragProcessingQueue.model';
 
 const env = process.env.NODE_ENV || 'development';
 console.log('Current NODE_ENV:', env);
@@ -19,7 +21,7 @@ console.log('Using database configuration:', appConfig.db);
 // Initialize the Sequelize instance
 const sequelize = new Sequelize({
   ...appConfig.db,
-  models: [User, Home, Client, Document, ClientSuggestedHomes, Settings], // Only include models that are compatible
+  models: [User, Home, Client, Document, ClientSuggestedHomes, Settings, SystemDocument, RagProcessingQueue],
 });
 
 // Initialize Chat and Message models manually
@@ -55,6 +57,8 @@ const db = {
   Message,
   ClientSuggestedHomes,
   MessageStatus,
+  SystemDocument,
+  RagProcessingQueue,
 };
 
 export type DbType = typeof db;

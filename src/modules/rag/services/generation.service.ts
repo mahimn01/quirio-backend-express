@@ -1,4 +1,4 @@
-import { Document } from 'langchain/document';
+import { Document } from '@langchain/core/documents';
 
 const generate = async (query: string, documents: Document[]): Promise<string> => {
   // This is a placeholder. In a real-world scenario, you would use a
