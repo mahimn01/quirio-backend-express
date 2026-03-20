@@ -21,19 +21,32 @@ function serverListening(): void {
 	);
 }
 
-// Start listening immediately so basic health endpoints are available for probes
+// Readiness gate: return 503 for non-health routes until init() completes.
+// Health endpoints (/health/basic, /api/health/basic) are mounted in the App
+// constructor and matched BEFORE this middleware, so probes always pass.
+let appReady = false;
+app.express.use((_req: any, res: any, next: any) => {
+	if (appReady) return next();
+	res.status(503).json({ error: 'Service is starting up, please retry in a few seconds' });
+});
+
+// Start listening immediately so Cloud Run health probes pass
 app.express.set('port', process.env.PORT || 8080);
 server.on('error', serverError);
 server.on('listening', serverListening);
 server.listen(process.env.PORT || 8080);
 
 // Initialize the application asynchronously (DB connections, routes, services)
-app.init().catch((err: Error) => {
-	logger.info('app.init error');
-	logger.error(err.name);
-	logger.error(err.message);
-	logger.error(err.stack);
-});
+app.init()
+	.then(() => {
+		appReady = true;
+		logger.info('Application fully initialized and ready to serve traffic');
+	})
+	.catch((err: Error) => {
+		logger.error('Application initialization failed:', err);
+		// Exit so Cloud Run restarts the container
+		process.exit(1);
+	});
 
 process.on('unhandledRejection', (reason: Error) => {
 	logger.error('Unhandled Promise Rejection: reason:', reason.message);

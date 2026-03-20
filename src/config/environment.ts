@@ -8,26 +8,32 @@ const nodeEnv = process.env.NODE_ENV || 'development';
 let envFile: string;
 
 // Priority order: environment-specific file > .env > .env.example
+// In production/staging, never fall back to .env.example (it contains placeholder values
+// that would override the real env vars provided by Cloud Run / Secret Manager).
 if (nodeEnv === 'production' && fs.existsSync('.env.production')) {
 	envFile = '.env.production';
 } else if (nodeEnv === 'staging' && fs.existsSync('.env.staging')) {
 	envFile = '.env.staging';
+} else if (nodeEnv === 'production' || nodeEnv === 'staging') {
+	envFile = ''; // No env file - all vars come from runtime config / secrets
 } else if (fs.existsSync('.env')) {
 	envFile = '.env';
 } else {
 	envFile = '.env.example';
 }
 
-console.log(`Loading environment configuration from: ${envFile} (NODE_ENV: ${nodeEnv})`);
+console.log(`Loading environment configuration from: ${envFile || '(runtime env vars only)'} (NODE_ENV: ${nodeEnv})`);
 
 // For production/staging, load secrets FIRST, then validate with dotenv-safe
 // For development, use standard dotenv-safe validation
 if (nodeEnv === 'production' || nodeEnv === 'staging') {
-	// Load basic environment file without strict validation
-	// eslint-disable-next-line @typescript-eslint/no-var-requires
-	require('dotenv').config({
-		path: path.resolve(envFile),
-	});
+	// Only load env file if one exists for this environment
+	if (envFile) {
+		// eslint-disable-next-line @typescript-eslint/no-var-requires
+		require('dotenv').config({
+			path: path.resolve(envFile),
+		});
+	}
 } else {
 	// Development: use strict validation
 	dotenvSafe.config({

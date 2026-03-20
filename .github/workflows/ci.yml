@@ -110,9 +110,6 @@ jobs:
         push: true
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
-        # --- ADD THIS LINE FOR MULTI-PLATFORM BUILDS ---
-        platforms: linux/amd64,linux/arm64
-        # --- END OF ADDED LINE ---
         cache-from: type=gha
         cache-to: type=gha,mode=max
         platforms: linux/amd64
@@ -209,14 +206,14 @@ jobs:
           --port=8080 \
           --cpu=1 \
           --memory=512Mi \
-          --min-instances=0 \
+          --min-instances=1 \
           --max-instances=5 \
           --timeout=3600 \
           --concurrency=80 \
           --cpu-throttling \
           --session-affinity \
           --add-cloudsql-instances=${{ env.CLOUD_SQL_INSTANCE }} \
-          --set-env-vars="NODE_ENV=production,DB_HOST=/cloudsql/${{ env.CLOUD_SQL_INSTANCE }},DB_PORT=5432,DB_NAME=quirio_production,DB_SSL=false,FILE_STORAGE_PROVIDER=gcs,GCS_BUCKET_USER_UPLOADS=quirio-user-uploads,GCS_BUCKET_SYSTEM_DOCUMENTS=quirio-system-documents,GCP_PROJECT_ID=${{ env.GCP_PROJECT_ID }},REDIS_URL=,RAG_ENABLED=true,SYSTEM_DOCUMENTS_ENABLED=true,APP_URL=https://server.quirio.io,FRONTEND_URL=https://quirio.io" \
+          --set-env-vars="NODE_ENV=production,DB_HOST=/cloudsql/${{ env.CLOUD_SQL_INSTANCE }},DB_PORT=5432,DB_NAME=quirio_production,DB_SSL=false,FILE_STORAGE_PROVIDER=gcs,GCS_BUCKET_USER_UPLOADS=quirio-user-uploads,GCS_BUCKET_SYSTEM_DOCUMENTS=quirio-system-documents,GCP_PROJECT_ID=${{ env.GCP_PROJECT_ID }},REDIS_URL=,RAG_ENABLED=true,SYSTEM_DOCUMENTS_ENABLED=true,APP_URL=https://quirio.io,FRONTEND_URL=https://quirio.io" \
           --set-secrets="DB_USERNAME=DB_USERNAME:latest,DB_PASSWORD=DB_PASSWORD:latest,JWT_SECRET=JWT_SECRET:latest,ENCRYPTION_SECRET=ENCRYPTION_SECRET:latest,REFRESH_TOKEN_SECRET=REFRESH_TOKEN_SECRET:latest,OPENAI_API_KEY=OPENAI_API_KEY:latest,ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest,QDRANT_URL=QDRANT_URL:latest,QDRANT_API_KEY=QDRANT_API_KEY:latest,LLAMA_CLOUD_API_KEY=LLAMA_CLOUD_API_KEY:latest,TAVILY_API_KEY=TAVILY_API_KEY:latest,ATTOM_API_KEY=ATTOM_API_KEY:latest,ATTOM_API_BASE_URL=ATTOM_API_BASE_URL:latest" \
           --quiet
 

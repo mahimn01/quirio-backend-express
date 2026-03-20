@@ -256,13 +256,7 @@ const userController = {
 		next: NextFunction,
 	): Promise<void> {
 		try {
-			logger.info('=== INITIATE LOGIN REQUEST ===');
-			logger.info('Request method:', req.method);
-			logger.info('Request URL:', req.url);
-			logger.info('Request headers:', JSON.stringify(req.headers, null, 2));
-			logger.info('Request body:', JSON.stringify(req.body, null, 2));
-			logger.info('Request IP:', req.ip);
-			logger.info('Request user-agent:', req.get('User-Agent'));
+			logger.info(`Login initiation attempt from IP: ${req.ip}`);
 
 			const { error } = userValidators.initiateLoginSchema.validate(
 				req.body,

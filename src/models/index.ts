@@ -11,17 +11,25 @@ import { Chat, initChatModel } from './chat.model';
 import { Message, MessageStatus, initMessageModel } from './message.model';
 import { SystemDocument } from './systemDocument.model';
 import { RagProcessingQueue } from './ragProcessingQueue.model';
+import { DeedHistory } from './deedHistory.model';
+import { MortgageHistory } from './mortgageHistory.model';
+import { PropertyTaxHistory } from './propertyTaxHistory.model';
 
 const env = process.env.NODE_ENV || 'development';
 console.log('Current NODE_ENV:', env);
 const appConfig = config[env];
 
-console.log('Using database configuration:', appConfig.db);
+console.log('Using database configuration:', { ...appConfig.db, password: appConfig.db.password ? '********' : undefined });
 
 // Initialize the Sequelize instance
+// Models referenced in associations (e.g. Home's @HasMany) must be registered here
 const sequelize = new Sequelize({
   ...appConfig.db,
-  models: [User, Home, Client, Document, ClientSuggestedHomes, Settings, SystemDocument, RagProcessingQueue],
+  models: [
+    User, Home, Client, Document, ClientSuggestedHomes, Settings,
+    SystemDocument, RagProcessingQueue,
+    DeedHistory, MortgageHistory, PropertyTaxHistory,
+  ],
 });
 
 // Initialize Chat and Message models manually
