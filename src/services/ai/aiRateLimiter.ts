@@ -64,26 +64,18 @@ export class AIRateLimiter {
    * Initialize Redis connection
    */
   private async initializeRedis(): Promise<void> {
+    // Skip Redis entirely if no URL is configured (avoids ECONNREFUSED spam to localhost)
+    if (!environment.REDIS_URL) {
+      logger.info('[AI_RATE_LIMITER] No REDIS_URL configured. Running in memory-only mode (all requests allowed).');
+      this.isConnected = false;
+      return;
+    }
+
     try {
-      // Create Redis client
-      const redisConfig: any = {
-        socket: {
-          host: environment.REDIS_HOST,
-          port: environment.REDIS_PORT,
-        },
-        password: environment.REDIS_PASSWORD || undefined,
-      };
+      this.redis = createClient({ url: environment.REDIS_URL });
 
-      // Use Redis URL if provided
-      if (environment.REDIS_URL) {
-        this.redis = createClient({ url: environment.REDIS_URL });
-      } else {
-        this.redis = createClient(redisConfig);
-      }
-
-      // Handle Redis events
       this.redis.on('error', (err) => {
-        logger.error('[AI_RATE_LIMITER] Redis connection error:', err);
+        logger.warn(`[AI_RATE_LIMITER] Redis error: ${err.message}`);
         this.isConnected = false;
       });
 
@@ -97,10 +89,9 @@ export class AIRateLimiter {
         this.isConnected = false;
       });
 
-      // Connect to Redis
       await this.redis.connect();
     } catch (error) {
-      logger.error('[AI_RATE_LIMITER] Failed to initialize Redis:', error);
+      logger.warn('[AI_RATE_LIMITER] Failed to initialize Redis, running without rate limiting:', error);
       this.isConnected = false;
     }
   }
