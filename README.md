@@ -52,3 +52,8 @@ into the image or the manifests.
 
 [Apache-2.0](LICENSE). See [TRADEMARKS.md](TRADEMARKS.md) for use of the Quirio and
 Liora names and logos, and [SECURITY.md](SECURITY.md) to report a vulnerability.
+
+## Acknowledgments
+
+Built on the [node-typescript-boilerplate](https://github.com/santoshshinde2012/node-typescript-boilerplate)
+by Santosh Shinde, used under Apache-2.0.

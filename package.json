@@ -42,7 +42,7 @@
     "retools:samples": "ts-node src/services/real-estate-tools/scripts/runSampleQueries.ts",
     "reseed-fts": "ts-node src/services/real-estate-tools/scripts/reseedFts.ts"
   },
-  "author": "Quirio",
+  "author": "Mahimn Patel",
   "license": "Apache-2.0",
   "repository": "github:mahimn01/quirio-backend-express",
   "dependencies": {

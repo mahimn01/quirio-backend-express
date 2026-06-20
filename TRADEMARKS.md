@@ -7,7 +7,8 @@ the **source code**. It does **not** grant any rights to use the following:
 - The Quirio and Liora **logos and brand assets** (including, but not limited to,
   logo files under `src/assets/images/` and any SVG marks)
 
-These names and logos are trademarks of **Quirio** and remain its property.
+These names and logos are trademarks of **Mahimn Patel** (the Quirio publisher) and
+remain its property.
 
 You may use this software under the terms of the Apache License, but you may **not**:
 

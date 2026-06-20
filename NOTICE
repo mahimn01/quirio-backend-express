@@ -1,11 +1,15 @@
 Quirio Backend
-Copyright 2026 Quirio
+Copyright 2026 Mahimn Patel
 
-This product includes software developed at Quirio
+This product includes software developed by Mahimn Patel.
+
+It is built on the node-typescript-boilerplate by Santosh Shinde
+(https://github.com/santoshshinde2012/node-typescript-boilerplate),
+used under the Apache License, Version 2.0.
 
 Licensed under the Apache License, Version 2.0 (the "License"); you may not use
 this file except in compliance with the License. You may obtain a copy of the
 License at http://www.apache.org/licenses/LICENSE-2.0
 
-"Quirio" and "Liora", and the Quirio and Liora logos, are trademarks of Quirio
+"Quirio" and "Liora", and the Quirio and Liora logos, are trademarks of Mahimn Patel
 and are not licensed under the Apache License. See TRADEMARKS.md.
