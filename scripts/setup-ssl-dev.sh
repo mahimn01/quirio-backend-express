@@ -12,7 +12,7 @@ openssl genrsa -out ./ssl-certs/server.key 2048
 
 # Generate certificate signing request
 openssl req -new -key ./ssl-certs/server.key -out ./ssl-certs/server.csr \
-  -subj "/C=US/ST=State/L=City/O=Quirio/CN=***REMOVED***"
+  -subj "/C=US/ST=State/L=City/O=Quirio/CN=127.0.0.1"
 
 # Generate self-signed certificate
 openssl x509 -req -in ./ssl-certs/server.csr -signkey ./ssl-certs/server.key \
@@ -23,7 +23,7 @@ keyUsage = keyEncipherment, dataEncipherment
 extendedKeyUsage = serverAuth
 subjectAltName = @alt_names
 [alt_names]
-IP.1 = ***REMOVED***
+IP.1 = 127.0.0.1
 DNS.1 = localhost
 EOF
 )

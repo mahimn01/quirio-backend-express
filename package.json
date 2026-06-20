@@ -1,5 +1,5 @@
 {
-  "name": "quirion-backend-express",
+  "name": "quirio-backend-express",
   "version": "1.0.0-dev.11",
   "description": "This is an express.js backend for Quirio",
   "main": "dist/server.js",
@@ -42,8 +42,9 @@
     "retools:samples": "ts-node src/services/real-estate-tools/scripts/runSampleQueries.ts",
     "reseed-fts": "ts-node src/services/real-estate-tools/scripts/reseedFts.ts"
   },
-  "author": "Santosh Shinde",
+  "author": "Quirio",
   "license": "Apache-2.0",
+  "repository": "github:mahimn01/quirio-backend-express",
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",
     "@azure-rest/ai-inference": "^1.0.0-beta.5",

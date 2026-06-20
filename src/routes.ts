@@ -2211,7 +2211,6 @@ export default function registerRoutes(): Router {
 		// Asset serving routes
 		const assetRouter = Router();
 		assetRouter.get('/images/:filename', assetController.serveImage);
-		assetRouter.get('/fonts/:filename', assetController.serveFont);
 		router.use('/api/assets', assetRouter);
 
 		// NEW: API Information endpoint

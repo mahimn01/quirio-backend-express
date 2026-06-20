@@ -34,3 +34,19 @@ docker-compose.yml
 docker-compose.yaml
 
 .kiro
+
+# --- Open-source hardening (added during scrub) ---
+uploads/
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/*.sqlite
+assets/system-documents/
+*.log
+*.backup
+*.pdf.backup
+cloud_sql_proxy
+src/assets/fonts/
+.secrets
+.claude/
+backups/
