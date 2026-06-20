@@ -6,7 +6,7 @@ export const CONFIG = {
   // Property API configuration
   property: {
     apiBaseUrl: process.env.PROPERTY_API_BASE_URL || 'https://stoplight.io/mocks/batchdata/batchdata/20349728',
-    apiToken: process.env.PROPERTY_API_TOKEN || '***REMOVED***',
+    apiToken: process.env.PROPERTY_API_TOKEN || '',
     cacheTimeout: parseInt(process.env.PROPERTY_CACHE_TIMEOUT || '3600', 10), // 1 hour default
     features: {
       enableComparables: process.env.ENABLE_PROPERTY_COMPARABLES !== 'false',
