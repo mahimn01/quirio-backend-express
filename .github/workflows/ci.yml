@@ -1,5 +1,5 @@
 # .github/workflows/ci.yml
-name: Backend CI, Build & Deploy to Cloud Run
+name: Backend CI
 
 on:
   push:
@@ -15,18 +15,8 @@ on:
       - develop
 
 permissions:
-  contents: write
-  packages: write
-  id-token: write
+  contents: read
   actions: read
-
-env:
-  GCP_PROJECT_ID: quirio
-  GCP_REGION: us-central1
-  GAR_REPO: quirio
-  GAR_IMAGE_NAME: quirio-backend-express
-  CLOUD_RUN_SERVICE: quirio-backend
-  CLOUD_SQL_INSTANCE: PROJECT_ID:REGION:INSTANCE
 
 jobs:
   build_and_lint:
