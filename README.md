@@ -1,59 +1,35 @@
-# Quirio Backend
+# Quirio backend
 
-Express + TypeScript API for Quirio, an AI assistant for real-estate property-tax
-work. It handles authentication, document ingestion and RAG over a Qdrant vector
-store, LLM orchestration (Anthropic / OpenAI), property-data enrichment, and the
-generation pipeline for objection letters.
+The API behind Quirio. Quirio is an AI agent (the chatbot is called Liora) with a
+number of integrations, aimed at real estate. It started around property-tax work
+but was built to be broader than that. The backend is where the chat, the
+integrations, and the data work happen.
 
-## Stack
+It's an Express app written in TypeScript. It uses Postgres (through Sequelize)
+for data, Qdrant for document search and RAG, and Anthropic and OpenAI for the
+generation. It handles auth, document ingestion, the chat itself, and the
+integrations the agent pulls from (property data, web search, document
+processing, and the like).
 
-- Node.js (>= 18) + Express + TypeScript
-- PostgreSQL via Sequelize
-- Qdrant for vector search / RAG
-- Anthropic & OpenAI for generation and embeddings
-- Redis for rate limiting
-- Jest for tests
+It started as a fork of Santosh Shinde's node-typescript-boilerplate
+(https://github.com/santoshshinde2012/node-typescript-boilerplate), which is
+where the initial setup and tooling came from. Most of what's here since then is
+the Quirio-specific work built on top of it.
 
-## Getting started
+## Running it
 
-```bash
+```
 npm install
-cp .env.example .env      # then fill in real values
-npm run dev               # ts-node + nodemon
+cp .env.example .env   # then fill in the values
+npm run dev
 ```
 
-Build and run the compiled server:
-
-```bash
-npm run build
-npm start
-```
-
-Run the test suite:
-
-```bash
-npm test
-```
-
-## Configuration
-
-All configuration is via environment variables — see [`.env.example`](.env.example)
-for the full list. At minimum you need a PostgreSQL database, an Anthropic and/or
-OpenAI key, and a Qdrant endpoint. Never commit a real `.env`.
-
-## Deployment
-
-Kubernetes manifests live under [`k8s/`](k8s) and [`k8s-simple/`](k8s-simple), and a
-multi-stage [`Dockerfile`](Dockerfile) is included. Secrets are injected at runtime
-via Kubernetes `Secret` objects / your cloud secret manager — they are never baked
-into the image or the manifests.
+To build and run the compiled version: `npm run build`, then `npm start`. Tests
+are `npm test`. Everything is configured through environment variables, which
+are listed in `.env.example`.
 
 ## License
 
-[Apache-2.0](LICENSE). See [TRADEMARKS.md](TRADEMARKS.md) for use of the Quirio and
-Liora names and logos, and [SECURITY.md](SECURITY.md) to report a vulnerability.
-
-## Acknowledgments
-
-Built on the [node-typescript-boilerplate](https://github.com/santoshshinde2012/node-typescript-boilerplate)
-by Santosh Shinde, used under Apache-2.0.
+Apache-2.0 (see `LICENSE`), the same as the boilerplate it's based on. The Quirio
+and Liora names and logos are trademarks and aren't covered by the license; see
+`TRADEMARKS.md`. To report a security issue, see `SECURITY.md`.
