@@ -158,9 +158,6 @@ export class MJMLEmailTemplates {
                         <mj-text align="center" padding="0 30px 35px 30px">
                             <span style="margin-right: 12px;">Send an Email:</span>
                             <a href="mailto:support@quirio.io" style="color: #2385C4; text-decoration: none; margin-right: 12px;">support@quirio.io</a>
-                            <span style="margin-right: 12px;">or</span>
-                            <span style="margin-right: 5px;">Call Us:</span>
-                            <span><a href="tel:+14374387554" style="color: #2385C4; text-decoration: none;">+1 437-438-7554</a> or <a href="tel:+14374214123" style="color: #2385C4; text-decoration: none;">+1 437-421-4123</a></span>
                         </mj-text>
                         
                         <!-- Footer -->

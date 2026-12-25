@@ -254,9 +254,6 @@ export class EmailTemplates {
                     <div style="text-align: center;">
                         <span style="color: #555555; font-size: 14px; margin-right: 12px; font-family: ${fontFamily};">Send an Email:</span>
                         <a href="mailto:support@quirio.io" style="color: #2385C4; text-decoration: none; font-family: ${fontFamily}; font-size: 14px; margin-right: 12px;">support@quirio.io</a>
-                        <span style="color: #555555; font-size: 14px; margin-right: 12px; font-family: ${fontFamily};">or</span>
-                        <span style="color: #555555; font-size: 14px; margin-right: 5px; font-family: ${fontFamily};">Call Us:</span>
-                        <span style="color: #555555; font-size: 14px; font-family: ${fontFamily};"><a href="tel:+14374387554" style="color: #2385C4; text-decoration: none; font-family: ${fontFamily}; font-size: 14px;">+1 437-438-7554</a> or <a href="tel:+14374214123" style="color: #2385C4; text-decoration: none; font-family: ${fontFamily}; font-size: 14px;">+1 437-421-4123</a></span>
                     </div>
                 </div>
                 
